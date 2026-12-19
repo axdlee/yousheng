@@ -1,0 +1,119 @@
+package com.yousheng.live.feature.settings
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.yousheng.live.core.data.AppGraph
+import com.yousheng.live.core.data.db.CategorySkipStat
+import com.yousheng.live.core.model.Material
+import com.yousheng.live.engine.preference.PreferenceMath
+import com.yousheng.live.engine.scheduler.DEPRIORITIZE_SKIP_RATE
+import com.yousheng.live.ui.components.LineSubtle
+import com.yousheng.live.ui.components.YsCard
+import com.yousheng.live.ui.components.YsCardTitleStyle
+import com.yousheng.live.ui.components.YsEmpty
+import com.yousheng.live.ui.components.YsScaffold
+import com.yousheng.live.ui.components.YsScrollColumn
+import com.yousheng.live.ui.components.YsSecondaryButton
+import com.yousheng.live.ui.components.YsSectionLabel
+import com.yousheng.live.ui.components.YsStatusPill
+import com.yousheng.live.ui.theme.GoldPrimary
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private data class PrefState(val stats: List<CategorySkipStat>, val names: Map<String, String>, val disliked: List<Material>, val themes: List<Pair<String, Int>>)
+
+/** 智能偏好 / 连续性记忆：只记录收藏、屏蔽、跳过与最近主题，可查看、可重置；不建观众画像。 */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun PreferenceScreen(onBack: () -> Unit) {
+    var st by remember { mutableStateOf<PrefState?>(null) }
+    var version by remember { mutableStateOf(0) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(version) {
+        st = withContext(Dispatchers.IO) {
+            val db = AppGraph.db
+            val stats = db.playEventDao().categorySkipStats()
+            val disliked = db.materialDao().byIds(db.playEventDao().repeatedlySkipped(2))
+            val recent = db.materialDao().byIds(db.playEventDao().recentCompletes(60).mapNotNull { it.materialId })
+            val themes = recent.flatMap { it.tagList }.groupingBy { it }.eachCount().toList().sortedByDescending { it.second }.take(12)
+            PrefState(stats, db.categoryDao().all().associate { it.id to it.name }, disliked, themes)
+        }
+    }
+    val cs = MaterialTheme.colorScheme
+
+    YsScaffold(title = "智能偏好", onBack = onBack) { padding ->
+        YsScrollColumn(padding) {
+            Text("只记录收藏、屏蔽、跳过与最近主题，用于让跳过率高的栏目让位、连续被跳过的素材不再出现；不建立观众画像。", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
+            YsSectionLabel("栏目跳过率（≥" + (DEPRIORITIZE_SKIP_RATE * 100).toInt() + "% 让位，样本 ≥3 条才计）")
+            val stats = st?.stats?.sortedByDescending { PreferenceMath.skipRate(it.skips, it.total) }
+            YsCard {
+                if (stats.isNullOrEmpty()) YsEmpty("暂无播放记录")
+                stats?.forEachIndexed { i, s ->
+                    if (i > 0) Hairline()
+                    val rate = PreferenceMath.skipRate(s.skips, s.total)
+                    val deprioritized = rate >= DEPRIORITIZE_SKIP_RATE
+                    Row(Modifier.fillMaxWidth().heightIn(min = 60.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(st?.names?.get(s.categoryId) ?: s.categoryId, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium))
+                        Text(
+                            buildAnnotatedString {
+                                append("跳过 " + s.skips + " / " + s.total + "   ")
+                                withStyle(SpanStyle(color = if (deprioritized) cs.error else cs.onSurfaceVariant, fontWeight = FontWeight.SemiBold)) { append((rate * 100).toInt().toString() + "%") }
+                                if (deprioritized) withStyle(SpanStyle(color = cs.error, fontSize = 12.sp)) { append(" 让位") }
+                            },
+                            style = MaterialTheme.typography.bodyMedium.copy(color = cs.onSurfaceVariant),
+                        )
+                    }
+                }
+            }
+            YsSectionLabel("连续被跳过的素材（已不再出现）")
+            YsCard {
+                st?.disliked?.forEach { m ->
+                    Text(buildAnnotatedString { withStyle(SpanStyle(color = GoldPrimary)) { append("· ") }; append(m.title) }, style = MaterialTheme.typography.bodyMedium, color = cs.onSurface)
+                }
+                if (st?.disliked?.isEmpty() != false) Text("无", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
+            }
+            YsSectionLabel("最近主题")
+            YsCard {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    st?.themes?.forEach { (t, n) -> YsStatusPill(t + "×" + n, live = false) }
+                }
+            }
+            YsCard {
+                Text("重置", style = YsCardTitleStyle())
+                // 两钮并排会把「清除全部播放记录」截成省略号，改为上下堆叠各占满行
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    YsSecondaryButton("清除跳过记录", onClick = { scope.launch { withContext(Dispatchers.IO) { AppGraph.db.playEventDao().deleteSkips() }; version++ } }, fill = true)
+                    YsSecondaryButton("清除全部播放记录", onClick = { scope.launch { withContext(Dispatchers.IO) { AppGraph.db.playEventDao().deleteAll() }; version++ } }, fill = true)
+                }
+            }
+        }
+    }
+}
+
+/** 行间发丝线（设计稿 .skip-row 的 border-bottom） */
+@Composable
+private fun Hairline() = HorizontalDivider(color = LineSubtle, thickness = 1.dp)

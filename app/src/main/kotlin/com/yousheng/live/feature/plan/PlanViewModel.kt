@@ -1,0 +1,189 @@
+package com.yousheng.live.feature.plan
+
+import android.content.Context
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.yousheng.live.core.data.AppGraph
+import com.yousheng.live.core.data.PlanRepository
+import com.yousheng.live.core.data.SettingsRepository
+import com.yousheng.live.core.model.ApplyMode
+import com.yousheng.live.core.model.CommandAction
+import com.yousheng.live.core.model.CommandSource
+import com.yousheng.live.core.model.PlanRevision
+import com.yousheng.live.core.model.ProgramPlan
+import com.yousheng.live.core.model.ProgramSegment
+import com.yousheng.live.core.model.SegmentKind
+import com.yousheng.live.engine.command.Command
+import com.yousheng.live.engine.command.CommandResult
+import com.yousheng.live.feature.playback.PlaybackLink
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.launch
+
+/** 方案列表行：附带段落摘要、无库存栏目名（修复入口）。 */
+data class PlanRow(
+    val plan: ProgramPlan,
+    val segments: List<ProgramSegment>,
+    val categoryNames: Map<String, String>,
+    val stock: Map<String, Int>,
+) {
+    fun segmentLabel(seg: ProgramSegment): String = when (seg.kind) {
+        SegmentKind.SPEECH -> (categoryNames[seg.categoryId] ?: seg.categoryId) + if (seg.unit == com.yousheng.live.core.model.SegmentUnit.MINUTES) " " + seg.value + " 分钟" else " ×" + seg.value
+        SegmentKind.MUSIC -> "音乐 " + seg.value + " 分钟"
+        SegmentKind.SILENCE -> "留白 " + seg.value + " 分钟"
+    }
+    val lowStock: List<ProgramSegment> get() = segments.filter { it.kind == SegmentKind.SPEECH && (stock[it.categoryId] ?: 0) == 0 }
+    val summary: String get() = segments.joinToString(" → ") { segmentLabel(it) }
+}
+
+/** 编辑器状态：draft 的字段可直接改，save() 时整体写入。 */
+data class PlanEditorState(
+    val loading: Boolean = true,
+    val planId: String? = null,
+    val builtin: Boolean = false,
+    val revision: Long = 1,
+    val name: String = "",
+    val description: String = "",
+    val speed: Float = 1f,
+    val defaultVoiceId: String? = null,
+    val defaultAiRatio: Int? = null,
+    val defaultFreshness: Int? = null,
+    val segments: List<ProgramSegment> = emptyList(),
+    val dirty: Boolean = false,
+    val busy: Boolean = false,
+    val message: String? = null,
+    val revisions: List<PlanRevision> = emptyList(),
+    val newPlan: Boolean = false,
+) {
+    val valid: Boolean get() = name.isNotBlank() && segments.isNotEmpty()
+}
+
+class PlanViewModel(private val repo: PlanRepository, private val settings: SettingsRepository) : ViewModel() {
+    private val stock = MutableStateFlow<Map<String, Int>>(emptyMap())
+    private val categories = MutableStateFlow<Map<String, String>>(emptyMap())
+
+    val rows: StateFlow<List<PlanRow>> = combine(repo.observePlans(), stock, categories) { plans, s, c -> plans.map { PlanRow(it, repo.segmentsOf(it), c, s) } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val categoryNames: StateFlow<Map<String, String>> = categories.asStateFlow()
+
+    private val _editor = MutableStateFlow(PlanEditorState())
+    val editor: StateFlow<PlanEditorState> = _editor.asStateFlow()
+
+    init { viewModelScope.launch { categories.value = AppGraph.db.categoryDao().all().associate { c -> c.id to c.name }; stock.value = repo.stockByCategory() } }
+
+
+    fun refreshStock() { viewModelScope.launch { stock.value = repo.stockByCategory() } }
+
+    fun open(id: String?) {
+        viewModelScope.launch {
+            if (id == null) {
+                _editor.value = PlanEditorState(loading = false, newPlan = true, name = "新方案", dirty = true)
+                return@launch
+            }
+            val p = repo.plan(id) ?: run { _editor.value = PlanEditorState(loading = false, message = "方案不存在"); return@launch }
+            _editor.value = PlanEditorState(
+                loading = false, planId = p.id, builtin = p.builtin, revision = p.revision, name = p.name, description = p.description, speed = p.speed,
+                defaultVoiceId = p.defaultVoiceId, defaultAiRatio = p.defaultAiRatio, defaultFreshness = p.defaultFreshness,
+                segments = repo.segmentsOf(p), revisions = repo.revisions(p.id),
+            )
+        }
+    }
+
+    private fun edit(block: (PlanEditorState) -> PlanEditorState) { _editor.value = block(_editor.value).copy(dirty = true, message = null) }
+    fun setName(v: String) = edit { it.copy(name = v, dirty = true) }
+    fun setDescription(v: String) = edit { it.copy(description = v) }
+    fun setSpeed(v: Float) = edit { it.copy(speed = (v * 100).toInt() / 100f) }
+    fun setDefaultAiRatio(v: Int?) = edit { it.copy(defaultAiRatio = v) }
+    fun setDefaultFreshness(v: Int?) = edit { it.copy(defaultFreshness = v) }
+    fun setDefaultVoice(v: String?) = edit { it.copy(defaultVoiceId = v) }
+
+    fun moveSegment(from: Int, to: Int) = edit { st ->
+        if (from !in st.segments.indices || to !in st.segments.indices) st else st.copy(segments = st.segments.toMutableList().apply { add(to, removeAt(from)) })
+    }
+    fun removeSegment(i: Int) = edit { it.copy(segments = it.segments.filterIndexed { idx, _ -> idx != i }) }
+    fun duplicateSegment(i: Int) = edit { st ->
+        st.segments.getOrNull(i)?.let { s -> st.copy(segments = st.segments.toMutableList().apply { add(i + 1, s.copy(id = "seg-" + System.nanoTime())) }) } ?: st
+    }
+    fun addSegment() = edit { st ->
+        st.copy(segments = st.segments + ProgramSegment(id = "seg-" + System.nanoTime(), categoryId = categoryNames.value.keys.firstOrNull() ?: ""))
+    }
+    fun updateSegment(i: Int, seg: ProgramSegment) = edit { st -> st.copy(segments = st.segments.mapIndexed { idx, s -> if (idx == i) seg else s }) }
+
+    fun save() {
+        val st = _editor.value
+        if (!st.valid || st.busy) return
+        viewModelScope.launch {
+            _editor.value = st.copy(busy = true)
+            val saved = try {
+                val base = st.planId?.let { repo.plan(it) } ?: ProgramPlan(id = "", name = st.name, segmentsJson = "[]", createdAt = 0, updatedAt = 0)
+                val plan = base.copy(name = st.name.trim(), description = st.description.trim(), speed = st.speed, defaultVoiceId = st.defaultVoiceId, defaultAiRatio = st.defaultAiRatio, defaultFreshness = st.defaultFreshness)
+                if (st.planId == null) {
+                    // 新建：先建再保存一次，让 speed/默认配额与首版快照一致
+                    val id = repo.create(plan.name, plan.description, st.segments)
+                    val created = repo.plan(id) ?: error("方案创建失败")
+                    repo.save(created.copy(speed = plan.speed, defaultVoiceId = plan.defaultVoiceId, defaultAiRatio = plan.defaultAiRatio, defaultFreshness = plan.defaultFreshness), null, "编辑器保存")
+                } else repo.save(plan, st.segments, "编辑器保存")
+            } catch (e: Exception) { _editor.value = st.copy(busy = false, message = "保存失败：" + e.message); return@launch }
+            _editor.value = st.copy(busy = false, dirty = false, planId = saved.id, newPlan = false, builtin = saved.builtin, revision = saved.revision, message = "已保存（版本 " + saved.revision + "）", revisions = repo.revisions(saved.id))
+            refreshStock()
+        }
+    }
+
+    fun undo() {
+        val id = _editor.value.planId ?: return
+        viewModelScope.launch {
+            val restored = repo.undo(id)
+            if (restored == null) { _editor.value = _editor.value.copy(message = "没有可撤销的历史版本"); return@launch }
+            _editor.value = _editor.value.copy(name = restored.name, revision = restored.revision, segments = repo.segmentsOf(restored), dirty = false, message = "已撤销到版本 " + (restored.revision - 1), revisions = repo.revisions(id))
+            refreshStock()
+        }
+    }
+
+    fun duplicate(id: String) { viewModelScope.launch { repo.duplicate(id) } }
+
+    fun delete(id: String) {
+        viewModelScope.launch {
+            val p = repo.plan(id) ?: return@launch
+            try { repo.delete(p); refreshStock() } catch (e: Exception) { _editor.value = _editor.value.copy(message = e.message) }
+        }
+    }
+
+    /** 使用方案：记住为默认；若正在播放则通过命令在当前条结束后切换，否则直接开始播放。 */
+    fun usePlan(context: Context, id: String) {
+        viewModelScope.launch {
+            PlaybackLink.state.value.let { s ->
+                if (s.phase == com.yousheng.live.core.model.SessionState.IDLE || s.phase == com.yousheng.live.core.model.SessionState.STOPPED) {
+                    AppGraph.settings.setPlan(id)
+                    PlaybackLink.start(context, id)
+                } else {
+                    PlaybackLink.dispatch(Command(CommandAction.SET_PRESET, CommandSource.UI, ApplyMode.AFTER_ITEM, mapOf("id" to id)))
+                }
+            }
+        }
+    }
+
+    /** 试听栏目：从该栏目随机挑一条立即插播（不改方案）。 */
+    fun previewSegment(seg: ProgramSegment, now: Boolean) {
+        viewModelScope.launch {
+            PlaybackLink.dispatch(Command(CommandAction.INSERT_SEGMENT, CommandSource.UI, args = mapOf("categoryId" to seg.categoryId, "count" to "1", "when" to if (now) "now" else "next")))
+        }
+    }
+
+    fun previewMaterial(materialId: String, now: Boolean) {
+        viewModelScope.launch { PlaybackLink.dispatch(Command(CommandAction.INSERT_SEGMENT, CommandSource.UI, args = mapOf("materialId" to materialId, "when" to if (now) "now" else "next"))) }
+    }
+
+    fun adjust(action: String, minutes: Int) {
+        viewModelScope.launch { PlaybackLink.dispatch(Command(CommandAction.ADJUST_PLAN, CommandSource.UI, args = mapOf("action" to action, "minutes" to minutes.toString()))) }
+    }
+
+    companion object {
+        fun factory() = viewModelFactory { initializer { PlanViewModel(AppGraph.plans, AppGraph.settings) } }
+    }
+}

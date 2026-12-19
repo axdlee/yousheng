@@ -1,0 +1,106 @@
+package com.yousheng.live.feature.settings
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Upload
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.yousheng.live.feature.plan.TextAction
+import com.yousheng.live.core.data.AppGraph
+import com.yousheng.live.core.data.BackupManager
+import com.yousheng.live.ui.components.YsCard
+import com.yousheng.live.ui.components.YsScaffold
+import com.yousheng.live.ui.components.YsScrollColumn
+import com.yousheng.live.ui.components.YsSecondaryButton
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** 数据管理（PRD 470）：备份/恢复（不含 Key）、缓存空间、清理、重置；版本随备份 meta 走。 */
+@Composable
+fun DataScreen(onBack: () -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val mgr = remember { BackupManager(ctx, AppGraph.settings) }
+    var cache by remember { mutableStateOf(0L) }
+    var msg by remember { mutableStateOf("") }
+    var confirm by remember { mutableStateOf("") }
+    LaunchedEffect(Unit) { cache = withContext(Dispatchers.IO) { mgr.cacheBytes() } }
+    val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        uri?.let { u -> scope.launch { runCatching { ctx.contentResolver.openOutputStream(u)?.use { mgr.exportTo(it) } }.onSuccess { msg = "已备份到 " + u.lastPathSegment }.onFailure { msg = "备份失败：" + it.message } } }
+    }
+    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { u -> scope.launch { ctx.contentResolver.openInputStream(u)?.use { ins -> val r = mgr.restoreFrom(ins); msg = r.fold({ "已恢复（schema " + it.schemaVersion + "，导出于 " + java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.CHINA).format(java.util.Date(it.exportedAt)) + "）；Key 与遥控配对不随备份，请重新配置" }, { "恢复失败：" + it.message }) } } }
+    }
+    val cs = MaterialTheme.colorScheme
+
+    YsScaffold(title = "数据管理", onBack = onBack) { padding ->
+        YsScrollColumn(padding) {
+            YsCard {
+                Text("备份包含素材、方案、知识库、播放历史与非敏感偏好；不含 API Key 与遥控配对。恢复会覆盖当前数据。", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    YsSecondaryButton("备份到文件", onClick = { exportLauncher.launch("yousheng-backup.zip") }, icon = Icons.Outlined.Upload, modifier = Modifier.weight(1f), fill = true)
+                    YsSecondaryButton("从文件恢复", onClick = { confirm = "恢复会覆盖当前数据，继续？" }, icon = Icons.Outlined.Download, modifier = Modifier.weight(1f), fill = true)
+                }
+                if (msg.isNotBlank()) Text(msg, style = MaterialTheme.typography.bodyMedium, color = if (msg.contains("失败")) cs.error else cs.primary)
+            }
+            YsCard {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("缓存空间：" + cache / 1024 / 1024 + " MB", style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium), modifier = Modifier.alignByBaseline())
+                    Text("（已合成音频与临时文件；不含模型）", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, modifier = Modifier.alignByBaseline())
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    YsSecondaryButton("清理缓存", onClick = { confirm = "清理缓存" }, modifier = Modifier.weight(1f), fill = true)
+                    YsSecondaryButton("重置全部数据", onClick = { confirm = "重置" }, icon = Icons.Outlined.DeleteOutline, modifier = Modifier.weight(1f), fill = true)
+                }
+            }
+        }
+    }
+    if (confirm.isNotBlank()) {
+        AlertDialog(
+            onDismissRequest = { confirm = "" },
+            title = { Text(if (confirm == "重置") "重置全部数据？" else confirm) },
+            text = { Text(if (confirm == "重置") "删除所有素材、方案、历史与设置（含 Key），恢复到首次安装状态。此操作不可撤销，建议先备份。" else "确定执行「" + confirm + "」？") },
+            confirmButton = {
+                val reset = confirm == "重置"
+                TextAction("确定", {
+                    val which = confirm; confirm = ""
+                    scope.launch {
+                        when (which) {
+                            "清理缓存" -> cache -= withContext(Dispatchers.IO) { mgr.clearCache() }
+                            "恢复会覆盖当前数据，继续？" -> importLauncher.launch(arrayOf("application/zip", "application/octet-stream"))
+                            "重置" -> withContext(Dispatchers.IO) {
+                                val target = ctx.getDatabasePath(com.yousheng.live.core.data.db.YouShengDatabase.NAME)
+                                AppGraph.rebuildDb { close -> close(); target.delete(); java.io.File(target.absolutePath + "-wal").delete(); java.io.File(target.absolutePath + "-shm").delete() }
+                                ctx.cacheDir.deleteRecursively(); java.io.File(ctx.filesDir, "audio").deleteRecursively()
+                                AppGraph.settings.clearAll()
+                            }
+                        }
+                    }
+                }, danger = reset)
+            },
+            dismissButton = { TextAction("取消", { confirm = "" }, color = cs.onSurface) },
+        )
+    }
+}

@@ -1,0 +1,327 @@
+package com.yousheng.live.engine.tts
+
+import android.content.Context
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.net.Uri
+import android.util.Log
+import com.k2fsa.sherpa.onnx.GenerationConfig
+import com.k2fsa.sherpa.onnx.OfflineTts
+import com.k2fsa.sherpa.onnx.OfflineTtsConfig
+import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
+import com.k2fsa.sherpa.onnx.OfflineTtsZipVoiceModelConfig
+import com.yousheng.live.probe.audio.WavIo
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.nio.ByteOrder
+import kotlin.math.abs
+
+/**
+ * 本地 ZipVoice-Distill INT8 零样本克隆引擎（ADR 0010，主引擎）。
+ *
+ * 音质基准 = 用户盲听通过的配置，不得擅自改动：encoder.int8.onnx + decoder.int8.onnx + vocos_24khz.onnx，
+ * num_steps = 4，参考音频 + 参考文本克隆，输出峰值归一到 -1 dBFS。参考音频特征在 sherpa-onnx 内按次 Generate
+ * 只编码一次、各句复用，所以整条素材尽量一次合成（见 PlaybackService 对段的合并）。
+ *
+ * 模型目录 files/models/zipvoice-distill-int8（或 getExternalFilesDir 同名目录，便于 adb push）；
+ * 音色目录 files/voices/<id>.wav|.txt|.name；模型包自带的 test_wavs 只作测试基准。
+ */
+class ZipVoiceTtsEngine(private val context: Context, private val numThreads: Int = DEFAULT_THREADS, private val numSteps: Int = DEFAULT_STEPS) : TtsEngine {
+    override val id = ID
+    override val modelVersion = MODEL_VERSION
+    private var tts: OfflineTts? = null
+    override val isPrepared: Boolean get() = tts != null
+
+    /** sherpa-onnx 2.0.4 的 OfflineTts 没有 stop()：generate 回调返回 0 表示停止、1 表示继续（与旧 C API 相反）。 */
+    @Volatile private var cancelRequested = false
+    @Volatile var lastFaultAt = 0L
+        private set
+    @Volatile var lastFault: String? = null
+        private set
+    @Volatile var lastWallMs = 0L
+        private set
+    @Volatile var lastAudioMs = 0L
+        private set
+    private var voicesCache: List<TtsVoice> = emptyList()
+
+    override suspend fun prepare() = withContext(Dispatchers.IO) {
+        if (tts != null) return@withContext
+        val (dir, missing) = modelStatus(context)
+        if (missing.isNotEmpty()) throw TtsException("ZipVoice 模型缺失: " + missing.joinToString(", ") + "（目录 " + dir.absolutePath + "）")
+        val t0 = System.currentTimeMillis()
+        val obj = OfflineTts(null, config(dir, numThreads))
+        tts = obj
+        voicesCache = scanVoices(context)
+        Log.i(TAG, "ZipVoice 就绪 loadMs=" + (System.currentTimeMillis() - t0) + " threads=" + numThreads + " steps=" + numSteps + " voices=" + voicesCache.size + " rate=" + obj.sampleRate())
+    }
+
+    override fun listVoices(): List<TtsVoice> = voicesCache.ifEmpty { scanVoices(context).also { voicesCache = it } }
+
+    /** 音色目录变化（导入/删除）后刷新 */
+    fun refreshVoices() { voicesCache = scanVoices(context) }
+
+    override fun capabilities() = TtsCapabilities(
+        engineId = id, modelVersion = modelVersion, sampleRate = SAMPLE_RATE, numSpeakers = listVoices().size,
+        supportsSpeed = true, supportsPitch = false, supportsInstruction = false, supportsEmotion = false,
+        supportsParalinguistic = false, supportsEmphasis = false, supportsPace = false,
+    )
+
+    override suspend fun synthesize(text: String, params: TtsParams, target: File): SynthesisResult = withContext(Dispatchers.IO) {
+        val obj = tts ?: throw TtsException("ZipVoice 未加载")
+        val clean = text.trim()
+        if (clean.isEmpty()) throw TtsException("空文本")
+        val voices = listVoices()
+        val v = voices.firstOrNull { it.speakerId == params.speakerId } ?: voices.firstOrNull() ?: throw TtsException("没有可用参考音色，请先在「语音 / 浮窗」页导入")
+        cancelRequested = false
+        val t0 = System.nanoTime()
+        try {
+            val audio = obj.generateWithConfigAndCallback(clean, generationConfig(v, params.speed)) { _ -> if (cancelRequested) 0 else 1 }
+            if (cancelRequested) throw TtsException("已取消")
+            if (audio.samples.isEmpty()) throw TtsException("合成结果为空")
+            val wallMs = (System.nanoTime() - t0) / 1_000_000
+            val pcm = normalize(audio.samples)
+            WavIo.write(target, pcm, audio.sampleRate)
+            val durationMs = pcm.size * 1000L / audio.sampleRate
+            lastWallMs = wallMs; lastAudioMs = durationMs
+            SynthesisResult(target, durationMs, audio.sampleRate, wallMs, if (durationMs > 0) wallMs.toFloat() / durationMs else Float.MAX_VALUE)
+        } catch (e: TtsException) {
+            throw e
+        } catch (e: Throwable) {
+            lastFaultAt = System.currentTimeMillis(); lastFault = e.message?.take(200) ?: e.javaClass.simpleName
+            throw TtsException("ZipVoice 合成失败: " + lastFault, e)
+        }
+    }
+
+    override fun cancel() { cancelRequested = true }
+
+    override fun release() {
+        tts?.free(); tts = null
+    }
+
+    private fun generationConfig(v: TtsVoice, speed: Float): GenerationConfig {
+        val wav = WavIo.read(File(v.ref ?: throw TtsException("参考音频不存在: " + v.displayName)))
+        val ref = FloatArray(wav.samples.size / wav.channels) { wav.samples[it * wav.channels] / 32768f }
+        return GenerationConfig().apply {
+            referenceAudio = ref
+            referenceSampleRate = wav.sampleRate
+            referenceText = referenceTextOf(context, v)
+            numSteps = this@ZipVoiceTtsEngine.numSteps
+            this.speed = speed.coerceIn(0.6f, 1.5f)
+        }
+    }
+
+    /** 峰值归一到 -1 dBFS（与盲听基准一致） */
+    private fun normalize(samples: FloatArray): ShortArray {
+        var peak = 0f
+        for (s in samples) if (abs(s) > peak) peak = abs(s)
+        val gain = if (peak > 1e-4f) 0.891f / peak else 1f
+        return ShortArray(samples.size) { (samples[it].coerceIn(-1f, 1f) * gain * 32767f).toInt().toShort() }
+    }
+
+    companion object {
+        const val ID = "zipvoice"
+        const val MODEL_VERSION = "zipvoice-distill-int8-zh-en-emilia"
+        const val MODEL_DIR = "zipvoice-distill-int8"
+        const val VOICE_ID_PREFIX = "zv:"
+        const val TEST_VOICE_ID_PREFIX = "zv:test-"
+        const val SAMPLE_RATE = 24000
+        const val DEFAULT_THREADS = 4
+        const val DEFAULT_STEPS = 4
+        /** 参考音频上限：ZipVoice 建议短参考（单说话人 <3 s 最佳，过长会拖慢并劣化），超过部分截断 */
+        const val MAX_REF_SECONDS = 12
+        private val REQUIRED = listOf("encoder.int8.onnx", "decoder.int8.onnx", "vocos_24khz.onnx", "lexicon.txt", "tokens.txt")
+        private const val TAG = "YS/ZipVoice"
+
+        fun voicesDir(context: Context): File = File(context.filesDir, "voices").apply { mkdirs() }
+
+        /** 模型目录：内部 files 优先，其次外部私有目录；返回 (目录, 缺失文件) */
+        fun modelStatus(context: Context): Pair<File, List<String>> {
+            val candidates = listOfNotNull(context.filesDir, context.getExternalFilesDir(null)).map { File(it, "models/" + MODEL_DIR) }
+            val ready = candidates.firstOrNull { d -> d.isDirectory && REQUIRED.all { File(d, it).canRead() } }
+            if (ready != null) return ready to emptyList()
+            val d = candidates.last()
+            return d to REQUIRED.filter { !File(d, it).exists() }
+        }
+
+        fun isModelReady(context: Context): Boolean = modelStatus(context).second.isEmpty()
+
+        /** 用户导入的参考音色（按名字排序，speakerId 即列表下标）；模型包自带的测试参考排在后面，只作基准 */
+        fun scanVoices(context: Context): List<TtsVoice> {
+            val mine = voicesDir(context).listFiles { f -> f.extension == "wav" }.orEmpty()
+                .map { f ->
+                    val stem = f.nameWithoutExtension
+                    TtsVoice(id = VOICE_ID_PREFIX + stem, speakerId = -1, displayName = displayNameOf(context, stem), lang = "zh", ref = f.absolutePath)
+                }.sortedBy { it.displayName }
+            return (mine + testVoices(context)).mapIndexed { i, v -> v.copy(speakerId = i) }
+        }
+
+        private fun referenceTextFile(context: Context, stem: String) = File(voicesDir(context), stem + ".txt")
+        private fun nameFile(context: Context, stem: String) = File(voicesDir(context), stem + ".name")
+        fun displayNameOf(context: Context, stem: String): String = nameFile(context, stem).takeIf { it.exists() }?.readText()?.trim()?.takeIf { it.isNotEmpty() } ?: stem
+
+        private fun testVoices(context: Context): List<TtsVoice> {
+            val (dir, _) = modelStatus(context)
+            val f = File(dir, "test_wavs/prompt.txt")
+            if (!f.exists()) return emptyList()
+            return f.readLines().mapNotNull { line ->
+                val idx = line.indexOf(' ')
+                if (idx <= 0) null else {
+                    val wav = line.substring(0, idx).trim()
+                    val text = line.substring(idx + 1).trim()
+                    val stem = wav.substringBeforeLast('.')
+                    if (text.isEmpty() || !File(dir, "test_wavs/" + wav).exists()) null
+                    else TtsVoice(id = TEST_VOICE_ID_PREFIX + stem, speakerId = -1, displayName = "测试参考 " + stem, lang = "zh", ref = File(dir, "test_wavs/" + wav).absolutePath)
+                }
+            }
+        }
+
+        /** 参考文本：用户音色在 files/voices/<id>.txt；测试参考在模型包 test_wavs/prompt.txt */
+        fun referenceTextOf(context: Context, v: TtsVoice): String {
+            val stem = v.id.removePrefix(VOICE_ID_PREFIX)
+            referenceTextFile(context, stem).takeIf { it.exists() }?.let { return it.readText().trim() }
+            val wavName = v.id.removePrefix(TEST_VOICE_ID_PREFIX) + ".wav"
+            val (dir, _) = modelStatus(context)
+            return File(dir, "test_wavs/prompt.txt").takeIf { it.exists() }?.readLines()?.firstOrNull { it.startsWith(wavName + " ") }?.substringAfter(' ')?.trim() ?: ""
+        }
+
+        /** 删除用户导入的参考音色（测试参考不可删） */
+        fun deleteVoice(context: Context, id: String) {
+            val stem = id.removePrefix(VOICE_ID_PREFIX)
+            if (stem.isBlank() || id.startsWith(TEST_VOICE_ID_PREFIX)) return
+            listOf("wav", "txt", "name").forEach { File(voicesDir(context), stem + "." + it).delete() }
+        }
+
+        /**
+         * 导入参考音色：任意可解码音频 → 单声道 24 kHz PCM16，超过 [MAX_REF_SECONDS] 截断。
+         * 参考文本必须与音频内容严格对应（ZipVoice 对齐敏感）。
+         */
+        fun importVoice(context: Context, uri: Uri, displayName: String, referenceText: String): TtsVoice {
+            val text = referenceText.trim()
+            require(text.isNotEmpty()) { "参考文本不能为空" }
+            val pcm = PcmDecoder.decode(context, uri, SAMPLE_RATE, MAX_REF_SECONDS) ?: throw TtsException("无法解码该音频（请选 wav / mp3 / m4a）")
+            require(pcm.size > SAMPLE_RATE / 2) { "参考音频太短（至少 0.5 秒）" }
+            val name = displayName.trim().ifEmpty { "音色" }
+            val stem = System.currentTimeMillis().toString(36) + "_" + name.map { if (it.isLetterOrDigit()) it else '_' }.joinToString("").take(16)
+            val dir = voicesDir(context)
+            WavIo.write(File(dir, stem + ".wav"), pcm, SAMPLE_RATE)
+            File(dir, stem + ".txt").writeText(text)
+            File(dir, stem + ".name").writeText(name)
+            return TtsVoice(id = VOICE_ID_PREFIX + stem, speakerId = -1, displayName = name, lang = "zh", ref = File(dir, stem + ".wav").absolutePath)
+        }
+
+        fun updateReferenceText(context: Context, id: String, text: String) {
+            val stem = id.removePrefix(VOICE_ID_PREFIX)
+            if (id.startsWith(TEST_VOICE_ID_PREFIX) || stem.isBlank()) return
+            referenceTextFile(context, stem).writeText(text.trim())
+        }
+
+        fun config(dir: File, numThreads: Int): OfflineTtsConfig {
+            fun p(n: String) = File(dir, n).absolutePath
+            val dataDir = File(dir, "espeak-ng-data").takeIf { it.isDirectory }?.absolutePath ?: ""
+            return OfflineTtsConfig(
+                model = OfflineTtsModelConfig(
+                    zipvoice = OfflineTtsZipVoiceModelConfig(
+                        tokens = p("tokens.txt"), encoder = p("encoder.int8.onnx"), decoder = p("decoder.int8.onnx"),
+                        vocoder = p("vocos_24khz.onnx"), dataDir = dataDir, lexicon = p("lexicon.txt"),
+                    ),
+                    numThreads = numThreads, provider = "cpu",
+                ),
+                ruleFsts = "", maxNumSentences = 1,
+            )
+        }
+    }
+}
+
+/** 把任意可解码音频解码成单声道 PCM16 并线性重采样到目标采样率（参考音色导入用）。 */
+object PcmDecoder {
+    fun decode(context: Context, uri: Uri, targetRate: Int, maxSeconds: Int): ShortArray? {
+        val extractor = MediaExtractor()
+        var codec: MediaCodec? = null
+        try {
+            extractor.setDataSource(context, uri, null)
+            var track = -1
+            var fmt: MediaFormat? = null
+            for (i in 0 until extractor.trackCount) {
+                val f = extractor.getTrackFormat(i)
+                if (f.getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true) { track = i; fmt = f; break }
+            }
+            if (track < 0 || fmt == null) return null
+            extractor.selectTrack(track)
+            val mime = fmt.getString(MediaFormat.KEY_MIME)!!
+            codec = MediaCodec.createDecoderByType(mime)
+            codec.configure(fmt, null, null, 0)
+            codec.start()
+            val out = ArrayList<ShortArray>()
+            var total = 0L
+            var rate = fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+            var channels = fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+            val maxSamples = targetRate.toLong() * maxSeconds
+            val info = MediaCodec.BufferInfo()
+            var inputDone = false
+            var outputDone = false
+            while (!outputDone && total < maxSamples * 4) {
+                if (!inputDone) {
+                    val inIdx = codec.dequeueInputBuffer(10_000)
+                    if (inIdx >= 0) {
+                        val buf = codec.getInputBuffer(inIdx)!!
+                        val n = extractor.readSampleData(buf, 0)
+                        if (n < 0) { codec.queueInputBuffer(inIdx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM); inputDone = true }
+                        else { codec.queueInputBuffer(inIdx, 0, n, extractor.sampleTime, 0); extractor.advance() }
+                    }
+                }
+                val outIdx = codec.dequeueOutputBuffer(info, 10_000)
+                when {
+                    outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        val f = codec.outputFormat
+                        rate = f.getInteger(MediaFormat.KEY_SAMPLE_RATE); channels = f.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                    }
+                    outIdx >= 0 -> {
+                        val buf = codec.getOutputBuffer(outIdx)!!
+                        buf.position(info.offset); buf.limit(info.offset + info.size)
+                        buf.order(ByteOrder.LITTLE_ENDIAN)
+                        val frames = info.size / (2 * channels)
+                        val mono = ShortArray(frames)
+                        var p = 0
+                        for (fr in 0 until frames) {
+                            var acc = 0
+                            for (c in 0 until channels) acc += buf.getShort(p + (fr * channels + c) * 2).toInt()
+                            mono[fr] = (acc / channels).toShort()
+                        }
+                        val resampled = if (rate == targetRate) mono else resample(mono, rate, targetRate)
+                        out += resampled; total += resampled.size
+                        codec.releaseOutputBuffer(outIdx, false)
+                        if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) outputDone = true
+                    }
+                }
+            }
+            codec.stop(); codec.release(); codec = null
+            if (out.isEmpty()) return null
+            val all = ShortArray(total.coerceAtMost(maxSamples).toInt())
+            var pos = 0
+            for (c in out) { val n = minOf(c.size.toLong(), all.size - pos.toLong()).toInt(); if (n <= 0) break; c.copyInto(all, pos, 0, n); pos += n }
+            return all
+        } catch (e: Exception) {
+            return null
+        } finally {
+            runCatching { codec?.release() }
+            runCatching { extractor.release() }
+        }
+    }
+
+    fun resample(src: ShortArray, from: Int, to: Int): ShortArray {
+        if (from == to) return src
+        val ratio = from.toDouble() / to
+        val n = (src.size / ratio).toInt()
+        val out = ShortArray(n)
+        for (i in 0 until n) {
+            val x = i * ratio
+            val i0 = x.toInt().coerceIn(0, src.size - 1)
+            val i1 = (i0 + 1).coerceAtMost(src.size - 1)
+            val f = (x - i0).toFloat()
+            out[i] = (src[i0] + (src[i1] - src[i0]) * f).toInt().toShort()
+        }
+        return out
+    }
+}

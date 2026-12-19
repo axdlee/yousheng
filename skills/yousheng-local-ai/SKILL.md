@@ -1,0 +1,92 @@
+---
+name: yousheng-local-ai
+description: 有声小筑端侧 AI 的选型结论与实测数据：TTS 内置 CosyVoice3 0.5B 2512 RL（CrispASR C 运行时 + JNI，ADR 0006；模型文件、C API、环境变量、限制、文本正则化），云端 TTS（硅基流动 CosyVoice2，ADR 0008）优先、内置兜底，Kokoro 已删除；ASR 轻量优先，SenseVoice / X-ASR / Paraformer Small 三选一（POC-08 待测），本地优先指令引擎。含声音剧本协议、sherpa-onnx 调用方式、资源调度与温控退让。改 TTS/ASR 引擎、做语音导演/剧本转译、做语音指令解析、选线程或温控退让时读。
+---
+
+# 端侧 AI（有声小筑）
+
+## 选型结论（2026-12-19，ADR 0002 / 0004 / 0005 / 0006）
+| 用途 | 结论 | 依据 |
+|---|---|---|
+| 主力 TTS | **内置 CosyVoice3 0.5B 2512 RL**（GGUF，CrispASR C 运行时 MIT + 自写 JNI `native/ys-tts`，`CosyVoiceTtsEngine`） | 用户要求内置、只选一种、不管低端机；Fun-CosyVoice3 权重 Apache-2.0；中文断句/情感表现好；备选 Ming3 via audio.cpp |
+| 主力（已配置时） | 云端 TTS `CloudTtsEngine`（OpenAI 兼容 /audio/speech，预设硅基流动 FunAudioLLM/CosyVoice2-0.5B，ADR 0008） | 单请求 RTF≈0.1，多段并行（并发 3）整条 rtf 0.14–0.16；不支持 emotion/instruction；Key 只存设备 Keystore |
+| 离线兜底 | 内置 CosyVoice3 | 未配置云端、云端失败（60 s 冷却）或仅内置模式时使用；真机冷态也 RTF 3–7 且两分钟内触温控 |
+| 可选（不再主推） | VoiceBag 1.3.0 HTTP API（`VoiceBagHttpTtsEngine`，设置里显式选才用） | 2026-12-19 上午的方案，用户同日改为内置 |
+| ASR | **轻量优先，三选一**：SenseVoiceSmall INT8（默认候选）/ X-ASR Zipformer INT8（流式 + 热词）/ Paraformer Small INT8（79 MB） | 家人短指令、普通话标准；同一批 100–200 条真实指令实测后只集成一个（POC-08） |
+| ASR 推理 | sherpa-onnx + ONNX Runtime **CPU**、INT8、2 线程起、16 kHz 单声道 | GPU/NPU 留给直播与 TTS |
+| 语音指令 | 本地优先指令引擎（规则/词典/同义词/参数提取）+ 云端意图引擎仅处理复杂语义 | ≥90% 高频指令离线；暂停/静音/停止不等大模型 |
+| TTS 推理体系 | 优先复用 VoiceBag（AGPL-3.0，家庭自用） | 先用其 127.0.0.1 HTTP API 验证，再把推理桥集成进单 APP |
+
+**不要**再引入 Kokoro 或给内置 CosyVoice3 找「更快版本」（FLOW_STEPS 已是 6、Vulkan 在 Adreno 不可用、MNN 移植 1–2 周且收益不如云端），也不要给 ASR 换模型（FireRedASR2 / Fun-ASR-Nano / Qwen3-ASR / Whisper 均不考虑）。CosyVoice3 真机冷态复核（2026-12-19）：RTF 3–7、75 s 触温控，结论见 docs/testing/云端TTS-接入与去Kokoro记录.md；唯一公开的 Android 实测（Nian27/CosyVoice3-MNN，8 Elite）热态 RTF 0.79–0.96、PSS 2.25 GB，并记录 CrispASR Vulkan 在 Adreno 上 DeviceLost/FP16 噪声，所以本项目 **CPU 推理、不开 --vulkan**。
+
+## CosyVoice3 内置链路事实（ADR 0006，docs/testing/CosyVoice3-内置TTS接入记录.md）
+- 模型 `models/cosyvoice3/`（HF cstr/cosyvoice3-0.5b-2512-GGUF）：`cosyvoice3-llm-rl-q4_k.gguf` 384 MB + `cosyvoice3-flow-q8_0.gguf` 361 MB + `cosyvoice3-hift-f16.gguf` 42 MB + `cosyvoice3-voices.gguf` 0.7 MB；运行时按 LLM 同目录自动找 flow（f16 / q8_0）、hift、voices；s3tok/campplus 仅 WAV 克隆需要（省 475 MiB 不装）。环境变量 COSYVOICE3_FLOW_PATH/HIFT_PATH/VOICES_PATH/CAMPPLUS_PATH 可覆盖。
+- 构建：`scripts/build-native.sh`（FORCE=1 重编 CrispASR：NDK 27、API 31、GGML_VULKAN=OFF、CRISPASR_AMR=OFF、OPUS_FETCH=ON，约 10 分钟）；产物 libcrispasr.so 23 MB + libggml* + libomp + libys_tts.so 进 `app/src/main/jniLibs/arm64-v8a/`。
+- C API（`include/crispasr_session.h` / `crispasr.h`）：open(model_path, threads) / set_voice(path|音色库名, ref_text?) / set_target_language / set_tts_seed / set_max_new_tokens / output_sample_rate / last_synth_error / synthesize(text, &n) → float32 24 kHz（需 crispasr_pcm_free）/ synthesize_streaming(cb) / close。**CosyVoice3 不支持 set_instruct**（只对 qwen3_tts/omnivoice 生效）；`CRISPASR_COSYVOICE3_FLOW_STEPS` 默认 10，文档实测 6 为甜点（引擎已设 6）。
+- 预烘焙音色库 8 个：zero_shot（中文女「沅君」）、fleurs-zh（中文女「清越」）、fleurs-en/ja/de/fr/es/ko；中文只有 2 个女声，更多中文音色用 `native/CrispASR/models/convert-cosyvoice3-voices-to-gguf.py` 离线烘焙进 voices.gguf（pivot-tts-clone）。
+- 运行时**无文本正则化**：`engine/tts/TtsTextNormalizer.forTts` 先把数字（分级/年份逐位/长号逐位/小数/百分比/时间/范围）、单位（km/kg/g/ml/L/mm/cm/m/°C）、符号（& × ÷ = → ~）写成汉字；英文原样交给多语模型。
+- 引擎行为：Mutex 串行；文本按终止标点/逗号切块（≤120 字）逐块合成，块间 120 ms 静音；float→int16 乘 0.891 留 1 dB 余量；cancel 用 AtomicBoolean；release 不阻塞（后台线程等锁 close）。播放服务 ensureEngine（ADR 0008）：pref voicebag 只用 VoiceBag；cloud 只用云端；cosyvoice 只用内置；auto = 已配置云端则云端优先，否则内置 CosyVoice3，内置缺模型/加载失败/合成故障冷却 5 分钟/机身 Status≥3 时回退云端，云端失败 60 s 冷却并回退内置。云端引擎在 synthesizeWith 里多段并行（并发 3）后按序拼接；内置保持顺序以维持流水线起播。音色同步 `syncCosyVoices` 写 voice_profiles（id 前缀 cv3-）。
+- 模拟器数据（YouSheng_Phone，4 线程）：热载 0.46–0.55 s，PSS 0.38 → 1.0–1.14 GB，RTF 3.0–5.7（模拟器不代表手机）。
+
+## 真机数据（一加 Ace 3，2026-12-18，详见 docs/testing/阶段00-真机测试记录.md）
+| 模型 | 线程 | 加载 | PSS 净增 | RTF | 备注 |
+|---|---|---|---|---|---|
+| （历史）Kokoro fp32 | 2 | ~2.0 s | ~530 MB | 1.171 | 2026-12-19 已删除，数据仅存档 |
+| SenseVoice int8 | 2 | 1.5 s | — | 0.062 | 6 条口令 CER 0 |
+
+- 回环识别（TTS→ASR）CER 0.000；主观 MOS 待 POC-07 家庭盲听。
+- CPU 频率随调度/温控在 1056–2188 MHz 波动，RTF 有噪声，比较时看同一轮 cpuMHz。
+- 单次合成 CPU 62→69 ℃、Thermal Status 2；连续合成用 adb `synth_loop`（count/threads/variant）+ SOAK 日志。
+
+## ASR 评测口径（POC-08，待执行）
+- 三模型同一批 100–200 条真实指令；记录**指令执行成功率**（不是 CER）、松手到本地执行 P95、PSS、直播同开时温控余量/电池温度。
+- 目标：≥99%（安静）/ ≥97%（直播环境）；≤500 ms；待机麦克风占用 0。错别字但匹配到栏目算成功，「不要暂停」执行成暂停算严重错误。
+- X-ASR 热词：栏目/音色/音乐/方案名 + 标签动态词典（如「葫说八道」「静享手作」）；Transducer 解码才支持，SenseVoice/Paraformer 走应用层纠错。
+- 麦克风冲突 7 项验收见 ADR 0005；不兼容则保留浮窗快捷操作 + 可选局域网副机遥控。
+
+## VoiceBag 本地 HTTP API（2026-12-19 读 main 源码核对，未真机验证）
+- 路由：`GET /health` `/status` `/models` `/result/latest`，`GET|POST /infer`，`POST /cancel`；127.0.0.1，端口看 /status；`adb forward tcp:端口 tcp:端口` 可从 Mac 调。
+- `/infer` 载荷：`backend` `modelId` `language` `promptLanguage` `text` `referenceAudioPath` `referenceText` `options{}`。
+- Ming `options`：`seed` + 互斥控制组 `speed|pitch|volume` / `emotion`(neutral happy sad angry fearful disgusted surprised) / `dialect` / `instruction`(+`use_reference`) / `ip`。**官方音色 `ip` 本身是控制组**，不能与 emotion/instruction/speed 叠加；官方音色的情感用 `ip` 变体（如 `灵晓声_高兴`，93 个）。默认 TTS 任务支持正文内副语言标签 `[Laughter]` `[Sigh]` `[Breathing]` `[Cough]` `[Uhm]` `[Surprise-ah/oh]` `[Dissatisfaction-hnn]` `[Confirmation-en]` `[Question-ei/ah/en/oh/huh]`；IP 任务是否保留标签待测。
+- CosyVoice3 `options`：`speed`(0.5–2.0) `top-k` `top-p` `seed` `instruction`；`[breath]` `[laughter]` `<strong>` 是 tokenizer 特殊 token，移植版是否识别待测。
+- CosyVoice3/VoxCPM/OmniVoice 需 Android 12+；OmniVoice 需 QNN GPU。
+
+## 声音剧本（SoundScript）与语音导演
+- 协议：`{category, voiceProfile, delivery:{emotion,intensity,style,pace}, segments:[{type:"speech",text,emotion?,emphasis?[]},{type:"pause",durationMs},{type:"expression",expression,intensity}]}`，与模型解耦；Adapter 转译，不支持的能力明确降级，**不得把标签读成正文**，不要过度切分语音。精确停顿由音频引擎插入。
+- 12 类栏目表演策略见 ADR 0004 / 需求 V1.2 第 12 章；AI 生成内容时同时生成剧本并缓存。
+- 缓存键含剧本：sha256(speechText + soundScript + engineId + modelVersion + speakerId + rate + pitch + style + pronunciationVersion + format)。
+
+## 调用方式（探针实现）
+- `probe/tts/KokoroTtsEngine(context)`：历史探针页，模型已删除（显示缺失）；**任何引擎调用都必须在 IO 线程**（主线程调用曾导致 ANR，主线程网络调用会被 NetworkOnMainThreadException 静默吞掉）。
+- `probe/asr/SenseVoiceAsrEngine`：`recognizeFile` 返回文本 + lang/emotion/event；会自动补句号，比对 CER 用 `TextMetrics`。
+- 模型目录：`/sdcard/Android/data/<pkg>/files/models/`，`ModelStore` 以 `listFiles().isNotEmpty()` 判定可用；push 后必须 `chmod -R a+rX`。
+
+## 本地指令引擎（LocalCommandParser，2026-12-19，详见 docs/testing/阶段04-实现记录.md）
+- `engine/command/LocalCommandParser.parse(text, source)` 返回 `Outcome(commands, needsConfirm, message, confidence)`；规则顺序：否定形式 → 播放控制 → 时长 → 音量 → 刷新/原创比例 → 插播/比重 → 栏目名/方案名单独出现 → 手作阶段 → 救场 → 方案 → 音色；多分句可组合动作合成一条 `PLAN_PATCH`（当前条结束后），控制类多句（「换话题，音乐小一点」）各句按顺序立即执行（commands 多条，NOW）。
+- 词典来自 `SeedData.plans`（方案别名）与 `SeedData.categories`（栏目别名，如「葫芦知识」→ gourd-craft；「葫说八道」靠编辑距离容错匹配）；加新方案/栏目别名改 `Lexicon.builtin()`。
+- 验收口径：指令执行成功率 = 动作一致且无需确认 / 总数，目标 ≥97%；`docs/testing/poc08-指令集.json` 129 条文本级预演 **100%**（`CommandSetBenchmarkTest`，JVM，178 µs/条）；机器口播 wav 由 `scripts/poc08-make-wavs.sh` 生成到 models/downloads/poc08，探针 ASR 页「POC-08 三模型对比」逐模型跑；真人口令 100–200 条待主播实录。
+- 分发统一走 `PlaybackLink.dispatch(Command)`，结果经 `PlaybackLink.results` 回 UI；否定句误执行视为严重错误，因此否定形式规则必须先于肯定形式。
+
+## 资源调度原则（需求硬约束）
+直播期间直播流畅与音频优先：推理任务排队、限制线程 ≤4、看 `SystemMonitor.headroomC`/`thermalStatus` 退让（thermal ≥ MODERATE 暂停补货）；TTS 采取「提前合成 + 播放队列」抵消 RTF；语音控制期间暂缓新的合成；ASR 直播前预加载、结束后释放。
+
+## 2026-12-19 CosyVoice3 真机复核补充（Ace 3）
+- ggml 必须带 `-DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod+i8mm`（scripts/build-native.sh 已加）；验证：`llvm-objdump -d libggml-cpu.so | grep -cE "\b(smmla|sdot|udot)\b"` 应 > 0。引擎启动时检查 /proc/cpuinfo 的 `i8mm` + `asimddp`，缺则不可用。
+- 合成线程绑大核（JNI pin_to_big_cores），Ace 3 绑到 5 核；合成后恢复亲和。
+- 真机热态（Thermal Status 3，skin 44–50 °C）RTF 7.7、PSS 1.0–1.2 GB、首段 20 多秒起播；冷态数据待补（见 docs/testing/CosyVoice3-内置TTS接入记录.md 第 6 节）。ColorOS skin 43 °C 就报 SEVERE，边充电边用会一直在 3。
+- 温控退让：预合成 ≥ MODERATE 暂停；按需合成 ≥ SEVERE 回退云端 TTS（已配置时），降温后自动换回内置。
+- 云端 WAV 读取：服务商流式写出的 wav 长度字段可能是 0xFFFFFFFF，读取器必须按实际文件长度截断（WavIo.read / CloudTtsEngine.WavHeader.read 已修）。
+- 云端 API 事实（2026-12-19）：硅基流动 `GET /v1/audio/voice/list` 取克隆音色 uri（`speech:...`）；预设音色 8 个 alex/anna/bella/benjamin/charles/claire/david/diana；MOSS-TTSD id 为 `fnlp/MOSS-TTSD-v0.5`、音色名未核实；429 为 TPM 限制；智谱 TTS 模型名 `glm-tts`。
+
+## 2026-12-19 POC-09 轻量本地 TTS 候选（探针已接入，待盲听与真机）
+- 记录与数据：docs/testing/POC-09-轻量TTS复评记录.md；盲听 docs/testing/poc09-盲听.html / 评分表。Mac M4 实测：Matcha-Baker rtf 0.018–0.024 / 323 MB、Suxin-Light 0.007–0.015 / 257 MB、Pocket 中文拼音 0.086–0.102 / 615 MB（CC-BY-NC）、ZipVoice distill int8 0.40–0.95 / ~650 MB。当前口径：云端优先不变；若本地引擎回归，首选 Matcha（Apache-2.0，sherpa-onnx AAR 直接可用，前端自带 jieba+lexicon）。
+- 探针：`probe/tts/Poc09TtsEngine.kt`（更多→阶段 00 探针→TTS），模型 `models/downloads/poc09/{matcha-icefall-zh-baker, sherpa-onnx-zipvoice-distill-int8-zh-en-emilia}` + 声码器 `vocos-22khz-univ.onnx`（Matcha）/ `vocos_24khz.onnx`（ZipVoice，必须 24k 版）；Matcha 配置 `OfflineTtsMatchaModelConfig(acousticModel, vocoder, lexicon, tokens, dataDir, dictDir)` + `ruleFsts="phone.fst,date.fst,number.fst"`；ZipVoice 配置 `OfflineTtsZipVoiceModelConfig(tokens, encoder, decoder, vocoder, lexicon)`，克隆用 `GenerationConfig().apply{ referenceAudio / referenceSampleRate / referenceText / numSteps / speed }` + `generateWithConfigAndCallback`。
+- **sherpa-onnx ≥1.12.30 Kotlin 回调语义：lambda `(FloatArray) -> Int` 返回 0 = 停止、1 = 继续**（与旧 C API「1 = 停止」相反，源码 offline-tts-matcha-impl.h `should_continue = callback(...)`）。写错会只合成第一句且无任何报错。取消写法：`{ _ -> if (cancelRequested) 0 else 1 }`。
+- Suxin-Light 若要上手机：sherpa-onnx 自带前端不兼容（mixed 音素 + pypinyin INITIALS/FINALS_TONE3 前端，PAD 仅在音节/词末），需 onnxruntime-android + Kotlin 移植前端；Mac 上仅能用其 Python 包。
+
+## 2026-12-19 TTS 定型：ZipVoice-Distill INT8 主引擎（ADR 0010，已接入 App）
+- 结论：云端唯一（ADR 0009）当天即被取代。用户盲听认可 ZipVoice-Distill INT8（雷军克隆），要求押注它、不得改步数/精度；Pocket 仅备用，Suxin/Matcha/Kokoro/CosyVoice3 停止投入。架构 = 本地 ZipVoice 主 + 云端 CosyVoice2 兜底（本地失败 / 模型缺失 / 温控 ≥ MODERATE 且云端已配置）+ 底乐垫场；`Settings.ttsEngine = auto|zipvoice|cloud`。
+- App 代码：`engine/tts/ZipVoiceTtsEngine.kt`（模型 `models/zipvoice-distill-int8`：encoder.int8 5.6 MB + decoder.int8 124.7 MB + vocos_24khz 54 MB + lexicon + tokens + espeak-ng-data；`OfflineTtsZipVoiceModelConfig(tokens, encoder, decoder, vocoder, dataDir, lexicon)`，provider cpu，maxNumSentences=1；dataDir 在 sherpa ≥2.0 已被忽略并告警，可留空）；克隆音色 = `files/voices/<id>.wav|.txt|.name`（PcmDecoder 解 mp3/m4a → 24 kHz 单声道，≤12 s），测试参考来自模型包 `test_wavs/prompt.txt`（id `zv:test-*`）。
+- 服务侧事实：参考音频每次 `synthesize` 重新编码（Ace 3 估约 1 s），所以 `PlaybackService.mergeForLocal` 把同角色相邻段合并成一次合成；本地串行、云端 3 路并行；`engineMutex` 防止试听 + 预加载并发加载两份模型（曾 1.1 GB 被模拟器 lmkd 杀）；`ACTION_PREPARE` 只预加载不开会话。
+- 模拟器数据（M4 宿主实跑）：就绪 1.8–2.9 s，整条素材 rtf 0.76–0.86；3 GB AVD 合成峰值 RSS 1.4 GB 会被杀 → AVD 已调 6 GB。真机数据待补（POC-09 记录 `6）。
+- sherpa-onnx 2.0.4 回调：`generateWithConfigAndCallback(text, gc) { _ -> if (cancel) 0 else 1 }`，返回 0 停止、1 继续。

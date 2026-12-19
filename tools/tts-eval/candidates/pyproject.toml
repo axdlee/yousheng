@@ -1,0 +1,13 @@
+[project]
+name = "ys-tts-candidates"
+version = "0.1.0"
+requires-python = ">=3.10"
+dependencies = [
+  "numpy>=1.24,<3",
+  "onnxruntime>=1.16",
+  "soundfile",
+  "scipy",
+  "sentencepiece",
+  "pypinyin>=0.50",
+  "piper-tts>=1.3",
+]

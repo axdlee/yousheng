@@ -1,0 +1,41 @@
+---
+name: yousheng-device-testing
+description: 一加 Ace 3 真机调试流程（无线 adb、亮屏保活、探针 APK 安装与证据收集），以及已实测的 ColorOS 坑（Log.d 被丢弃、adb push 目录权限、256KiB logcat、Hans 冻结）。改动探针、跑 POC、收集证据或真机表现诡异时先读。
+---
+
+# 有声小筑 真机调试（一加 Ace 3 / Ace 3 Pro）
+
+## 设备事实（2026-12-18 实测）
+- 调试机：OnePlus PJE110，Android 16（API 36），SM8550，ColorOS OPLUS V16.0.0，无线 adb serial 形如 `192.168.1.xxx:port`（每次连接端口会变，先 `adb devices -l`）。
+- 所有 adb 命令必须 `-s <serial>`（同设备还有 mdns 传输会重复列出）。
+- Debug 包 `com.yousheng.live.debug`；dsh-android 工具的 `serial` 参数同样要传。
+
+## 步骤
+1. 连接：`adb devices -l` 确认 `device` 状态；掉线用 `adb connect <ip:port>`。
+2. 亮屏保活（UI 自动化前必做，熄屏后截图全黑、点击无效）：`adb shell input keyevent KEYCODE_WAKEUP` + `adb shell svc power stayon true`；测完 `svc power stayon false` 还原。
+3. 构建安装：`SKIP_MODELS=1 scripts/build-install.sh <serial>`（已含 `logcat -G 16M`）；模型变了去掉 SKIP_MODELS。
+4. 驱动与观测：优先用探针 adb 命令（`adb shell am start-foreground-service -n com.yousheng.live.debug/com.yousheng.live.probe.audio.ProbePlaybackService --es cmd <短名> ...`，短名见 ProbeCommands.SHORT）+ `adb logcat -v threadtime "YS/:V" "*:S"`，而不是点屏幕。UI 验证用 `android_ui_tree`/`android_tap_element`，不读截图。
+5. 证据：`scripts/collect-probe.sh <serial>` 落到 `docs/testing/evidence/<日期>/`；WAV 在 `cache/probe/tts/`，导出 `adb exec-out run-as com.yousheng.live.debug cat cache/probe/tts/<f> > x.wav`。
+6. 结论写回 `docs/testing/阶段00-真机测试记录.md`，脚本改动同步进本 skill。
+
+## ColorOS 已验证的坑
+| 现象 | 原因 | 处理 |
+|---|---|---|
+| 应用 `Log.d` 不进 logcat | 系统策略丢弃第三方 D 级日志 | 用 `Log.i`（ProbeLog 已改） |
+| `adb push` 的模型目录 App 看不到（exists=false） | 目录属主 shell:ext_data_rw，FUSE 不放行 | push 后 `chmod -R a+rX`（push-models.sh 已含） |
+| 日志证据几分钟就被冲掉 | ring buffer 仅 256 KiB | `adb logcat -G 16M`（重启失效），及时 collect |
+| `run-as` 列 /storage/emulated/0/Android/data 报 Permission denied | runas_app 域限制 | 不能据此判断 App 可见性，以 App 自身日志为准 |
+| 后台服务可能被冻结 | OplusHansManager（日志 unfreeze ... StartService scene） | POC-06 长跑用 `scripts/soak-monitor.sh` 观察 |
+| `am start-foreground-service` 驱动服务 ~40s 后 ANR | 服务未在期限内 startForeground | 探针 adb 命令路径已先 startForeground(2001) |
+| 熄屏后 Everything 失效 | Dozing | 见步骤 2 |
+
+## 用户占用手机时
+用户明确说要拿手机 → 停止一切 adb 操作，只构建与写文档（AGENTS.md 第 10 条）。\n
+
+## 2026-12-19 补充（锁屏与 adb 驱动）
+- 手机设了锁屏凭据（`locksettings get-disabled` = false）时 adb 无法解锁：上滑 / `wm dismiss-keyguard` / KEYCODE_MENU 都无效，唤醒后约 10 s 自动灭屏；未充电时 `svc power stayon true` 无效，可改 `settings put system screen_off_timeout 1800000`（原值 30000，测完恢复）。需要 UI 的验证只能等用户解锁。
+- 锁屏期间用 `am start-foreground-service -n com.yousheng.live.debug/com.yousheng.live.probe.audio.ProbePlaybackService --es cmd <短名> --ei/--es/--ez/--el <参数>` 驱动服务；参数白名单在 onStartCommand（index/path/source/policy/volume/repeat/count/threads/sid/gapMs/variant）。进程若在灭屏时被 `am start` 拉起会卡住（ServiceRecord app=null、无 YS 日志），`am force-stop` 后重发即可。
+- `play_sample --ei index N` 的 N 是播放列表起始下标（0=三段约 44.7 s），不是单段编号；带音乐播放「变慢」是误判。
+- logcat 过滤：`logcat -d "YS/:V" "*:S"` 无效（tag 含斜杠），必须 `logcat -d | grep -F "YS/"`；`logcat -G 16M` 重启失效。
+- 夜间外放测试先把媒体音量设 0（`cmd media_session volume --stream 3 --set 0`，原值 10）。
+- POC-06 长跑采样 `scripts/soak-monitor.sh`：ColorOS 的 `dumpsys thermalservice` 没有 Thermal Headroom 字段，播讲位置取 `dumpsys media_session` 的 `position=`（首个，勿取 buffered position），播放态匹配 `state=PLAYING`。

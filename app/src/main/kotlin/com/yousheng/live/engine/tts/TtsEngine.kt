@@ -1,0 +1,58 @@
+package com.yousheng.live.engine.tts
+
+import java.io.File
+
+/** 音色（F-16 VoiceProfile 的引擎侧视图：id 与数据库 voice_profiles.id 一致）。 */
+data class TtsVoice(val id: String, val speakerId: Int, val displayName: String, val lang: String, val gender: String? = null, /** 引擎侧的音色引用（云端 voice 串），本地引擎为 null */ val ref: String? = null)
+
+data class TtsParams(val speakerId: Int, val speed: Float = 1.0f, val lang: String = "zh", val emotion: String? = null, val instruction: String? = null)
+
+data class TtsCapabilities(
+    val engineId: String,
+    val modelVersion: String,
+    val sampleRate: Int,
+    val numSpeakers: Int,
+    val supportsSpeed: Boolean,
+    val supportsPitch: Boolean = false,
+    /** V1.2：声音剧本能力位。不支持的项由 SoundScriptRenderer 明确降级，禁止把标签读成正文。 */
+    val supportsInstruction: Boolean = false,
+    val supportsEmotion: Boolean = false,
+    val supportsParalinguistic: Boolean = false,
+    val supportsEmphasis: Boolean = false,
+    val supportsPace: Boolean = false,
+)
+
+/**
+ * 渲染后的一段朗读：text 永远是干净正文（不含任何标签）；表演提示按引擎能力保留在字段里，
+ * 由各 Adapter 决定如何映射（云端 CosyVoice2：只认 speed；其余提示按能力位降级）。
+ * pauseAfterMs 由音频引擎插入精确静音，不交给模型。
+ */
+data class SpeechPart(
+    val text: String,
+    val pauseAfterMs: Long = 0,
+    val emotion: String? = null,
+    val emphasis: List<String> = emptyList(),
+    val paralinguistic: String? = null,
+    val instruction: String? = null,
+    val speedScale: Float = 1f,
+    /** 说话人角色（双人对话：非「主播」的角色用第二音色），null 表示主音色 */
+    val role: String? = null,
+)
+
+data class SynthesisResult(val file: File, val durationMs: Long, val sampleRate: Int, val wallMs: Long, val rtf: Float)
+
+class TtsException(message: String, cause: Throwable? = null) : Exception(message, cause)
+
+/** F-15 TtsEngine 契约：云端 TTS 按此接口接入（本地引擎已于 ADR 0009 移除，接口保留便于日后换服务商或再接入）。 */
+interface TtsEngine {
+    val id: String
+    val modelVersion: String
+    val isPrepared: Boolean
+    suspend fun prepare()
+    fun listVoices(): List<TtsVoice>
+    fun capabilities(): TtsCapabilities
+    /** 同步合成到目标文件；调用方应保证已在 IO 线程，并按需用 cancel() 中断。 */
+    suspend fun synthesize(text: String, params: TtsParams, target: File): SynthesisResult
+    fun cancel()
+    fun release()
+}

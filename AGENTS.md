@@ -1,0 +1,107 @@
+# 有声小筑（YouSheng）— Coding Agent 协作约定
+
+> 本文件是所有 Coding Agent 接续开发的入口。需求唯一来源：`docs/有声小筑.产品需求与技术实施方案 V1.2.docx`（V1.1 + 2026-12-19 TTS/ASR 选型修订；纯文本版 `docs/PRD-V1.2.txt`；由 `scripts/prd-make-v12.py` 从 V1.1 生成，改需求先改脚本再重跑）。
+
+## 项目概况
+- 中文名「有声小筑」，英文名 YouSheng，根目录 `yousheng/`，正式包名 `com.yousheng.live`，Debug 包名 `com.yousheng.live.debug`（同机共存，便于分别 dumpsys）。
+- 用途：家庭自用的「AI 主播」Android 应用——离线 TTS 播讲 + 背景音乐 + 本地 ASR 语音指令，可在直播（抖音/视频号等）时作为同机声源。
+- 设备：开发调试机 一加 Ace 3（骁龙 8 Gen 2）、正式机 一加 Ace 3 Pro（8 Gen 3），均 ARM64 / ColorOS。只针对这两台深度适配。
+- 开发机：Mac mini M4（macOS）。
+
+## 技术栈（阶段 00 基线，详见 docs/decisions/0001）
+- Kotlin 2.3 + Jetpack Compose（BOM 2026.03）+ Material3 + Navigation 3；AGP 9.0.1 / Gradle 9.1 / JDK 21（Android Studio 内置 JBR）。
+- minSdk 31 / targetSdk 36 / compileSdk 36；仅 arm64-v8a。
+- 媒体：androidx.media3 1.11（ExoPlayer + MediaSessionService）；前台服务类型 mediaPlayback。
+- 端侧 AI（ADR 0002/0004/0005/0008/0010）：TTS **本地 ZipVoice-Distill INT8 主引擎 + 云端兜底**（ADR 0010）：`ZipVoiceTtsEngine`（sherpa-onnx AAR 2.0.4，encoder/decoder int8 + vocos_24khz，num_steps=4 不得改；模型 `models/zipvoice-distill-int8` 197 MB，`scripts/fetch-models.sh` 组装；零样本克隆，音色 = `files/voices/<id>.wav|.txt|.name` 用户导入的参考音频 + 一字不差的参考文本，模型包 test_wavs 只作基准）；`CloudTtsEngine`（OpenAI 兼容 `/audio/speech`，预设硅基流动 FunAudioLLM/CosyVoice2-0.5B）为兜底/可选；`Settings.ttsEngine = auto|zipvoice|cloud`，auto 本地优先、温控 ≥ MODERATE 且云端已配置时云端优先，失败 45 s 冷却互为回退，全部不可用底乐垫场；CosyVoice3 / Kokoro / VoiceBag 已移除（归档 docs/archive/local-tts-removed-2026-12-19.tar.gz）；ASR **SenseVoice-Small int8**（ADR 0005，默认不预加载，按住说话时加载）；推理 ONNX Runtime CPU。模型不入库，云端/LLM Key 只存在设备 Keystore，绝不写进仓库。
+- 权限（F-25，已用 aapt2 核对 release APK）：INTERNET 仅用于云端 LLM；RECORD_AUDIO + microphone FGS 仅语音功能；浮窗可选；无账号/遥测/定位/存储权限，文件走 SAF。
+
+## 常用命令
+```bash
+scripts/fetch-models.sh        # 下载模型（含 sha256）
+scripts/build-install.sh      # assembleDebug + 覆盖安装 + 推模型 + 启动（SKIP_MODELS=1 跳过推模型）
+scripts/push-models.sh        # 仅推送模型到 /sdcard/Android/data/com.yousheng.live.debug/files/models/
+scripts/device-info.sh        # 型号/系统/SoC/OPLUS 版本/温控/内存
+scripts/collect-probe.sh      # 收集证据到 docs/testing/evidence/<时间>/
+./gradlew assembleDebug       # 仅构建
+scripts/build-native.sh      # 交叉编译 CrispASR + JNI 桥到 app/src/main/jniLibs/arm64-v8a（FORCE=1 重编 CrispASR，约 10 分钟）
+scripts/import-pack.sh        # 推送素材包并触发 App 自动导入（scripts/import-pack.sh <serial> content/poetry/poetry-001.json）
+uv run tools/content/build-poetry-pack.py   # Mac 端：从 chinese-poetry 生成诗词素材包（见 tools/content/README.md）
+scripts/soak-monitor.sh       # POC-06 长跑采样（每分钟一行 CSV）
+scripts/poc07-voicebag.sh     # POC-07 VoiceBag 试听批量合成（adb forward + /infer）
+scripts/poc08-make-wavs.sh    # POC-08 指令集 → macOS 合成 16k wav 到 models/downloads/poc08
+./gradlew testDebugUnitTest   # 单元测试（71 个，含 129 条指令集文本预演 CommandSetBenchmarkTest）
+./gradlew lintDebug           # Android Lint（Media3 UnstableApi 已在 app/build.gradle.kts 项目级 opt-in；基线 0 errors）
+./gradlew assembleRelease     # Release（当前用 debug 签名，家庭自用；已装正式包后不可再换签名）
+adb logcat | grep YS/         # 探针日志（ProbeLog 同步输出到 logcat）
+```
+所有脚本支持第一个参数为 adb serial（多设备时）。
+
+## 工程结构
+```
+app/src/main/kotlin/com/yousheng/live/
+  YouShengApp.kt / MainActivity.kt / ui/theme/       # 「深夜书斋」深色主题（夜 #0E0E10 / 乌木 #19191C / 金 #C9A86A / 宋体 res/font/ys_serif.otf）；ui/components/Ys.kt 共享组件库；MainActivity 默认首页，探针入口在「更多」页
+  core/model/      Enums（F-20 命令/状态枚举）、Entities（Room 实体=领域模型）
+  core/data/       YouShengDatabase（Room v6）+ Daos（SeedDao 导入种子）、RunLog（环形运行日志）、BackupManager、PlanCodec、SettingsRepository（DataStore）、
+                   SeedData（13 栏目/约 75 条/5 方案）、TextNormalizer（sha256/simhash/时长估算）、AppGraph（单例图）
+  engine/scheduler/ ProgramScheduler（F-08/F-09 调度状态机）   engine/command/ Command + CommandDispatcher + PlaybackControl + LocalCommandParser（F-20 本地指令引擎）
+  engine/tts/      TtsEngine 接口 + ZipVoiceTtsEngine（主引擎，ADR 0010；PcmDecoder 参考音频解码）+ CloudTtsEngine（云端兜底，ADR 0008）+ SoundScriptRenderer（声音剧本→引擎能力降级）+ VoicePicker（F-16 固定/随机池/AI 搭配）
+  engine/asr/      AsrEngine + SenseVoiceAsrEngine（复用探针模型目录；默认不预加载，按住说话时加载）、PttRecorder（16k 录音/电平/被静音检测）
+  engine/inventory/ InventoryManager（30 分钟库存目标）
+  engine/remote/  RemoteControlServer（副机遥控 HTTP：配对码/令牌/白名单/限速/防重复，纯 Kotlin 可单测）
+  engine/preference/ PreferenceMath（跳过率）   engine/ai/CreativeAssistant（AI 建议新栏目 / 作品故事取名）
+  engine/ai/       ProfileAssistant（主播档案/知识库/风格/方案一键起草）、LlmClient（OpenAI-compatible、重试/备用/脱敏）、SecretStore（Keystore）、ContentGenerator（结构化原创+去重校验）、ContentDirector（作业状态机/焕新/补货）
+  feature/playback/ PlaybackService（Media3 MediaSessionService，真相源）、PlaybackLink（UI↔服务桥）
+  feature/home/    HomeScreen（F-18 子集 + F-20 文字指令栏 + 手作阶段 + 救场助手；入口按钮含方案库/素材库/创作室/知识库/遥控/播放历史/智能偏好/诊断/数据/音乐/语音/AI 设置）
+  feature/overlay/ FloatingWindow（TYPE_APPLICATION_OVERLAY 浮球/面板）、PttController（按住说话状态机）、PttMicService（microphone FGS）
+  feature/voice/   VoiceProfileScreen（F-16 音色管理：模式/收藏/复制/编辑/统一测试句试听）
+  feature/settings/ VoiceSettingsScreen（浮窗/PTT/ASR/录音能力检查）、RemoteSettingsScreen（遥控配对）
+  feature/remote/  RemoteControl（遥控单例：DataStore 令牌、自动启动）   feature/knowledge/ KnowledgeScreen（主播知识库，确认后进生成提示词）
+  feature/studio/  StudioScreen（AI 创作室：生成/作业/审核入库/方案草案/建议栏目/作品故事）   feature/settings/ AiSettingsScreen（F-12 Provider 设置/连接测试/调用记录）
+  feature/history/  HistoryScreen（播放历史 + 平台数据手工录入）   feature/music/  MusicScreen（音乐中心：导入/试听/收藏）
+  feature/settings/ PreferenceScreen（智能偏好）/ DiagnosticsScreen（运行诊断）/ DataScreen（备份恢复，BackupManager 不含 Key）
+  feature/profile/ ProfileScreen（主播设定：BroadcasterProfile 档案 + 一句话 AI 填写 + 一键生成知识库/风格/方案，ADR 0007）   feature/plan/    PlanScreen / PlanEditorScreen（F-11 编排）   feature/material/ MaterialScreen / MaterialEditorScreen（F-10 素材库）
+  probe/           阶段 00 探针（验证完成后冻结）：device/ report/ model/ tts/ asr/ audio/ ui/
+assets/probe/      三段栏目语音样本、6 条 ASR 口令、60s 背景音乐
+tools/content/     Mac 端内容工具（诗词素材包）；content/poetry/ 生成的素材包（JSON，App 可直接导入）
+docs/decisions/    ADR 0001–0010   design/  设计稿（tokens.css / app.css / 16 屏 HTML / assets GPT Image 产物）   docs/testing/ 测试方案、真机记录、阶段实现记录、方向调整-实现记录、ZipVoice主引擎-实现记录、云端TTS唯一化-实现记录、云端TTS-接入与去Kokoro记录、POC-09-轻量TTS复评记录、证据、poc07-试听素材/盲听评分表、poc08-指令集、真机验证清单（手机交回后按序执行）   GLOSSARY.md 术语表
+scripts/           fetch-models（含 paraformer-zh-small / x-asr-480ms-int8）/ build-install / push-models / device-info / collect-probe / soak-monitor / poc01-live / import-pack / poc07-voicebag / poc08-make-wavs
+app/src/test/       WavIoTest、TextMetricsTest、SchedulerTest、DispatcherTest、LocalCommandParserTest、LlmClientTest、ContentGeneratorTest、SoundScriptRendererTest、PlanGeneratorTest、RemoteControlServerTest、PreferenceMathTest、StageAndRescueParserTest、CreativeAssistantTest、VoicePickerTest、CommandSetBenchmarkTest
+```
+
+## 阶段划分（与需求文档一致）
+- 阶段 00：真机技术验证（POC-01~06 + POC-07 表现力 TTS 试听 + POC-08 ASR 三模型对比）→ 产出《阶段00-真机测试记录》与 A/B/C 声音路径决策。**当前进行中**。
+- 方向调整（2026-12-19，用户提出）：TTS 内置 CosyVoice3（ADR 0006，模拟器已验证，真机待复核）→ 解读风格库 + 主播人设 + LLM 解读式播讲稿（代码完成待真机）→ UI「深夜书斋」深色重做（设计稿 `design/*.html` 为准，首页/更多/根页导航 + 14 个二级页已按 Ys 组件库重做并装机）→ 去葫芦化：主播档案 BroadcasterProfile + 直播阶段泛化 + 「主播设定」页 AI 一键填写（ADR 0007，图标/插画改为纸灯 + 声波）。进度见 docs/testing/方向调整-实现记录.md。
+- 阶段 01 核心播放（代码完成，待真机验证，见 docs/testing/阶段01-实现记录.md）→ 02 素材与编排（编排页、素材库、Navigation 3 路由、诗词素材包与自动导入已实现，待真机验证）→ 03 AI 编导（F-12 Provider、F-13 状态机/焕新/补货、声音剧本渲染、AI 创作室、方案草案生成已实现，见 docs/testing/阶段03-实现记录.md）→ 04 直播特色与交互（本地指令引擎、文字指令、悬浮窗、按住说话 PTT 与安全降级、语音设置页已实现待真机；双人对话第二音色、主播知识库、副机遥控已实现待真机，见 docs/testing/阶段04-实现记录.md）→ 05 完善与进化（偏好记忆、播放历史/复盘、诊断、数据管理、音乐中心、主播人设、手作阶段、救场助手、AI 建议栏目、作品故事、F-16 音色管理（随机池/AI 搭配/试听）已实现待真机，见 docs/testing/阶段05-实现记录.md；音色克隆/高品质引擎依赖 POC-07，图片理解可选未做）。
+- 手机设有锁屏凭据时 adb 无法解锁：需 UI 的验证（素材页、直播 App、POC-07/08、麦克风前台服务）必须等用户解锁；锁屏期间只能用 adb intent 驱动服务做音频/长跑测试。
+
+## 硬性约定
+1. 以需求文档为唯一主需求；不得以 MVP 为由删除已明确的功能。
+2. 对无法实现或受限的功能，必须给出真实验证依据与替代方案，禁止虚假实现。
+3. 直播期间直播流畅与音频稳定优先；本地推理必须有资源调度与温控退让。
+4. Debug/Release 包名分离，覆盖升级必须保留用户数据。
+5. 重要架构决策写 `docs/decisions/NNNN-*.md`；验证结论与已知问题写 `docs/testing/`。
+6. 未经用户明确指令，绝不执行 git commit / push / 切分支 / 破坏性重置。
+7. 代码注释用中文；只写有价值的注释。
+8. 同一报错连续 2 次未解决即停下汇报（防死循环熔断）。
+9. 真机截图只存到 docs/testing/evidence/ 作证据，不在对话里读取大图；状态判断优先用 `android_ui_tree` / `adb logcat | grep YS/` 文本。
+10. 用户拿回手机期间（用户明确说明时）不得再向设备发任何 adb 操作，只做构建与文档；安装复测等用户交回后再做。
+11. 日常验证一律用模拟器 `YouSheng_Phone`（serial emulator-5554，AVD 配置在 ~/.android/avd，10 GB data），手机只在必须真机的项目上由用户交回后使用。启动：`nohup ~/Library/Android/sdk/emulator/emulator -avd YouSheng_Phone -no-snapshot -no-boot-anim -gpu auto > /tmp/emulator-ys.log &`。
+12. UI 以 `design/` 设计稿为唯一视觉依据（dsh 设计工作台 + GPT Image 产物），页面只用 `ui/components/Ys.kt` 组件；新屏先出 HTML 设计稿再实现。
+13. 不得把葫芦/手作或任何具体主题写死进逻辑：主题、人设、阶段、示例文案一律取自 `BroadcasterProfile`（默认值可仍是葫芦手作）；需要用户填多个字段的地方都要提供 AI 一键生成入口（产物先进草稿/未确认，禁止本地伪生成）。
+
+## 项目专属 Skills
+源码在仓库 `skills/<name>/SKILL.md`（随验证结果持续更新），通过软链挂到 `~/.dsh/skills/` 供 DSH 加载：
+`yousheng-device-testing`（真机调试流程与 ColorOS 坑）、`yousheng-coloros`（后台/保活/悬浮窗）、`yousheng-local-ai`（TTS/ASR 选型结论、VoiceBag API 事实、声音剧本协议、ASR 评测口径与调度）、`yousheng-content-engine`（素材包格式、筛选口径、导入链路、新鲜度/去重）、`yousheng-ui-design`（主题/页面骨架/Navigation 3 与 VM 约定/首页层级）、`yousheng-android-audio`（双播放器、焦点与闪避、静音拼接、同机直播并发结论）。
+
+## Agent skills
+### Issue tracker
+
+Local Markdown：议题与规格以 markdown 文件存放在本仓库 `.scratch/` 下。See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+沿用默认五角色：`needs-triage`、`needs-info`、`ready-for-agent`、`ready-for-human`、`wontfix`。See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+single-context：全仓库共用根目录一份 `GLOSSARY.md`，架构决定放 `docs/adr/`。See `docs/agents/domain.md`.

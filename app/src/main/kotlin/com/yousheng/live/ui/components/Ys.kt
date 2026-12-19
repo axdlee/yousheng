@@ -1,0 +1,516 @@
+package com.yousheng.live.ui.components
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.outlined.Apps
+import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.Layers
+import androidx.compose.material.icons.outlined.MenuBook
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.addPathNodes
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.yousheng.live.ui.theme.GoldInk
+import com.yousheng.live.ui.theme.GoldPrimary
+
+/**
+ * 深夜书斋设计系统（design/tokens.css + app.css）的 Compose 版本：
+ * 近黑底 + 乌木表面 + 香槟金只给关键操作；宋体标题；圆角 10/14/20/28；触控 ≥44dp。
+ * 页面骨架、卡片、芯片、按钮、列表行、开关、滑杆、输入框、空态都从这里取，页面不要自己拼样式。
+ */
+
+/** 全局圆角：卡片 14、胶囊、首页大卡 28、小图标底 12 */
+object YsShape {
+    val Card = RoundedCornerShape(14.dp)
+    val Pill = RoundedCornerShape(50)
+    val Hero = RoundedCornerShape(28.dp)
+    val Tile = RoundedCornerShape(12.dp)
+}
+
+/** 发丝线：白 7%，对应 --color-line-subtle；卡片描边与分隔线都用它 */
+val LineSubtle = Color(0x12FFFFFF)
+
+/** 首页大卡：右上灯焰晕开的暖金 → 夜色（对应 design/home.html .hero 径向渐变） */
+val HeroBrush = Brush.linearGradient(colorStops = arrayOf(0f to Color(0xFF2A2519), 0.45f to Color(0xFF1A191D), 1f to Color(0xFF151517)))
+
+/** 夜色底 + 顶部一抹烛光，代替纯黑背景 */
+@Composable
+fun YsBackground(modifier: Modifier = Modifier, content: @Composable BoxScope.() -> Unit) {
+    val bg = MaterialTheme.colorScheme.background
+    val top = MaterialTheme.colorScheme.secondary.copy(alpha = 0.06f)
+    Box(
+        modifier.fillMaxSize().background(Brush.verticalGradient(colorStops = arrayOf(0f to top, 0.3f to bg))),
+        content = content,
+    )
+}
+
+/** 顶栏标题：宋体 24sp Medium、字距 1sp（.topbar h1） */
+@Composable
+fun YsTopbarTitleStyle(): TextStyle = MaterialTheme.typography.headlineSmall.copy(fontSize = 24.sp, lineHeight = 31.sp, fontWeight = FontWeight.Medium, letterSpacing = 1.sp)
+
+/** 卡片标题：宋体 20sp Medium、字距 1.2sp（.card h2） */
+@Composable
+fun YsCardTitleStyle(): TextStyle = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Medium, letterSpacing = 1.2.sp)
+
+/**
+ * 二级页面统一骨架：透明顶栏（返回 40dp 圆钮 + 居中宋体标题 + 右侧动作）+ 夜色背景；[bottomBar] 可放根页底部导航。
+ * 内容区拿到的 padding 已含顶栏高度与系统栏，LazyColumn / YsScrollColumn 直接用即可。
+ */
+@Composable
+fun YsScaffold(
+    title: String,
+    onBack: (() -> Unit)? = null,
+    actions: @Composable RowScope.() -> Unit = {},
+    bottomBar: @Composable () -> Unit = {},
+    snackbarHost: @Composable () -> Unit = {},
+    floatingActionButton: @Composable () -> Unit = {},
+    showTopBar: Boolean = true,
+    content: @Composable (PaddingValues) -> Unit,
+) {
+    Scaffold(
+        containerColor = Color.Transparent,
+        bottomBar = bottomBar,
+        snackbarHost = snackbarHost,
+        floatingActionButton = floatingActionButton,
+        topBar = { if (showTopBar) YsTopBar(title, onBack, actions) },
+    ) { padding ->
+        YsBackground { content(padding) }
+    }
+}
+
+@Composable
+private fun YsTopBar(title: String, onBack: (() -> Unit)?, actions: @Composable RowScope.() -> Unit) {
+    Box(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 8.dp)) {
+        if (onBack != null) {
+            IconButton(onClick = onBack, modifier = Modifier.size(40.dp).align(Alignment.CenterStart)) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回", tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(22.dp))
+            }
+        }
+        Text(
+            title, style = YsTopbarTitleStyle(), color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.align(Alignment.Center).padding(horizontal = 56.dp),
+        )
+        Row(Modifier.align(Alignment.CenterEnd), verticalAlignment = Alignment.CenterVertically, content = actions)
+    }
+}
+
+/** 品牌页头（根页用）：宋体金字名 + 问候 + 右侧印章形灯图标 */
+@Composable
+fun YsBrandHeader(name: String, greeting: String, modifier: Modifier = Modifier) {
+    Row(modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.Bottom) {
+        Column(Modifier.weight(1f)) {
+            Text(name, style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp, letterSpacing = 6.sp, fontWeight = FontWeight.Medium), color = GoldPrimary)
+            Spacer(Modifier.height(8.dp))
+            Text(greeting, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Spacer(Modifier.width(12.dp))
+        Box(
+            Modifier.size(34.dp).clip(RoundedCornerShape(9.dp))
+                .background(Brush.linearGradient(listOf(Color(0xFF2A2620), Color(0xFF15151A))))
+                .border(1.dp, GoldPrimary.copy(alpha = 0.35f), RoundedCornerShape(9.dp)),
+            contentAlignment = Alignment.Center,
+        ) { Icon(LampIcon, contentDescription = null, tint = GoldPrimary, modifier = Modifier.size(20.dp)) }
+    }
+}
+
+/** 灯：底部导航「陪伴」与品牌印章用的线稿图标（SVG 路径来自 design/app.css tabbar） */
+val LampIcon: ImageVector by lazy {
+    ImageVector.Builder("Lamp", 24.dp, 24.dp, 24f, 24f).apply {
+        for (d in listOf("M9 4h6l-1 3h-4z", "M8 7h8v2a4 4 0 0 1-8 0z", "M12 13v3", "M9 20h6", "M12 16c-1.5 1-1.5 2.5 0 4 1.5-1.5 1.5-3 0-4z")) {
+            addPath(
+                pathData = addPathNodes(d), fill = null, stroke = SolidColor(Color.White), strokeLineWidth = 1.8f,
+                strokeLineCap = androidx.compose.ui.graphics.StrokeCap.Round, strokeLineJoin = androidx.compose.ui.graphics.StrokeJoin.Round,
+            )
+        }
+    }.build()
+}
+
+/** 可滚动的内容列：20dp 左右边距、14dp 行距，配合 YsScaffold 使用 */
+@Composable
+fun YsScrollColumn(padding: PaddingValues, bottomSpace: Dp = 72.dp, content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState())
+            .padding(start = 20.dp, end = 20.dp, top = 10.dp, bottom = bottomSpace),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+        content = content,
+    )
+}
+
+/** 内容卡片：乌木表面、14dp 圆角、发丝线描边、18dp 内边距；深色下不用投影 */
+@Composable
+fun YsCard(modifier: Modifier = Modifier, contentPadding: Dp = 18.dp, content: @Composable ColumnScope.() -> Unit) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = YsShape.Card,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, LineSubtle),
+    ) {
+        Column(Modifier.padding(contentPadding), verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
+    }
+}
+
+/** 小节标签：3×12dp 金竖条 + 12sp 字距 2sp 的灰字；[more] 可带右侧金色动作 */
+@Composable
+fun YsSectionLabel(text: String, modifier: Modifier = Modifier, more: String? = null, onMore: (() -> Unit)? = null) {
+    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.width(3.dp).height(12.dp).clip(RoundedCornerShape(2.dp)).background(GoldPrimary))
+        Spacer(Modifier.width(8.dp))
+        Text(text, style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 1.7.sp, fontSize = 12.sp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (more != null && onMore != null) {
+            Spacer(Modifier.weight(1f))
+            Text(more, style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.2.sp, fontSize = 12.sp), color = GoldPrimary,
+                modifier = Modifier.clip(YsShape.Pill).clickableNoRipple(onMore).padding(horizontal = 6.dp, vertical = 4.dp))
+        }
+    }
+}
+
+/** 无水波的点击（设计稿没有 ripple，按下只缩放） */
+@Composable
+fun Modifier.clickableNoRipple(onClick: () -> Unit): Modifier =
+    this.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick)
+
+/** 胶囊芯片：高 44dp；未选中 = 表面色 + 发丝线，选中 = 金色实心，soft = 金色 14% 底金字 */
+@Composable
+fun YsPill(text: String, selected: Boolean, onClick: () -> Unit, icon: ImageVector? = null, enabled: Boolean = true, modifier: Modifier = Modifier, soft: Boolean = false) {
+    val cs = MaterialTheme.colorScheme
+    FilterChip(
+        selected = selected,
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier.height(44.dp),
+        shape = YsShape.Pill,
+        leadingIcon = icon?.let { { Icon(it, contentDescription = null, modifier = Modifier.size(16.dp)) } },
+        label = { Text(text, style = MaterialTheme.typography.bodyMedium.let { if (selected) it.copy(fontWeight = FontWeight.SemiBold) else it }, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        colors = FilterChipDefaults.filterChipColors(
+            containerColor = if (soft) GoldPrimary.copy(alpha = 0.14f) else cs.surface,
+            labelColor = if (soft) GoldPrimary else cs.onSurface,
+            selectedContainerColor = cs.primary,
+            selectedLabelColor = cs.onPrimary,
+            selectedLeadingIconColor = cs.onPrimary,
+            iconColor = if (soft) GoldPrimary else cs.onSurface,
+        ),
+        border = FilterChipDefaults.filterChipBorder(
+            enabled = enabled, selected = selected,
+            borderColor = if (soft) Color.Transparent else LineSubtle,
+            selectedBorderColor = Color.Transparent,
+        ),
+    )
+}
+
+/** 状态胶囊：26dp 高 12sp 粗体；live = 金色 14% 底 + 烛光点，idle = surface-2 底灰字 */
+@Composable
+fun YsStatusPill(text: String, live: Boolean, modifier: Modifier = Modifier) {
+    val dot = Color(0xFFE8B86B)
+    Row(
+        modifier.clip(YsShape.Pill).background(if (live) GoldPrimary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (live) Box(Modifier.size(6.dp).shadow(8.dp, CircleShape, ambientColor = dot, spotColor = dot).background(dot, CircleShape))
+        if (live) Spacer(Modifier.width(6.dp))
+        Text(text, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold, letterSpacing = 0.7.sp, fontSize = 12.sp),
+            color = if (live) GoldPrimary else MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+/** 入口格子：两列网格里的横向格子（36dp 金色 14% 圆角底图标 + 名称），用于「更多」根页 */
+@Composable
+fun YsEntryTile(icon: ImageVector, label: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Surface(
+        onClick = onClick,
+        modifier = modifier.heightIn(min = 76.dp),
+        shape = YsShape.Card,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, LineSubtle),
+    ) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(36.dp).clip(YsShape.Tile).background(GoldPrimary.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
+                Icon(icon, contentDescription = null, tint = GoldPrimary, modifier = Modifier.size(20.dp))
+            }
+            Spacer(Modifier.width(10.dp))
+            Text(label, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium), color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+/** 列表容器：卡片外观 + 18dp 左右 / 4dp 上下内边距，行与行之间发丝分隔线 */
+@Composable
+fun YsRows(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+    Surface(modifier.fillMaxWidth(), shape = YsShape.Card, color = MaterialTheme.colorScheme.surface, border = BorderStroke(1.dp, LineSubtle)) {
+        Column(Modifier.padding(horizontal = 18.dp, vertical = 4.dp), content = content)
+    }
+}
+
+/**
+ * 列表行：≥64dp；左侧 40dp 圆角图标底（surface-2）+ 金色图标，中间标题/说明，右侧值 / 箭头 / 自定义尾部。
+ * [onClick] 为空时不可点，也不画箭头。
+ */
+@Composable
+fun YsRow(
+    title: String,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+    subtitle: String? = null,
+    value: String? = null,
+    onClick: (() -> Unit)? = null,
+    enabled: Boolean = true,
+    showChevron: Boolean = onClick != null,
+    trailing: (@Composable () -> Unit)? = null,
+) {
+    val cs = MaterialTheme.colorScheme
+    Row(
+        modifier.fillMaxWidth().heightIn(min = 64.dp)
+            .then(if (onClick != null) Modifier.clickableNoRipple(enabled, onClick) else Modifier)
+            .padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (icon != null) {
+            Box(Modifier.size(40.dp).clip(YsShape.Tile).background(cs.surfaceVariant), contentAlignment = Alignment.Center) {
+                Icon(icon, contentDescription = null, tint = GoldPrimary, modifier = Modifier.size(20.dp))
+            }
+            Spacer(Modifier.width(14.dp))
+        }
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium, lineHeight = 22.sp), color = cs.onSurface.copy(alpha = if (enabled) 1f else 0.5f))
+            if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.sp), color = cs.onSurfaceVariant)
+        }
+        if (value != null) { Spacer(Modifier.width(8.dp)); Text(value, style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant) }
+        if (trailing != null) { Spacer(Modifier.width(8.dp)); trailing() }
+        if (showChevron) { Spacer(Modifier.width(6.dp)); Icon(Icons.Outlined.ChevronRight, contentDescription = null, tint = cs.onSurfaceVariant, modifier = Modifier.size(18.dp)) }
+    }
+}
+
+@Composable
+private fun Modifier.clickableNoRipple(enabled: Boolean, onClick: () -> Unit): Modifier =
+    this.clickable(enabled = enabled, interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick)
+
+/** 主按钮：48dp 金色胶囊、墨字 */
+@Composable
+fun YsPrimaryButton(text: String, onClick: () -> Unit, enabled: Boolean = true, icon: ImageVector? = null, modifier: Modifier = Modifier, fill: Boolean = true) {
+    Button(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier.height(48.dp).then(if (fill) Modifier.fillMaxWidth() else Modifier),
+        shape = YsShape.Pill,
+        contentPadding = PaddingValues(horizontal = 18.dp),
+        colors = ButtonDefaults.buttonColors(containerColor = GoldPrimary, contentColor = GoldInk),
+    ) {
+        if (icon != null) { Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)) }
+        Text(text, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** 幽灵按钮：48dp 透明底 + 白 18% 描边、墨白字 */
+@Composable
+fun YsSecondaryButton(text: String, onClick: () -> Unit, enabled: Boolean = true, icon: ImageVector? = null, modifier: Modifier = Modifier, fill: Boolean = false) {
+    OutlinedButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier.height(48.dp).then(if (fill) Modifier.fillMaxWidth() else Modifier),
+        shape = YsShape.Pill,
+        contentPadding = PaddingValues(horizontal = 18.dp),
+        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
+        border = BorderStroke(1.dp, Color(0x2EFFFFFF)),
+    ) {
+        if (icon != null) { Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)) }
+        Text(text, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** 小图标按钮：40dp 透明圆钮（卡片右上角的复制/删除等） */
+@Composable
+fun YsIconButton(icon: ImageVector, contentDescription: String?, onClick: () -> Unit, tint: Color = MaterialTheme.colorScheme.onSurface, enabled: Boolean = true) {
+    IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(40.dp)) {
+        Icon(icon, contentDescription = contentDescription, tint = tint, modifier = Modifier.size(20.dp))
+    }
+}
+
+/** 金色开关（.switch 48×28：开 = 金 30% 轨道 + 金滑块；关 = surface-2 轨道 + 灰滑块） */
+@Composable
+fun YsSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit, enabled: Boolean = true) {
+    val cs = MaterialTheme.colorScheme
+    Switch(
+        checked = checked, onCheckedChange = onCheckedChange, enabled = enabled,
+        colors = SwitchDefaults.colors(
+            checkedThumbColor = GoldPrimary, checkedTrackColor = GoldPrimary.copy(alpha = 0.3f).compositeOverSurface(cs.surface),
+            uncheckedThumbColor = cs.onSurfaceVariant, uncheckedTrackColor = cs.surfaceVariant, uncheckedBorderColor = LineSubtle,
+        ),
+    )
+}
+
+/** 开关行：左标题 + 说明，右开关（开 = 金色） */
+@Composable
+fun YsSwitchRow(title: String, subtitle: String? = null, checked: Boolean, onChange: (Boolean) -> Unit, enabled: Boolean = true, modifier: Modifier = Modifier) {
+    val cs = MaterialTheme.colorScheme
+    Row(modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium), color = cs.onSurface.copy(alpha = if (enabled) 1f else 0.5f))
+            if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+        }
+        Spacer(Modifier.width(12.dp))
+        YsSwitch(checked, onChange, enabled)
+    }
+}
+
+private fun Color.compositeOverSurface(surface: Color): Color =
+    Color(
+        red = red * alpha + surface.red * (1 - alpha), green = green * alpha + surface.green * (1 - alpha),
+        blue = blue * alpha + surface.blue * (1 - alpha), alpha = 1f,
+    )
+
+/** 滑杆行：44dp 宽标签 + 3dp 轨道（金色进度、墨白 18dp 滑块）+ 44dp 右对齐百分比 */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+fun YsSliderRow(icon: ImageVector?, label: String, value: Float, onChange: (Float) -> Unit, onChangeFinished: () -> Unit, modifier: Modifier = Modifier) {
+    val cs = MaterialTheme.colorScheme
+    Row(modifier.fillMaxWidth().height(44.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant, modifier = Modifier.width(44.dp), maxLines = 1)
+        Spacer(Modifier.width(12.dp))
+        androidx.compose.material3.Slider(
+            value = value, onValueChange = onChange, onValueChangeFinished = onChangeFinished, modifier = Modifier.weight(1f).height(44.dp),
+            thumb = { Box(Modifier.size(18.dp).shadow(3.dp, CircleShape).background(cs.onSurface, CircleShape)) },
+            track = { state ->
+                val fraction = if (state.valueRange.endInclusive > state.valueRange.start) ((state.value - state.valueRange.start) / (state.valueRange.endInclusive - state.valueRange.start)) else 0f
+                Box(
+                    Modifier.fillMaxWidth().height(3.dp).clip(CircleShape).background(cs.surfaceVariant)
+                        .drawBehind { drawRect(GoldPrimary, size = size.copy(width = size.width * fraction)) },
+                )
+            },
+        )
+        Spacer(Modifier.width(12.dp))
+        Text((value * 100).toInt().toString() + "%", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant, modifier = Modifier.width(44.dp), textAlign = TextAlign.End)
+    }
+}
+
+/** 胶囊输入框：48dp、夜色底、发丝线，聚焦时金色描边 */
+@Composable
+fun YsField(value: String, onValueChange: (String) -> Unit, placeholder: String, modifier: Modifier = Modifier, enabled: Boolean = true, singleLine: Boolean = true, maxLines: Int = 1, trailing: (@Composable () -> Unit)? = null, label: String? = null) {
+    val cs = MaterialTheme.colorScheme
+    val shape = if (singleLine) YsShape.Pill else YsShape.Card
+    Column(modifier.fillMaxWidth()) {
+    if (label != null) {
+        Text(label, style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 1.sp), color = cs.onSurfaceVariant)
+        Spacer(Modifier.height(6.dp))
+    }
+    BasicTextField(
+        value = value, onValueChange = onValueChange, enabled = enabled, singleLine = singleLine, maxLines = maxLines,
+        textStyle = MaterialTheme.typography.bodyLarge.copy(color = cs.onSurface),
+        cursorBrush = SolidColor(GoldPrimary),
+        modifier = modifier.fillMaxWidth(),
+        decorationBox = { inner ->
+            Box(
+                Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).clip(shape).background(cs.background).border(1.dp, LineSubtle, shape)
+                    .padding(horizontal = 18.dp, vertical = if (singleLine) 0.dp else 14.dp),
+                contentAlignment = if (singleLine) Alignment.CenterStart else Alignment.TopStart,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) {
+                        if (value.isEmpty()) Text(placeholder, style = MaterialTheme.typography.bodyLarge, color = cs.onSurfaceVariant, maxLines = maxLines, overflow = TextOverflow.Ellipsis)
+                        inner()
+                    }
+                    if (trailing != null) { Spacer(Modifier.width(10.dp)); trailing() }
+                }
+            }
+        },
+    )
+    }
+}
+
+/** 空态：宋体标题 + 说明，居中，上下 36dp */
+@Composable
+fun YsEmpty(text: String, modifier: Modifier = Modifier, title: String? = null) {
+    Column(modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 36.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        if (title != null) Text(title, style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Medium, letterSpacing = 0.8.sp), color = MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.Center)
+        if (title != null) Spacer(Modifier.height(6.dp))
+        Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+    }
+}
+
+/** 根页底部导航的四个标签 */
+enum class RootTab(val label: String) {
+    Home("陪伴"), Plans("方案"), Materials("素材"), More("更多")
+}
+
+/** 底部标签栏：乌木表面 96%、顶部发丝线、无指示胶囊；选中金色 */
+@Composable
+fun YsNavigationBar(selected: RootTab, onSelect: (RootTab) -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    NavigationBar(
+        containerColor = cs.surface.copy(alpha = 0.96f), tonalElevation = 0.dp,
+        modifier = Modifier.drawBehind { drawLine(LineSubtle, Offset(0f, 0f), Offset(size.width, 0f), 1.dp.toPx()) },
+    ) {
+        NavigationBarItem(selected == RootTab.Home, { onSelect(RootTab.Home) }, icon = { Icon(LampIcon, null, modifier = Modifier.size(24.dp)) }, label = { Text(RootTab.Home.label, style = MaterialTheme.typography.labelSmall) }, colors = navItemColors())
+        NavigationBarItem(selected == RootTab.Plans, { onSelect(RootTab.Plans) }, icon = { Icon(Icons.Outlined.Layers, null, modifier = Modifier.size(24.dp)) }, label = { Text(RootTab.Plans.label, style = MaterialTheme.typography.labelSmall) }, colors = navItemColors())
+        NavigationBarItem(selected == RootTab.Materials, { onSelect(RootTab.Materials) }, icon = { Icon(Icons.Outlined.MenuBook, null, modifier = Modifier.size(24.dp)) }, label = { Text(RootTab.Materials.label, style = MaterialTheme.typography.labelSmall) }, colors = navItemColors())
+        NavigationBarItem(selected == RootTab.More, { onSelect(RootTab.More) }, icon = { Icon(Icons.Outlined.Apps, null, modifier = Modifier.size(24.dp)) }, label = { Text(RootTab.More.label, style = MaterialTheme.typography.labelSmall) }, colors = navItemColors())
+    }
+}
+
+@Composable
+private fun navItemColors() = NavigationBarItemDefaults.colors(
+    indicatorColor = Color.Transparent,
+    selectedIconColor = GoldPrimary,
+    selectedTextColor = GoldPrimary,
+    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+)

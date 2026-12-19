@@ -1,0 +1,214 @@
+package com.yousheng.live.core.data
+
+import android.content.Context
+import com.yousheng.live.core.model.BroadcasterProfile
+import com.yousheng.live.core.model.CraftStage
+import com.yousheng.live.engine.ai.KeystoreSecretStore
+import com.yousheng.live.engine.ai.LlmConfig
+import com.yousheng.live.engine.ai.SecretStore
+import com.yousheng.live.engine.tts.CloudTtsConfig
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+
+private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "settings")
+
+/** 用户偏好（F-18：记住上次方案/音量/音色/自动补货）。服务是写入者，UI 只读。 */
+data class Settings(
+    val lastPlanId: String = "plan-calm",
+    val voiceId: String = "",
+    val voiceVolume: Float = 0.75f,
+    val musicVolume: Float = 0.20f,
+    val autogen: Boolean = true,
+    val aiAutoReview: Boolean = false,
+    val aiRatio: Float = 0.5f,
+    /** 双人对话第二音色（空=不用双人） */
+    val duoVoiceId: String = "",
+    /** 副机遥控开关与已配对设备的令牌（sha256） */
+    val remoteEnabled: Boolean = false,
+    val remoteTokens: Set<String> = emptySet(),
+    /** 当前手作阶段（CraftStage.key） */
+    val craftStage: String = CraftStage.SELECT.key,
+    /** F-16 音色选择：fixed 固定 / random 收藏随机池 / ai 按标签搭配 */
+    val voiceMode: String = "fixed",
+    /** 播讲引擎（ADR 0010）：auto 本地 ZipVoice 优先、云端兜底 / zipvoice 只用本地 / cloud 只用云端 */
+    val ttsEngine: String = "auto",
+    /** 停顿倍率（%）：作用于剧本停顿与段落间静音 */
+    val pauseScale: Int = 100,
+    /** 主播档案：主题/背景/特长/语气/观众/禁忌/直播阶段，云端 LLM 的上下文来源 */
+    val profile: BroadcasterProfile = BroadcasterProfile.DEFAULT,
+)
+
+/** 语音控制（F-20）：PTT 默认关闭，直到 POC-02 真机确认与直播麦克风不冲突；单次录音默认 30 秒（V1.2）。 */
+data class PttSettings(val enabled: Boolean = false, val maxSeconds: Int = 30, val keepAsrLoaded: Boolean = false)
+
+/** AI 编导偏好（F-12）：自动审核开启时 AI 原创经模型二次审核通过后直接入库可播，否则进「未审核」。 */
+data class AiSettings(val autoReview: Boolean = false)
+
+class SettingsRepository(private val context: Context, private val secrets: SecretStore = KeystoreSecretStore()) {
+    private object K {
+        val plan = stringPreferencesKey("last_plan_id")
+        val voice = stringPreferencesKey("voice_id")
+        val voiceVolume = floatPreferencesKey("voice_volume")
+        val musicVolume = floatPreferencesKey("music_volume")
+        val autogen = booleanPreferencesKey("autogen")
+        val aiAutoReview = booleanPreferencesKey("ai_auto_review")
+        val pttEnabled = booleanPreferencesKey("ptt_enabled")
+        val pttMaxSeconds = intPreferencesKey("ptt_max_seconds")
+        val pttKeepAsr = booleanPreferencesKey("ptt_keep_asr")
+        val aiRatio = floatPreferencesKey("ai_ratio")
+        val duoVoiceId = stringPreferencesKey("duo_voice_id")
+        val voiceMode = stringPreferencesKey("voice_mode")
+        val ttsEngine = stringPreferencesKey("tts_engine")
+        val pauseScale = intPreferencesKey("pause_scale")
+        val remoteEnabled = booleanPreferencesKey("remote_enabled")
+        val remoteTokens = stringSetPreferencesKey("remote_tokens")
+        val craftStage = stringPreferencesKey("craft_stage")
+        val profile = stringPreferencesKey("broadcaster_profile")
+        val llmBaseUrl = stringPreferencesKey("llm_base_url")
+        val llmPath = stringPreferencesKey("llm_path")
+        val llmHeaders = stringPreferencesKey("llm_headers")
+        val llmModel = stringPreferencesKey("llm_model")
+        val llmLightModel = stringPreferencesKey("llm_light_model")
+        val llmFallback = stringPreferencesKey("llm_fallback_model")
+        val llmKey = stringPreferencesKey("llm_api_key_enc")
+        val llmTemperature = stringPreferencesKey("llm_temperature")
+        val llmMaxTokens = stringPreferencesKey("llm_max_tokens")
+        val cloudBaseUrl = stringPreferencesKey("cloud_tts_base_url")
+        val cloudModel = stringPreferencesKey("cloud_tts_model")
+        val cloudVoice = stringPreferencesKey("cloud_tts_voice")
+        val cloudSpeed = stringPreferencesKey("cloud_tts_speed")
+        val cloudKey = stringPreferencesKey("cloud_tts_api_key_enc")
+        val llmTimeout = stringPreferencesKey("llm_timeout_sec")
+        val llmConcurrency = stringPreferencesKey("llm_concurrency")
+        val llmDailyLimit = stringPreferencesKey("llm_daily_token_limit")
+    }
+
+    val settings: Flow<Settings> = context.dataStore.data.map { p ->
+        Settings(
+            lastPlanId = p[K.plan] ?: "plan-calm",
+            voiceId = p[K.voice]?.takeUnless { it.startsWith("kokoro-") } ?: "",
+            voiceVolume = p[K.voiceVolume] ?: 0.75f,
+            musicVolume = p[K.musicVolume] ?: 0.20f,
+            autogen = p[K.autogen] ?: true,
+            aiAutoReview = p[K.aiAutoReview] ?: false,
+            aiRatio = p[K.aiRatio] ?: 0.5f,
+            duoVoiceId = p[K.duoVoiceId] ?: "",
+            voiceMode = p[K.voiceMode] ?: "fixed",
+            ttsEngine = p[K.ttsEngine] ?: "auto",
+            pauseScale = p[K.pauseScale] ?: 100,
+            remoteEnabled = p[K.remoteEnabled] ?: false,
+            remoteTokens = p[K.remoteTokens] ?: emptySet(),
+            craftStage = p[K.craftStage] ?: CraftStage.SELECT.key,
+            profile = BroadcasterProfile.decode(p[K.profile]),
+        )
+    }
+
+    suspend fun current(): Settings = settings.first()
+
+    suspend fun setPlan(id: String) = context.dataStore.edit { it[K.plan] = id }
+    suspend fun setVoice(id: String) = context.dataStore.edit { it[K.voice] = id }
+    suspend fun setVoiceVolume(v: Float) = context.dataStore.edit { it[K.voiceVolume] = v.coerceIn(0f, 1f) }
+    suspend fun setMusicVolume(v: Float) = context.dataStore.edit { it[K.musicVolume] = v.coerceIn(0f, 1f) }
+    suspend fun setAutogen(on: Boolean) = context.dataStore.edit { it[K.autogen] = on }
+
+    // ---------------------------------------------------------------- 云端 TTS（OpenAI 兼容 /audio/speech，ADR 0008）
+
+    /** API Key 读取时经 SecretStore 解密只存在于内存；isConfigured 为 false 表示未配置。 */
+    val cloudTts: Flow<CloudTtsConfig> = context.dataStore.data.map { p ->
+        CloudTtsConfig(
+            baseUrl = (p[K.cloudBaseUrl] ?: "").ifBlank { CloudTtsConfig.SILICONFLOW_URL },
+            apiKey = runCatching { secrets.decrypt(p[K.cloudKey] ?: "") }.getOrDefault(""),
+            model = p[K.cloudModel] ?: CloudTtsConfig.MODEL_COSYVOICE2,
+            voice = p[K.cloudVoice] ?: "",
+            speed = p[K.cloudSpeed]?.toFloatOrNull() ?: 1f,
+        )
+    }
+    suspend fun saveCloudTts(c: CloudTtsConfig) = context.dataStore.edit { p ->
+        p[K.cloudBaseUrl] = c.baseUrl.trim()
+        p[K.cloudModel] = c.model.trim()
+        p[K.cloudVoice] = c.voice.trim()
+        p[K.cloudSpeed] = c.speed.coerceIn(0.5f, 2f).toString()
+        if (c.apiKey.isNotBlank()) p[K.cloudKey] = secrets.encrypt(c.apiKey.trim())
+    }
+    suspend fun clearCloudTtsKey() = context.dataStore.edit { it.remove(K.cloudKey) }
+    suspend fun setProfile(p: BroadcasterProfile) = context.dataStore.edit { it[K.profile] = BroadcasterProfile.encode(p) }
+    /** 原创比例 0–1（F-20「原创多一点/少一点」）。 */
+    suspend fun setAiRatio(v: Float) = context.dataStore.edit { it[K.aiRatio] = v.coerceIn(0f, 1f) }
+    suspend fun setDuoVoiceId(id: String) = context.dataStore.edit { it[K.duoVoiceId] = id }
+    suspend fun setVoiceMode(mode: String) = context.dataStore.edit { it[K.voiceMode] = mode }
+    suspend fun setTtsEngine(engine: String) = context.dataStore.edit { it[K.ttsEngine] = engine }
+    suspend fun setPauseScale(percent: Int) = context.dataStore.edit { it[K.pauseScale] = percent.coerceIn(50, 200) }
+    suspend fun setRemoteEnabled(on: Boolean) = context.dataStore.edit { it[K.remoteEnabled] = on }
+    suspend fun addRemoteToken(sha: String) = context.dataStore.edit { it[K.remoteTokens] = (it[K.remoteTokens] ?: emptySet()) + sha }
+    suspend fun clearRemoteTokens() = context.dataStore.edit { it[K.remoteTokens] = emptySet() }
+    suspend fun setCraftStage(key: String) = context.dataStore.edit { it[K.craftStage] = key }
+
+    // ---------------------------------------------------------------- AI 编导（F-12）
+
+    val aiSettings: Flow<AiSettings> = context.dataStore.data.map { AiSettings(autoReview = it[K.aiAutoReview] ?: false) }
+    suspend fun setAutoReview(on: Boolean) = context.dataStore.edit { it[K.aiAutoReview] = on }
+
+val pttSettings: Flow<PttSettings> = context.dataStore.data.map { PttSettings(it[K.pttEnabled] ?: false, it[K.pttMaxSeconds] ?: 30, it[K.pttKeepAsr] ?: false) }
+suspend fun setPttEnabled(on: Boolean) = context.dataStore.edit { it[K.pttEnabled] = on }
+suspend fun setPttMaxSeconds(n: Int) = context.dataStore.edit { it[K.pttMaxSeconds] = n.coerceIn(5, 60) }
+suspend fun setPttKeepAsr(on: Boolean) = context.dataStore.edit { it[K.pttKeepAsr] = on }
+
+    private val headersJson = Json { ignoreUnknownKeys = true }
+    private fun decodeHeaders(s: String?): Map<String, String> = runCatching {
+        headersJson.parseToJsonElement(s ?: "{}").jsonObject.mapValues { it.value.jsonPrimitive.content }
+    }.getOrDefault(emptyMap())
+
+    /** API Key 在读取时经 SecretStore 解密，只存在于内存；未配置时各字段为空。 */
+    val llm: Flow<LlmConfig> = context.dataStore.data.map { p ->
+        LlmConfig(
+            baseUrl = p[K.llmBaseUrl] ?: "",
+            path = p[K.llmPath]?.takeIf { it.isNotBlank() } ?: "/v1/chat/completions",
+            headers = decodeHeaders(p[K.llmHeaders]),
+            model = p[K.llmModel] ?: "",
+            lightModel = p[K.llmLightModel] ?: "",
+            fallbackModel = p[K.llmFallback] ?: "",
+            apiKey = runCatching { secrets.decrypt(p[K.llmKey] ?: "") }.getOrDefault(""),
+            temperature = p[K.llmTemperature]?.toFloatOrNull() ?: 0.7f,
+            maxOutputTokens = p[K.llmMaxTokens]?.toIntOrNull() ?: 2048,
+            timeoutSec = p[K.llmTimeout]?.toIntOrNull() ?: 60,
+            concurrency = (p[K.llmConcurrency]?.toIntOrNull() ?: 1).coerceIn(1, 4),
+            dailyTokenLimit = p[K.llmDailyLimit]?.toLongOrNull() ?: 200_000L,
+        )
+    }
+    suspend fun llmConfig(): LlmConfig = llm.first()
+
+    /** 保存 Provider 配置；apiKey 为空串表示保持原 Key 不变。 */
+    suspend fun saveLlm(c: LlmConfig) = context.dataStore.edit { p ->
+        p[K.llmBaseUrl] = c.baseUrl.trim()
+        p[K.llmPath] = c.path.trim()
+        p[K.llmHeaders] = buildJsonObject { c.headers.forEach { (k, v) -> put(k, v) } }.toString()
+        p[K.llmModel] = c.model.trim()
+        p[K.llmLightModel] = c.lightModel.trim()
+        p[K.llmFallback] = c.fallbackModel.trim()
+        if (c.apiKey.isNotBlank()) p[K.llmKey] = secrets.encrypt(c.apiKey)
+        p[K.llmTemperature] = c.temperature.toString()
+        p[K.llmMaxTokens] = c.maxOutputTokens.toString()
+        p[K.llmTimeout] = c.timeoutSec.toString()
+        p[K.llmConcurrency] = c.concurrency.toString()
+        p[K.llmDailyLimit] = c.dailyTokenLimit.toString()
+    }
+
+    suspend fun clearLlmKey() = context.dataStore.edit { it.remove(K.llmKey) }
+    /** 重置全部偏好（含 Key）；LlmConfig 的其他字段一并清掉。 */
+    suspend fun clearAll() = context.dataStore.edit { it.clear() }
+}

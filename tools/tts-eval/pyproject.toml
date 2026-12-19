@@ -1,0 +1,6 @@
+# POC-09：Mac 端轻量 TTS 评测环境（sherpa-onnx Python，与 App 内 AAR 同一运行时）
+[project]
+name = "yousheng-tts-eval"
+version = "0.1.0"
+requires-python = ">=3.10"
+dependencies = ["sherpa-onnx>=1.12", "numpy", "soundfile"]

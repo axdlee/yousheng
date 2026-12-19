@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">有声小筑</string>
+    <string name="notif_channel_playback">播讲播放</string>
+    <string name="notif_channel_playback_desc">后台播讲与媒体控制通知</string>
+</resources>

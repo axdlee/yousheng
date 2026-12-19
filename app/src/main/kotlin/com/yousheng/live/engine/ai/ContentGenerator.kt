@@ -1,0 +1,223 @@
+package com.yousheng.live.engine.ai
+
+import com.yousheng.live.core.data.PlanCodec
+import com.yousheng.live.core.data.TextNormalizer
+import com.yousheng.live.core.model.AiCallLog
+import com.yousheng.live.core.model.GeneratedItem
+import com.yousheng.live.core.model.GenerationRequest
+import com.yousheng.live.core.model.GenerationResponse
+import com.yousheng.live.core.model.Material
+import com.yousheng.live.core.model.MaterialOrigin
+import com.yousheng.live.core.model.MaterialSegment
+import com.yousheng.live.core.model.ReviewStatus
+import com.yousheng.live.core.model.SoundDelivery
+import com.yousheng.live.core.model.SoundScript
+import com.yousheng.live.core.model.SoundScriptSegment
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import java.util.UUID
+
+/** 栏目表演策略 + 生成约束（PRD F-12 V1.2 两张表）。 */
+data class CategoryDirection(
+    val label: String,
+    val delivery: SoundDelivery,
+    val technique: String,
+    val constraintGroup: String,
+)
+
+object CategoryDirections {
+    private fun dir(label: String, emotion: String, pace: Float, style: String, technique: String, group: String) =
+        CategoryDirection(label, SoundDelivery(emotion, 0.6f, style, pace), technique, group)
+
+    private const val POETRY = "古诗与名句"
+    private const val JOKE = "笑话与谜题"
+    private const val FACT = "历史 / 工艺 / 商品"
+    private const val STORY = "故事 / 感悟 / 双人对话"
+
+    val byCategory: Map<String, CategoryDirection> = mapOf(
+        "poetry" to dir("古典诗词", "典雅沉静", 0.9f, "舒缓", "韵律断句、留白；原文锁定不改，AI 仅赏析", POETRY),
+        "thoughts" to dir("人生哲理", "真诚感慨", 1.0f, "中慢", "重音与余韵", STORY),
+        "jokes" to dir("冷笑话", "一本正经俏皮", 1.05f, "先慢后快", "包袱前停顿、反转重读", JOKE),
+        "nostalgia" to dir("怀旧故事", "怀念感慨", 0.95f, "中慢", "情绪递进", STORY),
+        "work-story" to dir("怀旧故事", "怀念感慨", 0.95f, "中慢", "情绪递进", STORY),
+        "warm" to dir("温暖治愈", "温柔亲切", 0.95f, "舒缓", "轻声、自然呼吸", STORY),
+        "riddles" to dir("猜谜", "调皮神秘", 1.0f, "分段", "揭晓前等待", JOKE),
+        "dialogue" to dir("双人对话", "动态", 1.0f, "自然交替", "接话、反问、笑声", STORY),
+        "aesthetics" to dir("东方美学", "从容典雅", 0.9f, "慢", "诗意留白", STORY),
+        "gourd-craft" to dir("产品 / 工艺知识", "自然热情", 1.0f, "中速", "聊天感、关键词强调", FACT),
+        "craft" to dir("产品 / 工艺知识", "自然热情", 1.0f, "中速", "聊天感、关键词强调", FACT),
+        "gourd-culture" to dir("产品 / 工艺知识", "真诚感慨", 0.95f, "中速", "寓意层层递进", FACT),
+        "history" to dir("悬念故事", "好奇讲述", 0.95f, "渐变", "停顿、压低声音", FACT),
+    )
+
+    val constraints: Map<String, String> = mapOf(
+        POETRY to "从原文库检索、保留作者出处；AI 赏析独立字段；原创仿古明确标注。",
+        JOKE to "短、自然、有反转；家庭友好，避免人身攻击、重复梗；谜面答案逻辑一致。",
+        FACT to "引用已确认事实；来源不足就拒绝该条或生成非事实型内容，不虚构商品承诺。",
+        STORY to "节奏与听感优先；原创身份；双人对话分段并绑定音色；不持续说教。",
+    )
+
+    val default: CategoryDirection = dir("日常陪伴", "随和轻松", 1.0f, "自然", "口语语气词", STORY)
+
+    fun of(categoryId: String): CategoryDirection = byCategory[categoryId] ?: default
+}
+
+/**
+ * F-12 结构化原创：构造提示词 → 调模型 → 逐条校验（长度/禁题/精确与近似去重）→ 产出素材草稿（UNREVIEWED）与声音剧本。
+ * parse() 是纯函数，单测覆盖；不整批吞错误，被拒条目带原因返回。
+ */
+class ContentGenerator(
+    private val client: LlmClient,
+    private val clock: () -> Long = { System.currentTimeMillis() },
+) {
+    data class Result(val items: List<Material>, val rejected: List<Pair<String, String>>, val usage: AiCallLog? = null)
+
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+
+    suspend fun generate(
+        req: GenerationRequest,
+        config: LlmConfig,
+        existing: List<Material>,
+        recentTitles: List<String> = emptyList(),
+        onCall: (AiCallLog) -> Unit = {},
+    ): Result {
+        val (system, user) = buildPrompt(req, recentTitles)
+        val root = client.chatJson(config, system, user, "generate:" + req.categoryId, config.model, maxOutputTokens = maxOf(config.maxOutputTokens, 600 + 1600 * req.count), onCall = onCall)
+        return parse(req, root.toString(), existing)
+    }
+
+    fun buildPrompt(req: GenerationRequest, recentTitles: List<String> = emptyList()): Pair<String, String> {
+        val d = CategoryDirections.of(req.categoryId)
+        val constraint = CategoryDirections.constraints[d.constraintGroup] ?: ""
+        val system = """你是家庭直播间的「AI 主播」编剧兼语音导演，为栏目「${d.label}」创作可直接朗读的中文口播内容，并同时给出声音剧本（SoundScript）。
+硬性要求：
+1. 只输出一个 JSON 对象：{"schemaVersion":1,"items":[...]}，items 条数为 ${req.count}。每条 item 字段：title, displayText, speechText, tags[], emotion, estimatedSeconds, segments[], factClaims[], soundScript{}。
+2. speechText 是朗读原文：口语化、有温度、不输出冗长 AI 腔；不要 Markdown、括号说明或舞台提示写进正文，情绪、重读、停顿只放在 segments 与 soundScript 里。
+3. 区分三类内容：可信事实（factClaims 只写确有其事的内容，来源不足就不写）、参考风格（referenceExamples 只借鉴语气与节奏，禁止复制或近似改写）、待生成内容。
+4. 禁止：冒名引文、虚假商品承诺、低俗/歧视、内容重复、假装读取观众评论。
+5. 本栏目表演策略：情绪「${d.delivery.emotion}」，节奏${d.delivery.style}，技巧：${d.technique}。
+6. 本栏目生成约束：$constraint
+7. 长度 ${req.lengthRange.ifBlank { if (req.interpret) "180–450 字" else "80–250 字" }}；语言 ${req.language}。
+8. 不要把内容切得过碎，保持情绪连贯与音色一致；停顿用 segments[].pauseAfterMs（毫秒）表示，由音频引擎精确插入。
+9. knowledgeFacts 是主播亲自确认过的事实（手艺经历、工艺、商品参数与价格、观众常问），可以放心引用；不在其中的商品参数、价格、经历一律不得编造。
+${if (req.persona.isNotBlank()) "10. persona 是主播自己写的人设与语言风格，所有内容都用这个口吻与称呼，不得与之矛盾。" else ""}
+${if (req.interpret) interpretBlock(req) else ""}
+soundScript 结构：{"categoryId":"${req.categoryId}","voiceProfileId":"","delivery":{"emotion":"","intensity":0.6,"style":"","pace":1.0},"segments":[{"type":"speech","text":"","emotion":null,"emphasis":[],"paralinguistic":null},{"type":"pause","durationMs":800},{"type":"expression","expression":"","intensity":0.6}]}；paralinguistic 只能取 laughter / sigh / breath。
+doubleSpeaker 栏目（双人对话）必须在 segments 里给 speaker（如「主播」「搭档」）。"""
+        val user = buildJsonObject {
+            put("request", json.encodeToJsonElement(GenerationRequest.serializer(), req))
+            put("近期已播、请勿重复的标题", JsonArray(recentTitles.take(30).map { JsonPrimitive(it) }))
+        }.toString()
+        return system to user
+    }
+
+    /** 解读时「往直播主题靠」的那一条：主题来自主播档案；没有主题就不提 */
+    private fun GenerationRequest.topicsLine(): String {
+        val t = topics.filter { it.isNotBlank() }
+        if (t.isEmpty()) return "- 与手上的活、慢生活有自然关联时，用比喻或类比轻轻带过去，不牵强；没有关联就不要硬靠。"
+        return "- 与「" + t.joinToString("、") + "」有自然关联时，用比喻或类比轻轻带过去，不牵强；没有关联就不要硬靠。"
+    }
+
+    /** 解读式播讲规则（用户 2026-12-19 方向调整）：不朗读，像专业解读主播一样带着自己的理解讲给成年观众。 */
+    fun interpretBlock(req: GenerationRequest): String {
+        val sb = StringBuilder(
+            "11. 本条是「解读式播讲」，不是朗读：像一个有自己理解的专业解读主播在跟成年观众聊天。\n" +
+            "- 开场 1–2 句先把人拉进来：一个画面、一个反差或一个问题；严禁「先读全文、再逐句解释」的模板，也不要报幕式地说「今天给大家讲…」。\n" +
+            "- 用自己的理解把作品和现实生活连起来：工作、家庭、中年心境、手上的活、直播间里的人；接地气、有画面、让人感同身受；可以浅白也可以深一点，但不说教、不故作高深、不堆术语。\n" +
+            (req.topicsLine()) + "\n" +
+            "- 诗词类：原作只挑最打动人的关键句嵌入讲解，不全文背诵；面向成年人，重意境、感悟与美；不要挑妇孺皆知的篇目来凑数。\n" +
+            "- 全程有情绪起伏与语气：segments 按语义切句（一句一段）；soundScript.segments 给每句 emotion（中性/高兴/悲伤/愤怒/恐惧/厌恶/惊讶）、emphasis（要重读的词）、paralinguistic（sigh / breath / laughter，少用）、pause；语气词（啊、呢、吧、你猜、说真的）自然出现，不刻意。\n" +
+            "- 开头、中段、结尾各放一句「拉住观众」的话：提问、共情或邀请留言（如「你有没有过这种时候」），不假装看到评论。\n" +
+            "- 宁少而真，不凑字；禁止空话套话与 AI 腔。"
+        )
+        if (req.styles.isNotEmpty()) sb.append("\n- 解读风格从以下几种里选一种最适合本条素材与时段的，整条保持一致，并把风格名写进 soundScript.delivery.style：\n").append(req.styles.joinToString("\n") { "  · " + it })
+        if (req.timeOfDay.isNotBlank()) sb.append("\n- 当前时段：").append(req.timeOfDay).append("。深夜更轻更慢，早上更明快。")
+        if (req.sourceText.isNotBlank()) sb.append("\n- sourceTitle / sourceText 是要解读的原作：忠实原作与作者，不杜撰生平轶事；只产出 1 条基于它的解读式播讲稿，displayText 放原作与出处，factClaims 写明依据；标题自然一点（可用「原作名·聊聊」之类），不要「赏析」二字。")
+        return sb.toString()
+    }
+
+    /** 逐条校验并转成素材草稿；哈希与指纹按 MaterialRepository.save 同一口径先算好，便于批内去重。 */
+    fun parse(req: GenerationRequest, raw: String, existing: List<Material>): Result {
+        val resp = try { json.decodeFromString(GenerationResponse.serializer(), raw) } catch (e: Exception) {
+            return Result(emptyList(), listOf("" to "JSON 解析失败：" + LlmClient.redact(e.message)))
+        }
+        val d = CategoryDirections.of(req.categoryId)
+        val range = Regex("(\\d+)\\s*[-–~]\\s*(\\d+)").find(req.lengthRange)?.let { m -> m.groupValues[1].toInt() to m.groupValues[2].toInt() }
+        val exclude = req.excludeFingerprints.toHashSet()
+        val accepted = ArrayList<Material>()
+        val rejected = ArrayList<Pair<String, String>>()
+        val seenHashes = HashSet<String>(exclude)
+        val seenSigs = ArrayList<Long>()
+        for (m in existing) { m.normalizedHash.let { seenHashes += it }; m.similaritySignature?.toLongOrNull()?.let { seenSigs += it } }
+        for (item in resp.items) {
+            val reason = validate(item, req, range, seenHashes, seenSigs)
+            if (reason != null) { rejected += (item.title.ifBlank { item.speechText.take(16) }) to reason; continue }
+            val mat = toMaterial(item, req, d)
+            seenHashes += mat.normalizedHash
+            mat.similaritySignature?.toLongOrNull()?.let { seenSigs += it }
+            accepted += mat
+        }
+        return Result(accepted, rejected)
+    }
+
+    private fun validate(item: GeneratedItem, req: GenerationRequest, range: Pair<Int, Int>?, hashes: Set<String>, sigs: List<Long>): String? {
+        val speech = item.speechText.trim()
+        if (speech.isEmpty()) return "speechText 为空"
+        val len = TextNormalizer.normalize(speech).length
+        if (range != null && (len < range.first || len > range.second)) return "长度 $len 字超出 ${range.first}–${range.second}"
+        val hay = item.title + speech
+        req.forbiddenTopics.firstOrNull { it.isNotBlank() && hay.contains(it) }?.let { return "涉及禁题「$it」" }
+        val hash = TextNormalizer.sha256(TextNormalizer.normalize(item.title + speech))
+        if (hash in hashes) return "与已有内容精确重复"
+        val sig = TextNormalizer.simhash(TextNormalizer.normalize(speech))
+        if (sigs.any { TextNormalizer.hamming(it, sig) <= 3 }) return "与已有内容近似"
+        return null
+    }
+
+    private fun toMaterial(item: GeneratedItem, req: GenerationRequest, d: CategoryDirection): Material {
+        val speech = item.speechText.trim()
+        val title = item.title.trim().ifBlank { speech.take(14) }
+        val segments = item.segments.filter { it.text.isNotBlank() }
+        val segmentsJson = if (segments.isEmpty()) null else PlanCodec.encodeMaterialSegments(segments.map { MaterialSegment(it.speaker, it.text.trim(), it.pauseAfterMs.toLong()) })
+        val script = item.soundScript ?: deriveScript(req.categoryId, d, segments, speech)
+        val norm = TextNormalizer.normalize(title + speech)
+        return Material(
+            id = "ai-" + UUID.randomUUID().toString(),
+            title = title,
+            displayText = item.displayText.ifBlank { speech },
+            speechText = speech,
+            categoryId = req.categoryId,
+            tags = (item.tags + "ai").distinct().joinToString(","),
+            origin = MaterialOrigin.AI,
+            author = "AI",
+            factRefs = (item.sourceRefs + item.factClaims).filter { it.isNotBlank() }.joinToString("；").ifBlank { null },
+            emotion = item.emotion.ifBlank { d.delivery.emotion },
+            tone = d.delivery.style,
+            durationMs = TextNormalizer.estimateSpeechMs(speech),
+            voiceHint = req.voiceHints.firstOrNull(),
+            themeIds = req.theme,
+            normalizedHash = TextNormalizer.sha256(norm),
+            similaritySignature = TextNormalizer.simhash(TextNormalizer.normalize(speech)).toString(),
+            createdAt = clock(),
+            reviewStatus = ReviewStatus.UNREVIEWED,
+            segmentsJson = segmentsJson,
+            soundScriptJson = json.encodeToString(SoundScript.serializer(), script),
+        )
+    }
+
+    /** 模型没给剧本时按栏目策略推导：每段 speech + 段后停顿；模型不支持的标签由 TTS Adapter 降级。 */
+    private fun deriveScript(categoryId: String, d: CategoryDirection, segments: List<com.yousheng.live.core.model.GeneratedSegment>, speech: String): SoundScript {
+        val parts = ArrayList<SoundScriptSegment>()
+        if (segments.isEmpty()) parts += SoundScriptSegment.Speech(speech)
+        else for (s in segments) {
+            parts += SoundScriptSegment.Speech(s.text.trim())
+            if (s.pauseAfterMs > 0) parts += SoundScriptSegment.Pause(s.pauseAfterMs)
+        }
+        return SoundScript(categoryId, "", d.delivery, parts)
+    }
+}

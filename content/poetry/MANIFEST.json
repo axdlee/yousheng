@@ -1,0 +1,30 @@
+{
+ "generatedAt": "2026-12-19 10:39:58",
+ "source": "https://github.com/chinese-poetry/chinese-poetry",
+ "total": 3769,
+ "tang": 2200,
+ "song": 1000,
+ "extra": 569,
+ "chunkSize": 400,
+ "perAuthorCap": 50,
+ "files": [
+  "poetry-001.json",
+  "poetry-002.json",
+  "poetry-003.json",
+  "poetry-004.json",
+  "poetry-005.json",
+  "poetry-006.json",
+  "poetry-007.json",
+  "poetry-008.json",
+  "poetry-009.json",
+  "poetry-010.json"
+ ],
+ "criteria": [
+  "唐诗三百首/宋词三百首优先，入门必背名篇降权（耳熟能详标签）",
+  "搜索热度 rank/ + 名家加分",
+  "绝句/律诗 20–200 字，宋词 ≤ 160 字（含长调）",
+  "另收元曲小令/花间集/南唐/纳兰词/曹操诗/诗经，合计 ≤ 600",
+  "单作者 ≤ 50 条",
+  "OpenCC t2s 繁转简"
+ ]
+}

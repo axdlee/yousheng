@@ -1,0 +1,67 @@
+package com.yousheng.live.feature.history
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.yousheng.live.core.data.AppGraph
+import com.yousheng.live.core.data.db.YouShengDatabase
+import com.yousheng.live.core.model.Material
+import com.yousheng.live.core.model.PlatformMetric
+import com.yousheng.live.core.model.PlayEvent
+import com.yousheng.live.core.model.PlayEventType
+import com.yousheng.live.core.model.Session
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+/** 播放历史 / 复盘（PRD 466/492）：本地记录会话与时间轴；平台数据手工录入；缺观众数据只展示播放质量，不编造。 */
+class HistoryViewModel(private val db: YouShengDatabase) : ViewModel() {
+    val sessions: StateFlow<List<Session>> = db.sessionDao().observeRecent(60).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val planNames: StateFlow<Map<String, String>> = db.planDao().observeAll().flatMapLatest { flowOf(it.associate { p -> p.id to p.name }) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+    private val _selected = MutableStateFlow<String?>(null)
+    val selected: StateFlow<String?> = _selected
+
+    data class Summary(val played: Int, val skipped: Int, val favorites: Int, val takeovers: Int, val durationMs: Long)
+    data class Detail(val session: Session?, val events: List<PlayEvent>, val titles: Map<String, String>, val metrics: List<PlatformMetric>, val summary: Summary)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val detail: StateFlow<Detail?> = _selected.flatMapLatest { id ->
+        if (id == null) flowOf(null) else combine(
+            db.playEventDao().observeBySession(id), db.platformMetricDao().observeBySession(id), db.materialDao().observeAllLive(),
+        ) { ev, met, mats -> build(ev, met, mats) }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    private fun build(ev: List<PlayEvent>, met: List<PlatformMetric>, mats: List<Material>): Detail {
+        val titles = mats.associate { it.id to it.title }
+        val s = Summary(
+            played = ev.count { it.type == PlayEventType.COMPLETE },
+            skipped = ev.count { it.type == PlayEventType.SKIP },
+            favorites = ev.count { it.type == PlayEventType.FAVORITE },
+            takeovers = ev.count { it.type == PlayEventType.TAKEOVER_BEGIN },
+            durationMs = 0,
+        )
+        return Detail(null, ev, titles, met, s)
+    }
+
+    fun select(id: String?) { _selected.value = id }
+
+    fun addMetric(sessionId: String, viewers: Int, likes: Int, comments: Int, note: String) = viewModelScope.launch {
+        db.platformMetricDao().insert(PlatformMetric(sessionId = sessionId, at = System.currentTimeMillis(), viewers = viewers, likes = likes, comments = comments, note = note.trim()))
+    }
+
+    fun deleteMetric(id: Long) = viewModelScope.launch { db.platformMetricDao().delete(id) }
+
+    companion object {
+        fun factory() = viewModelFactory { initializer { HistoryViewModel(AppGraph.db) } }
+    }
+}

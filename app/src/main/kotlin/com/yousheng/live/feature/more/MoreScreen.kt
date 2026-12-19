@@ -1,0 +1,101 @@
+package com.yousheng.live.feature.more
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.ManageAccounts
+import androidx.compose.material.icons.outlined.MenuBook
+import androidx.compose.material.icons.outlined.MusicNote
+import androidx.compose.material.icons.outlined.RecordVoiceOver
+import androidx.compose.material.icons.outlined.Science
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.SmartToy
+import androidx.compose.material.icons.outlined.Storage
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.Face
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.dp
+import com.yousheng.live.ui.components.RootTab
+import com.yousheng.live.ui.components.YsEntryTile
+import com.yousheng.live.ui.components.YsNavigationBar
+import com.yousheng.live.ui.components.YsBrandHeader
+import com.yousheng.live.ui.components.YsScaffold
+import com.yousheng.live.ui.components.YsScrollColumn
+import com.yousheng.live.ui.components.YsSectionLabel
+
+private data class Entry(val icon: ImageVector, val label: String, val open: () -> Unit)
+
+/** 「更多」根页：首页收起的全部入口，按「内容 / 声音 / 直播 / 设置」分组，两列格子 */
+@Composable
+fun MoreScreen(
+    onBack: () -> Unit,
+    onOpenStudio: () -> Unit,
+    onOpenKnowledge: () -> Unit,
+    onOpenHistory: () -> Unit,
+    onOpenMusic: () -> Unit,
+    onOpenVoices: () -> Unit,
+    onOpenVoiceSettings: () -> Unit,
+    onOpenRemote: () -> Unit,
+    onOpenProfile: () -> Unit = {},
+    onOpenSettings: () -> Unit,
+    onOpenPreference: () -> Unit,
+    onOpenDiagnostics: () -> Unit,
+    onOpenData: () -> Unit,
+    onOpenProbe: () -> Unit,
+    onTab: (RootTab) -> Unit = {},
+) {
+    YsScaffold(
+        title = "更多",
+        onBack = onBack,
+        bottomBar = { YsNavigationBar(RootTab.More, onTab) },
+        showTopBar = false,
+    ) { padding ->
+        YsScrollColumn(padding) {
+            YsBrandHeader("更多", "全部入口都在这里，按用途分四组")
+            YsSectionLabel("内容")
+            TileGrid(listOf(
+                Entry(Icons.Outlined.AutoAwesome, "AI 创作室", onOpenStudio),
+                Entry(Icons.Outlined.MenuBook, "主播知识库", onOpenKnowledge),
+                Entry(Icons.Outlined.History, "播放历史", onOpenHistory),
+                Entry(Icons.Outlined.MusicNote, "音乐中心", onOpenMusic),
+            ))
+            YsSectionLabel("声音")
+            TileGrid(listOf(
+                Entry(Icons.Outlined.RecordVoiceOver, "音色管理", onOpenVoices),
+                Entry(Icons.Outlined.GraphicEq, "语音 / 浮窗", onOpenVoiceSettings),
+            ))
+            YsSectionLabel("直播")
+            TileGrid(listOf(
+                Entry(Icons.Outlined.Face, "主播设定", onOpenProfile),
+                Entry(Icons.Outlined.Tune, "智能偏好", onOpenPreference),
+                Entry(Icons.Outlined.SmartToy, "遥控", onOpenRemote),
+            ))
+            YsSectionLabel("设置")
+            TileGrid(listOf(
+                Entry(Icons.Outlined.Settings, "AI 设置", onOpenSettings),
+                Entry(Icons.Outlined.ManageAccounts, "运行诊断", onOpenDiagnostics),
+                Entry(Icons.Outlined.Storage, "数据管理", onOpenData),
+                Entry(Icons.Outlined.Science, "阶段 00 探针", onOpenProbe),
+            ))
+        }
+    }
+}
+
+/** 两列格子：每行两格等宽，奇数时最后一格独占半行 */
+@Composable
+private fun TileGrid(entries: List<Entry>) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        entries.chunked(2).forEach { pair ->
+            Row(Modifier, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                pair.forEach { e -> YsEntryTile(e.icon, e.label, e.open, Modifier.weight(1f)) }
+                if (pair.size == 1) androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
+            }
+        }
+    }
+}

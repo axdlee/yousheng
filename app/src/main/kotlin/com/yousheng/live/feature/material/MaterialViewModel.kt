@@ -1,0 +1,206 @@
+package com.yousheng.live.feature.material
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.yousheng.live.core.data.AppGraph
+import com.yousheng.live.core.data.ImportRow
+import com.yousheng.live.core.data.MaterialRepository
+import com.yousheng.live.core.model.ApplyMode
+import com.yousheng.live.core.model.BlockedMaterial
+import com.yousheng.live.core.model.CommandAction
+import com.yousheng.live.core.model.CommandSource
+import com.yousheng.live.core.model.Material
+import com.yousheng.live.core.model.MaterialOrigin
+import com.yousheng.live.core.model.ReviewStatus
+import com.yousheng.live.engine.command.Command
+import com.yousheng.live.engine.command.CommandResult
+import com.yousheng.live.feature.playback.PlaybackLink
+import com.yousheng.live.probe.report.ProbeLog
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.mapLatest
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import java.nio.charset.CodingErrorAction
+import java.nio.charset.StandardCharsets
+
+/** F-10 组合筛选：维度为空即不过滤；trash 切到回收站视图（软删除条目）。 */
+data class MaterialFilter(
+    val query: String = "",
+    val categoryId: String? = null,
+    val tags: Set<String> = emptySet(),
+    val origins: Set<MaterialOrigin> = emptySet(),
+    val favoriteOnly: Boolean = false,
+    val pinnedOnly: Boolean = false,
+    val unreviewedOnly: Boolean = false,
+    val trash: Boolean = false,
+)
+
+data class MaterialListState(
+    val items: List<Material> = emptyList(),
+    val liveTotal: Int = 0,
+    val trashTotal: Int = 0,
+    val allTags: List<String> = emptyList(),
+    val categories: Map<String, String> = emptyMap(),
+    val blocked: Map<String, BlockedMaterial> = emptyMap(),
+    val loading: Boolean = true,
+)
+
+data class MaterialEditorState(val loading: Boolean = true, val material: Material? = null, val saving: Boolean = false)
+
+/** F-10 素材库：搜索/筛选/批量标签/删除/屏蔽/去重/导入导出；试听走 CommandDispatcher 插播。 */
+class MaterialViewModel(private val repo: MaterialRepository) : ViewModel() {
+    private val filter = MutableStateFlow(MaterialFilter())
+    val filterState: StateFlow<MaterialFilter> = filter.asStateFlow()
+    val selection = MutableStateFlow<Set<String>>(emptySet())
+    private val _message = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val message: SharedFlow<String> = _message
+    private val _importRows = MutableStateFlow<List<ImportRow>?>(null)
+    val importRows: StateFlow<List<ImportRow>?> = _importRows.asStateFlow()
+    private val _editor = MutableStateFlow(MaterialEditorState())
+    val editor: StateFlow<MaterialEditorState> = _editor.asStateFlow()
+
+    val list: StateFlow<MaterialListState> = combine(repo.observeAll(), repo.observeBlocked(), filter) { all, blocked, f -> Triple(all, blocked, f) }
+        .mapLatest { (all, blocked, f) -> buildState(all, blocked, f) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), MaterialListState())
+
+    private suspend fun buildState(all: List<Material>, blocked: List<BlockedMaterial>, f: MaterialFilter): MaterialListState {
+        val live = all.filter { it.deletedAt == null }
+        val hits = if (f.query.isBlank()) null else repo.search(f.query).toSet()
+        val categories = repo.categories().associate { it.id to it.name }
+        val pool = all.filter { (f.trash && it.deletedAt != null) || (!f.trash && it.deletedAt == null) }
+        val items = pool.filter { m ->
+            (hits == null || m.id in hits) &&
+                (f.categoryId == null || m.categoryId == f.categoryId) &&
+                (f.origins.isEmpty() || m.origin in f.origins) &&
+                (f.tags.isEmpty() || m.tagList.any { it in f.tags }) &&
+                (!f.favoriteOnly || m.favorite) && (!f.pinnedOnly || m.pinned) &&
+                (!f.unreviewedOnly || m.reviewStatus != ReviewStatus.APPROVED)
+        }.sortedWith(compareByDescending<Material> { it.pinned }.thenByDescending { it.createdAt })
+        return MaterialListState(
+            items = items, liveTotal = live.size, trashTotal = all.size - live.size,
+            allTags = (live + pool).flatMap { it.tagList }.distinct().sorted(), categories = categories,
+            blocked = blocked.associateBy { it.materialId }, loading = false,
+        )
+    }
+
+    fun setFilter(transform: (MaterialFilter) -> MaterialFilter) { filter.value = transform(filter.value) }
+    fun setQuery(q: String) = setFilter { it.copy(query = q) }
+    fun toggleSelect(id: String) { selection.value = if (id in selection.value) selection.value - id else selection.value + id }
+    fun selectAllVisible() { selection.value = list.value.items.map { it.id }.toSet() }
+    fun clearSelection() { selection.value = emptySet() }
+
+    fun toggleFavorite(m: Material) = viewModelScope.launch { repo.setFavorite(m.id, !m.favorite) }
+    fun togglePinned(m: Material) = viewModelScope.launch { repo.setPinned(m.id, !m.pinned) }
+
+    fun batchTags(add: List<String>, remove: List<String>) = viewModelScope.launch {
+        val ids = selection.value.toList()
+        repo.setTags(ids, add, remove)
+        selection.value = emptySet()
+        _message.emit("已更新 " + ids.size + " 条素材的标签")
+    }
+
+    fun deleteSelected() = viewModelScope.launch {
+        val n = selection.value.size
+        repo.delete(selection.value.toList())
+        selection.value = emptySet()
+        _message.emit("已移入回收站 " + n + " 条")
+    }
+
+    fun block(m: Material, reason: String?) = viewModelScope.launch { repo.block(m.id, reason); _message.emit("已屏蔽「" + m.title + "」，调度不再选用") }
+    fun unblock(id: String) = viewModelScope.launch { repo.unblock(id); _message.emit("已解除屏蔽并恢复") }
+    fun restore(ids: List<String>) = viewModelScope.launch { repo.restore(ids); selection.value = emptySet(); _message.emit("已恢复 " + ids.size + " 条") }
+    fun hardDelete(id: String) = viewModelScope.launch { repo.hardDelete(id); _message.emit("已彻底删除") }
+
+    fun save(m: Material, onDone: () -> Unit) = viewModelScope.launch {
+        _editor.value = _editor.value.copy(saving = true)
+        repo.save(m)
+        _editor.value = _editor.value.copy(saving = false)
+        _message.emit("已保存「" + m.title + "」")
+        onDone()
+    }
+
+    fun openEditor(id: String?) = viewModelScope.launch {
+        _editor.value = MaterialEditorState(loading = true)
+        val m = if (id == null) repo.draft(title = "") else repo.byId(id)
+        _editor.value = MaterialEditorState(loading = false, material = m ?: repo.draft(title = ""))
+    }
+
+    fun patch(m: Material) { _editor.value = _editor.value.copy(material = m) }
+
+    /** 试听：有会话时立即插播；没有会话返回 0 并提示。 */
+    fun preview(m: Material) = viewModelScope.launch {
+        val r: CommandResult? = PlaybackLink.dispatch(Command(CommandAction.INSERT_SEGMENT, CommandSource.UI, ApplyMode.NOW, mapOf("materialId" to m.id, "now" to "true")))
+        _message.emit(r?.message ?: "播放服务未运行，无法试听")
+    }
+
+    suspend fun nearDuplicateGroups(): List<List<Material>> = repo.nearDuplicates(repo.allLive())
+
+    fun deleteDuplicates(keepId: String, group: List<Material>) = viewModelScope.launch {
+        repo.delete(group.filter { it.id != keepId }.map { it.id })
+        _message.emit("已删除 " + (group.size - 1) + " 条近似重复")
+    }
+
+    // ---------------------------------------------------------------- 导入 / 导出
+
+    /** 编码校验：严格 UTF-8 失败则按 GB18030 解码（常见于 Windows 导出的 CSV/TXT）。 */
+    fun decode(bytes: ByteArray): String {
+        runCatching { StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT).decode(java.nio.ByteBuffer.wrap(bytes)).toString() }
+            .getOrNull()?.let { return it.trimStart('\uFEFF') }
+        return String(bytes, java.nio.charset.Charset.forName("GB18030"))
+    }
+
+    fun parseImport(bytes: ByteArray, fileName: String) = viewModelScope.launch {
+        val list = repo.parse(decode(bytes), fileName)
+        if (list.isEmpty()) { _message.emit("未能从文件解析出素材（支持 JSON 素材包 / CSV / TXT）"); return@launch }
+        _importRows.value = repo.preview(list)
+    }
+
+    fun cancelImport() { _importRows.value = null }
+
+    /** 脚本导入：读取本应用外部私有目录（getExternalFilesDir）下的相对路径文件，解析后跳过重复直接入库；结果写入 ProbeLog 供 adb 读取。
+     *  文件由 scripts/import-pack.sh push 进来（需 chmod a+rX，ColorOS 对 adb push 的目录不给应用读权限）。 */
+    fun importAuto(context: android.content.Context, relPath: String) = viewModelScope.launch {
+        val file = java.io.File(context.getExternalFilesDir(null), relPath).takeIf { it.isFile }
+        ?: run { _message.emit("导入文件不存在：" + relPath); ProbeLog.add("IMPORT", "自动导入失败", mapOf("file" to relPath, "error" to "文件不存在")); return@launch }
+        val list = repo.parse(decode(file.readBytes()), file.name)
+        if (list.isEmpty()) { _message.emit("未能从文件解析出素材：" + relPath); ProbeLog.add("IMPORT", "自动导入失败", mapOf("file" to relPath, "error" to "解析为空")); return@launch }
+        val rows = repo.preview(list)
+        val skipped = rows.count { it.duplicate }
+        val n = repo.commit(rows, true)
+        ProbeLog.add("IMPORT", "自动导入完成", mapOf("file" to relPath, "parsed" to list.size, "imported" to n, "skipped" to skipped))
+        _message.emit("已导入 " + n + " 条" + if (skipped > 0) "，跳过重复 " + skipped + " 条" else "")
+    }
+
+    fun commitImport(skipDuplicates: Boolean) = viewModelScope.launch {
+        val rows = _importRows.value ?: return@launch
+        val skipped = if (skipDuplicates) rows.count { it.duplicate } else 0
+        val n = repo.commit(rows, skipDuplicates)
+        _importRows.value = null
+        _message.emit("已导入 " + n + " 条" + if (skipped > 0) "，跳过重复 " + skipped + " 条" else "")
+    }
+
+    fun exportJson(items: List<Material>): String = repo.exportJson(items)
+    fun exportCsv(items: List<Material>): String = repo.exportCsv(items)
+
+    fun randomPick(n: Int): List<Material> = repo.randomPick(list.value.items.filter { it.deletedAt == null }, n, filter.value.categoryId)
+
+    /** 随机抽取试听：取 n 条插播。 */
+    fun randomPreview(n: Int) = viewModelScope.launch {
+        val picked = randomPick(n)
+        if (picked.isEmpty()) { _message.emit("当前筛选下没有可抽取的素材"); return@launch }
+        val r: CommandResult? = PlaybackLink.dispatch(Command(CommandAction.INSERT_SEGMENT, CommandSource.UI, ApplyMode.NOW, mapOf("materialIds" to picked.joinToString(",") { it.id })))
+        _message.emit("随机抽取 " + picked.size + " 条：" + (r?.message ?: "播放服务未运行"))
+    }
+
+    companion object {
+        fun factory() = viewModelFactory { initializer { MaterialViewModel(AppGraph.materials) } }
+    }
+}

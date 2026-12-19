@@ -1,0 +1,312 @@
+package com.yousheng.live.engine.command
+
+import com.yousheng.live.core.data.SeedData
+import com.yousheng.live.core.model.ApplyMode
+import com.yousheng.live.core.model.CommandAction
+import com.yousheng.live.core.model.CommandSource
+
+/**
+ * 本地优先的语音指令引擎（V1.2 F-20）：词典 + 正则 + 数字解析，离线完成白名单命令的匹配与参数抽取。
+ * 原则：否定形式先于肯定形式（「不要暂停」绝不能执行成暂停）；超界数值、未知方案/音色 → 需确认，不执行；
+ * 多个分句 → PLAN_PATCH（当前条结束后整组应用）。解析不了交给上层走快捷操作 / 文字确认 / 云端。
+ */
+class LocalCommandParser(val lexicon: Lexicon = Lexicon.builtin()) {
+
+    /** 词典：方案 / 栏目 / 音色，随用户新建内容动态更新（调用方负责传入最新列表）。 */
+    class Lexicon(val presets: List<Term> = emptyList(), val categories: List<Term> = emptyList(), val voices: List<Term> = emptyList(), val stages: List<Term> = emptyList()) {
+        data class Term(val id: String, val label: String, val aliases: List<String> = emptyList())
+
+        companion object {
+            private val planSyn = mapOf(
+                "plan-calm" to listOf("安静", "安静一点", "慢一点", "舒缓", "静享", "手作"),
+                "plan-life" to listOf("人间烟火", "烟火", "生活", "温暖"),
+                "plan-joy" to listOf("开心", "热闹", "茶馆"),
+                "plan-guofeng" to listOf("国风", "古风", "雅集"),
+                "plan-gourd" to listOf("葫芦课堂", "葫芦知识", "小课堂"),
+            )
+            private val catSyn = mapOf(
+                "jokes" to listOf("冷笑话", "段子"),
+                "poetry" to listOf("古诗", "唐诗", "宋词", "诗"),
+                "riddles" to listOf("谜语", "脑筋急转弯", "谜面"),
+                "warm" to listOf("寄语", "温暖的话", "暖心话"),
+                "thoughts" to listOf("感悟", "心灵鸡汤", "人生感悟"),
+                "gourd-culture" to listOf("葫芦的寓意", "葫芦寓意"),
+                "gourd-craft" to listOf("葫芦的知识", "葫芦知识", "手艺", "打磨", "上色"),
+                "craft" to listOf("手作", "做手工"),
+                "history" to listOf("典故", "成语故事", "历史"),
+                "aesthetics" to listOf("东方美学", "美学", "留白"),
+                "dialogue" to listOf("对话", "聊天", "对答"),
+                "nostalgia" to listOf("怀旧", "老物件", "旧时光"),
+                "work-story" to listOf("作品"),
+            )
+
+            /** 直播阶段词表来自当前主播档案（BroadcasterProfileRuntime），所以自定义阶段也能被语音指令命中 */
+            fun builtin(): Lexicon = Lexicon(
+                presets = SeedData.plans.map { Term(it.id, it.name, planSyn[it.id].orEmpty()) },
+                categories = SeedData.categories.map { Term(it.id, it.name, catSyn[it.id].orEmpty()) },
+                stages = com.yousheng.live.core.model.StageRules.of(com.yousheng.live.core.model.BroadcasterProfileRuntime.current).map { Term(it.key, it.label) },
+            )
+        }
+    }
+
+    data class Outcome(
+        /** 解析出的命令；多意图时只有一条 PLAN_PATCH，子命令序列化在 args["commands"] */
+        val commands: List<Command>,
+        /** 需用户确认（歧义 / 超界 / 未知对象），此时 commands 为空 */
+        val needsConfirm: Boolean = false,
+        /** 浮窗反馈文字 */
+        val message: String = "",
+        /** 0–1，供日志与评测使用 */
+        val confidence: Float = 0f,
+    )
+
+    private val clauseSplit = Regex("[，,。；;、]|然后|再加上|加上|再来|再|(?<=.)换(?=.)")
+    /** 可组合进 PLAN_PATCH 的动作；其余控制类命令整句优先。 */
+    private val composable = setOf(CommandAction.INSERT_SEGMENT, CommandAction.ADJUST_PLAN, CommandAction.SET_VOICE, CommandAction.SET_PRESET)
+
+    fun parse(text: String, source: CommandSource = CommandSource.VOICE): Outcome {
+        val s = normalize(text)
+        if (s.isEmpty()) return Outcome(emptyList(), message = "没有听到内容")
+        val whole = single(s, source)
+        val composableWhole = whole?.commands?.size == 1 && whole.commands[0].action in composable
+        if (!composableWhole) {
+            // 整句是控制类命令（如「换话题」），但若说了多句（「换话题，音乐小一点」），每句都能解析就按顺序立即执行
+            val clauses = s.split(clauseSplit).map { it.trim() }.filter { it.isNotEmpty() }
+            if (clauses.size >= 2 && whole != null) {
+                val subs = clauses.mapNotNull { c -> single(c, source).let { o -> if (o == null || o.needsConfirm) null else o } }
+                if (subs.size == clauses.size) return Outcome(subs.flatMap { it.commands }, message = "按顺序执行：" + subs.joinToString("；") { it.message }, confidence = 0.85f)
+            }
+            whole?.let { return it }
+        }
+        val parts = s.split(clauseSplit).map { it.trim() }.filter { it.isNotEmpty() }
+        if (parts.size >= 2) {
+            val subs = ArrayList<Command>()
+            for (p in parts) {
+                val o = single(p, source, ApplyMode.AFTER_ITEM)
+                if (o == null || o.needsConfirm) return whole ?: Outcome(emptyList(), message = "有一句没听懂：「$p」，请再说一次", confidence = 0.2f)
+                subs += o.commands
+            }
+            val json = subs.joinToString(",", "[", "]") { c -> commandJson(c) }
+            return Outcome(listOf(Command(CommandAction.PLAN_PATCH, source, ApplyMode.AFTER_ITEM, mapOf("commands" to json))),
+                message = "当前条结束后：" + subs.joinToString("；") { describe(it) }, confidence = 0.85f)
+        }
+        return whole ?: Outcome(emptyList(), message = "没听懂，可以试试「暂停」「下一条」「音乐小一点」", confidence = 0f)
+    }
+
+    /** 单分句：null 表示这条完全不匹配任何规则。 */
+    private fun single(s: String, source: CommandSource, mode: ApplyMode = ApplyMode.NOW): Outcome? {
+        fun ok(a: CommandAction, msg: String, vararg args: Pair<String, String>, conf: Float = 0.95f, apply: ApplyMode = mode) =
+            Outcome(listOf(Command(a, source, apply, args.toMap())), message = msg, confidence = conf)
+        fun confirm(msg: String, conf: Float = 0.5f) = Outcome(emptyList(), true, msg, conf)
+
+        // —— 否定形式（先于肯定形式）——
+        if (s.matches(Regex("(不要|别|不用|不需要|无需|不再)(再)?(自动)?(生成|补货)(了|啦)?")) || s.matches(Regex("(停止|关闭)(自动)?(生成|补货)"))) {
+            return ok(CommandAction.SET_AUTOGEN, "已关闭自动生成，缓存内容照常播放", "enabled" to "false")
+        }
+        if (s.matches(Regex("(不要|别|不用|不需要)(暂停|停|停一下|停下|停了|暂停一下)"))) return ok(CommandAction.RESUME, "好，继续播放", conf = 0.8f)
+        if (s.matches(Regex("(别|不要|不用)(再)?(讲|播|说)(这|这个|这1条|这条)(了|啦)?")) || s.matches(Regex("(这|这个|这1条|这条)(别|不要|不用)(再)?(讲|播|说)(了|啦)?")) || s.matches(Regex("(屏蔽|拉黑|禁播)(这|这个|这1条|这条)?"))) {
+            return ok(CommandAction.BLOCK_CURRENT, "好的，这条以后不再讲了")
+        }
+        if (Regex("(不要|别|不用|不需要|无需)(再)?(换|改|调|插播|讲|来|收藏|关闭|停止|打开|开启).*").matches(s)) return confirm("没有做任何更改", 0.6f)
+
+        // —— 播放控制 ——
+        if (Regex("(我|让我)(来说|讲|说)(2句|几句|一下|话)?").containsMatchIn(s) || Regex("(我来说|让我说|我讲两句|我说)").containsMatchIn(s)) return ok(CommandAction.HUMAN_TAKEOVER, "好，你来说，我先把音乐压低")
+        if (Regex("^(暂停|停1下|停会儿|停下|歇1下|歇会儿|暂停1下|休息1下|休息会儿)").containsMatchIn(s)) return ok(CommandAction.PAUSE, "已暂停")
+        if (Regex("(停止陪伴|别播了|不播了|停止播放|关闭陪伴|今天到这|关掉陪伴)").containsMatchIn(s)) return ok(CommandAction.STOP, "好的，今天就到这里")
+        if (Regex("^(继续|接着说|接着播|接着讲|恢复播放|恢复|播放)").containsMatchIn(s)) return ok(CommandAction.RESUME, "继续播放")
+        if (listOf("声音", "音色").none { s.contains(it) } && Regex("(下1条|下1个|下1首|换1条|换1个|换1首|换1个话题|换话题|换个话题|跳过)").containsMatchIn(s)) return ok(CommandAction.SKIP_ITEM, "好的，换下一条")
+        if (Regex("^(收藏|把这个收藏|收藏这1条|收藏一下|喜欢这条|点赞)").containsMatchIn(s)) return ok(CommandAction.FAVORITE_CURRENT, "已收藏这条")
+
+        // —— 时长类 ——
+        if (Regex("(只|就)?(放|听)?音乐(\\d+分钟)?").matches(s) || s.contains("只放音乐") || s.contains("只听音乐")) {
+            val minutes = minutesOf(s) ?: 5
+            return if (minutes !in 1..180) confirm("只听音乐 $minutes 分钟超出范围（1–180）") else ok(CommandAction.MUSIC_ONLY, "只听音乐 $minutes 分钟", "minutes" to minutes.toString())
+        }
+        if (listOf("安静", "静音", "别说话", "留白").any { s.contains(it) } && !s.contains("点")) {
+            val minutes = minutesOf(s) ?: 2
+            return if (minutes !in 1..60) confirm("留白 $minutes 分钟超出范围（1–60）") else ok(CommandAction.SILENCE, "好的，安静 $minutes 分钟", "minutes" to minutes.toString())
+        }
+
+        // —— 音量 ——
+        volumeOf(s)?.let { (ch, args, msg) -> return ok(CommandAction.SET_VOLUME, msg, *args, conf = 0.9f) }
+        if (listOf("音量", "音乐", "人声", "播讲").any { s.contains(it) } && Regex("(调到|设到|设为|到|设置为|调成)\\d+").containsMatchIn(s)) {
+            return confirm("音量要在 0–100 之间", 0.5f)
+        }
+
+        // —— 内容刷新 / 原创比例 ——
+        if (Regex("(今天)?(内容|节目)?(换1批|换个内容|刷新|换新)").containsMatchIn(s)) return ok(CommandAction.REFRESH, "好的，后面的内容换一批", "mode" to "fresh")
+        Regex("(原创|AI|ai|自己写的|生成)(的)?(内容)?(多1点|多1些|多点儿|少1点|少1些|少点|多点)").find(s)?.let {
+            val delta = if (it.value.contains("少")) "-0.1" else "+0.1"
+            return ok(CommandAction.SET_AI_RATIO, if (delta.startsWith("-")) "好的，原创少一点" else "好的，原创多一点", "delta" to delta, conf = 0.9f)
+        }
+
+        // —— 插播 / 调整比例（先于方案，避免「冷笑话」被当成方案别名）——
+        insertOrAdjust(s, source, mode)?.let { return it }
+
+        // —— 栏目名单独出现（「来个冷笑话」/「冷笑话」/「今天的葫芦知识」）→ 当前条后插一条 ——
+        // 去掉口语填充词后剩下的正好是栏目名或别名才算，避免把整句话误判成栏目。
+        val core = s.replace(Regex("^(今天|现在|等下|待会儿|接下来)?(想|要|来|给我|帮我|请)?(听|讲|说|播|放|插播|加)?(1个|一个|个|条|点|些|一段|几条|1首|首|篇|1篇|段)?(的)?"), "").replace(Regex("(吧|呢|啊|呀|一下|好了)$"), "")
+        // 「换成/切换」开头的留给方案规则（「换成葫芦知识」是方案别名，「今天的葫芦知识」是栏目插播）。
+        if (!Regex("(换成|换个|切换|方案)").containsMatchIn(s)) matchTerm(core, lexicon.categories)?.let { t -> return ok(CommandAction.INSERT_SEGMENT, "好的，等这条讲完来1条" + t.label, "categoryId" to t.id, "count" to "1", conf = 0.7f, apply = ApplyMode.AFTER_ITEM) }
+        // 方案名单独出现（「人间烟火」）→ 切方案；含「换成/切换」的交给下方方案规则给出更明确的反馈
+        if (!Regex("(换成|换个|切换|方案)").containsMatchIn(s)) matchTerm(core, lexicon.presets)?.let { t -> return ok(CommandAction.SET_PRESET, "好的，换成「" + t.label + "」", "id" to t.id, conf = 0.7f) }
+        // —— 直播阶段（「切到制作阶段」「进入展示」）：标签来自主播档案，默认 选材/制作/展示/包装 ——
+        if (lexicon.stages.isNotEmpty()) {
+            val labels = lexicon.stages.map { Regex.escape(it.label) }.joinToString("|")
+            Regex("(进入|切到|切换到|切换成|换成|转到)($labels)(阶段|环节|模式)?").find(s)?.let { m ->
+                val stage = lexicon.stages.firstOrNull { st -> st.label == m.groupValues[2] } ?: return@let
+                return ok(CommandAction.SET_STAGE, "好的，进入" + stage.label + "阶段", "stage" to stage.id)
+            }
+        }
+        // —— 救场（「救场一下」「说个笑话」「来句救场的」）：插一条笑话/谜语/寄语 ——
+        if (Regex("(救场|救急|接不住|冷场|缓和)").containsMatchIn(s) || Regex("^(说|来|讲|插播)(1个|一个|个|条)?(笑话|段子|谜语)").containsMatchIn(s)) {
+            val cat = when { s.contains("谜语") -> "riddles"; s.contains("寄语") || s.contains("暖心") -> "warm"; else -> "jokes" }
+            return ok(CommandAction.INSERT_SEGMENT, "好的，插一条救场内容", "categoryId" to cat, "count" to "1", conf = 0.9f)
+        }
+        // —— 方案 ——
+        if (listOf("换成", "换个", "切换", "风格", "方案", "安静1点", "开心1点", "热闹", "慢1点").any { s.contains(it) } && !s.contains("声音") && !s.contains("女声") && !s.contains("男声")) {
+            matchTerm(s, lexicon.presets)?.let { t -> return ok(CommandAction.SET_PRESET, "好的，换成「" + t.label + "」", "id" to t.id, conf = if (s.contains(t.label)) 0.95f else 0.75f) }
+            val name = Regex("(换成|换个|切换到|切换|要|来)(1个|一个)?(.+)").find(s)?.groupValues?.get(3)?.trim()
+            if (name != null && name.length in 2..12) return confirm("没有找到方案「$name」，要打开方案列表吗？", 0.4f)
+        }
+
+        // —— 音色 ——
+        if (listOf("女声", "男声", "音色", "温柔", "甜", "磁性", "沉稳").any { s.contains(it) } || (s.contains("声音") && listOf("换", "改", "调").any { s.contains(it) })) {
+            matchTerm(s, lexicon.voices)?.let { t -> return ok(CommandAction.SET_VOICE, "好的，下一条换成「" + t.label + "」", "id" to t.id) }
+            val gender = when { s.contains("女") -> "female"; s.contains("男") -> "male"; else -> null }
+            val tag = listOf("温柔", "甜", "磁性", "沉稳", "活泼", "开心", "欢快", "清亮", "年轻", "成熟", "沙哑").firstOrNull { s.contains(it) }
+            if (gender != null || tag != null) {
+                val args = ArrayList<Pair<String, String>>()
+                gender?.let { args += "gender" to it }
+                tag?.let { args += "tag" to it }
+                val label = (if (gender == "female") "女声" else if (gender == "male") "男声" else "声音") + (tag?.let { "（$it）" } ?: "")
+                return ok(CommandAction.SET_VOICE, "好的，下一条换成$label", *args.toTypedArray(), conf = 0.85f)
+            }
+            if (s.contains("声音") || s.contains("音色")) return confirm("想换成什么样的声音？可以到音色中心选择", 0.4f)
+        }
+
+
+        return null
+    }
+
+    private fun insertOrAdjust(s: String, source: CommandSource, mode: ApplyMode): Outcome? {
+        val more = Regex("(多讲|多说|多来|多播|多放|多1点|多1些|多点儿|加1点|加些)").containsMatchIn(s)
+        val less = Regex("(少讲|少说|少来|少播|少1点|少1些|减些)").containsMatchIn(s)
+        val cat = matchTerm(s, lexicon.categories)
+        if ((more || less) && cat != null) {
+            val delta = if (more) "+1" else "-1"
+            return Outcome(listOf(Command(CommandAction.ADJUST_PLAN, source, mode, mapOf("action" to "weights", "categoryId" to cat.id, "delta" to delta))),
+                message = "好的，" + (if (more) "多讲一些" else "少一点") + cat.label, confidence = 0.85f)
+        }
+        val m = Regex("^(接下来|等这条讲完|待会儿|先)?(讲|说|来|播|插播|加|插|安排)?(\\d+)(个|条|段|分钟)?(的)?(.+)").find(s) ?: return null
+        // 插播总是当前条结束后生效，可撤销
+        val mode = ApplyMode.AFTER_ITEM
+        val n = m.groupValues[3].toInt()
+        val unit = m.groupValues[4]
+        val t = matchTerm(m.groupValues[6], lexicon.categories) ?: return null
+        return when (unit) {
+            "分钟" -> if (n !in 1..30) Outcome(emptyList(), true, "插播 $n 分钟超出范围（1–30）", 0.5f)
+            else Outcome(listOf(Command(CommandAction.INSERT_SEGMENT, source, mode, mapOf("categoryId" to t.id, "minutes" to n.toString()))), message = "好的，$n 分钟${t.label}", confidence = 0.85f)
+            else -> if (n !in 1..20) Outcome(emptyList(), true, "一次最多插播 20 条", 0.5f)
+            else Outcome(listOf(Command(CommandAction.INSERT_SEGMENT, source, mode, mapOf("categoryId" to t.id, "count" to n.toString()))), message = "好的，等这条讲完来 $n 条${t.label}", confidence = 0.9f)
+        }
+    }
+
+    private fun volumeOf(s: String): Triple<VolumeChannel, Array<Pair<String, String>>, String>? {
+        val channel = when { s.contains("音乐") -> VolumeChannel.MUSIC; listOf("人声", "播讲", "声音", "音量").any { s.contains(it) } -> VolumeChannel.VOICE; else -> null } ?: return null
+        Regex("(调到|设到|设为|设置为|调成|到)(\\d+)").find(s)?.let { m ->
+            val v = m.groupValues[2].toInt()
+            if (v !in 0..100) return null
+            return Triple(channel, arrayOf("channel" to channel.key, "value" to v.toString()), channel.label + "音量 $v")
+        }
+        if (Regex("(小1点|小点|小点儿|小1些|轻1点|低1点|小声)").containsMatchIn(s)) return Triple(channel, arrayOf("channel" to channel.key, "delta" to "-10"), channel.label + "小一点")
+        if (Regex("(大1点|大点|大点儿|大1些|响1点|高1点|大声)").containsMatchIn(s)) return Triple(channel, arrayOf("channel" to channel.key, "delta" to "+10"), channel.label + "大一点")
+        return null
+    }
+
+    private fun minutesOf(s: String): Int? = Regex("(\\d+)分钟").find(s)?.groupValues?.get(1)?.toIntOrNull()
+
+    /** 精确（名称或别名）→ 包含 → 编辑距离容错（「胡说八道」→「葫说八道」）。 */
+    private fun matchTerm(s: String, terms: List<Lexicon.Term>): Lexicon.Term? {
+        terms.firstOrNull { t -> s == t.label || t.aliases.any { s == it } }?.let { return it }
+        terms.firstOrNull { t -> s.contains(t.label) || t.aliases.any { s.contains(it) } }?.let { return it }
+        return terms.firstOrNull { t -> (listOf(t.label) + t.aliases).any { a -> a.length >= 3 && fuzzyContains(s, a) } }
+    }
+
+    private fun fuzzyContains(s: String, a: String): Boolean {
+        if (s.length < a.length) return false
+        val tol = if (a.length >= 6) 2 else 1
+        return (0..s.length - a.length).any { i -> levenshtein(s.substring(i, i + a.length), a, tol) <= tol }
+    }
+
+    private fun levenshtein(a: String, b: String, max: Int): Int {
+        var prev = IntArray(b.length + 1) { it }
+        for (i in 1..a.length) {
+            val cur = IntArray(b.length + 1)
+            cur[0] = i
+            for (j in 1..b.length) {
+                val cost = if (a[i - 1] == b[j - 1]) 0 else 1
+                cur[j] = minOf(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost)
+            }
+            if (cur.min() > max) return max + 1
+            prev = cur
+        }
+        return prev[b.length]
+    }
+
+    private fun commandJson(c: Command): String =
+        "{\"action\":\"" + c.action.name + "\",\"args\":{" + c.args.entries.joinToString(",") { (k, v) -> "\"" + k + "\":\"" + v + "\"" } + "}}"
+
+    private fun describe(c: Command): String {
+        val cat = lexicon.categories.firstOrNull { it.id == c.args["categoryId"] }?.label ?: ""
+        return when (c.action) {
+            CommandAction.INSERT_SEGMENT -> "插播 " + (c.args["count"]?.let { "$it 条" } ?: c.args["minutes"]?.let { "$it 分钟" } ?: "1 条") + cat
+            CommandAction.ADJUST_PLAN -> (if (c.args["delta"]?.startsWith("-") == true) "少一点" else "多讲一些") + cat
+            CommandAction.SET_VOICE -> "换" + (c.args["tag"] ?: "") + (if (c.args["gender"] == "female") "女声" else if (c.args["gender"] == "male") "男声" else "音色")
+            else -> c.action.name
+        }
+    }
+
+    companion object {
+        private val digitWords = mapOf('零' to 0, '一' to 1, '二' to 2, '两' to 2, '俩' to 2, '三' to 3, '四' to 4, '五' to 5, '六' to 6, '七' to 7, '八' to 8, '九' to 9)
+        private val unitWords = mapOf('十' to 10, '百' to 100)
+        private val unitSuffix = setOf('个', '条', '点', '些', '句', '段', '批', '下', '位', '首', '篇', '分', '秒', '倍', '成', '期', '轮')
+        private val valuePrefix = setOf('到', '为', '成', '是')
+
+        /** 简单中文数字：十/十五/二十/二十五/一百/一百二十；不支持小数与「仟」。 */
+        fun cnNumber(run: String): Int? {
+            var total = 0
+            var cur = 0
+            for (ch in run) {
+                val d = digitWords[ch]
+                if (d != null) { cur = if (cur == 0 && ch != '零') d else cur * 10 + d } else {
+                    val u = unitWords[ch] ?: return null
+                    total += (if (cur == 0) 1 else cur) * u
+                    cur = 0
+                }
+            }
+            return total + cur
+        }
+
+        /** 去空白、全角数字转半角、中文数字转阿拉伯数字（「三分钟」→「3分钟」），标点保留给分句切分。 */
+        fun normalize(text: String): String {
+            val t = text.filterNot { it.isWhitespace() }.map { c -> if (c in '０'..'９') '0' + (c - '０') else c }.joinToString("")
+            val sb = StringBuilder()
+            var i = 0
+            while (i < t.length) {
+                val c = t[i]
+                if (c in digitWords || c in unitWords) {
+                    var j = i
+                    while (j < t.length && (t[j] in digitWords || t[j] in unitWords)) j++
+                    val n = cnNumber(t.substring(i, j))
+                    // 仅当后接量词或前接「到/为/成/是」才转换，避免「胡说八道」被转成「胡说8道」
+                    val followed = j < t.length && t[j] in unitSuffix
+                    val preceded = i > 0 && t[i - 1] in valuePrefix
+                    if (n != null && (followed || preceded)) sb.append(n) else sb.append(t, i, j)
+                    i = j
+                } else { sb.append(c); i++ }
+            }
+            return sb.toString()
+        }
+    }
+}

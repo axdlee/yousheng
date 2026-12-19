@@ -1,0 +1,82 @@
+package com.yousheng.live.engine.command
+
+import com.yousheng.live.core.model.ApplyMode
+import com.yousheng.live.core.model.CommandAction
+import com.yousheng.live.core.model.CommandSource
+import com.yousheng.live.core.model.CommandStatus
+import com.yousheng.live.core.model.Material
+import com.yousheng.live.core.model.ProgramPlan
+import com.yousheng.live.core.model.VoiceProfile
+import java.util.UUID
+
+/** F-20 命令契约：UI / 通知 / 浮窗 / 语音 / 副机 / adb 全部走同一结构，服务是唯一执行者。 */
+data class Command(
+    val action: CommandAction,
+    val source: CommandSource,
+    val applyMode: ApplyMode = ApplyMode.NOW,
+    val args: Map<String, String> = emptyMap(),
+    val id: String = UUID.randomUUID().toString(),
+    val at: Long = System.currentTimeMillis(),
+) {
+    companion object {
+        fun of(action: CommandAction, source: CommandSource, vararg args: Pair<String, String>) =
+            Command(action = action, source = source, args = args.toMap())
+    }
+}
+
+data class CommandResult(
+    val commandId: String,
+    val status: CommandStatus,
+    val message: String,
+    val undoToken: String? = null,
+    val at: Long = System.currentTimeMillis(),
+)
+
+enum class VolumeChannel(val key: String, val label: String) { VOICE("voice", "人声"), MUSIC("music", "音乐") }
+
+/** 播放控制面：由 PlaybackService 实现；调度器与分发器只依赖这个接口，便于 JVM 测试。 */
+interface PlaybackControl {
+    suspend fun findPlan(query: String): ProgramPlan?
+    suspend fun findVoice(query: String): VoiceProfile?
+    /** 按标签找音色（gender=female|male，tag=风格词），用于语音「换个温柔的女声」；找不到返回 null。 */
+    suspend fun findVoiceByTags(gender: String?, tag: String?): VoiceProfile?
+    fun currentMaterialId(): String?
+    fun volume(channel: VolumeChannel): Float
+    suspend fun pause()
+    suspend fun resume()
+    suspend fun skip()
+    suspend fun setPlan(id: String)
+    suspend fun setVoice(id: String)
+    fun setVolume(channel: VolumeChannel, value: Float)
+    suspend fun musicOnly(minutes: Int): Boolean
+    suspend fun silence(minutes: Int): Boolean
+    suspend fun takeover(): Boolean
+    suspend fun stop()
+    fun setAutogen(enabled: Boolean): Boolean
+    /** 焕新/换主题/补货：发起生成作业；返回 false 表示未配置 AI 或参数无效。 */
+    suspend fun refresh(mode: com.yousheng.live.core.model.GenerationMode, categoryId: String?, theme: String?, count: Int): Boolean
+    suspend fun cancelRefresh(): Boolean
+    fun setAiRatio(value: Float): Boolean
+    /** 直播阶段定义（来自主播档案：自定义阶段优先，默认四阶段兜底）；未知 key 返回 null */
+    fun stageRule(key: String): com.yousheng.live.core.model.StageRule?
+    /** 切换直播阶段：持久化并临时调整本场栏目比重；返回是否应用到当前方案 */
+    suspend fun setStage(key: String): Boolean
+    /** F-16 音色试听：直播进行中且未 force 时返回 NEED_CONFIRM；不进入直播队列。 */
+    suspend fun previewVoice(voiceId: String, text: String, force: Boolean): Pair<CommandStatus, String>
+    fun aiRatio(): Float
+    /** 按住说话开始：暂停播讲、压低音乐（不暂停）；返回之前是否正在播放。 */
+    fun pttBegin(): Boolean
+    /** 按住说话结束：restore=true 且之前在播放则恢复。 */
+    suspend fun pttEnd(restore: Boolean)
+    /** 录音期间暂缓新的 TTS 合成任务（V1.2）。 */
+    fun setPttHold(held: Boolean)
+    suspend fun setFavorite(materialId: String, favorite: Boolean): Boolean
+    suspend fun blockMaterial(materialId: String): Boolean
+    suspend fun unblockMaterial(materialId: String): Boolean
+    /** 临时插播：materialIds 按顺序插入；now=true 打断当前条立即播，否则排在当前条之后。返回入队条数（0=当前没有会话）。 */
+    /** 从栏目库存随机挑 n 条（临时插播用）。 */
+    suspend fun pickMaterials(categoryId: String, n: Int): List<Material>
+    suspend fun insertItems(materialIds: List<String>, now: Boolean): Int
+    /** 临时调整编排（不改方案库）：skip_segment 结束当前栏目；add_music / add_silence 在当前栏目后临时加一段。 */
+    suspend fun adjustPlan(action: String, minutes: Int, categoryId: String = "", delta: Int = 0): Boolean
+}

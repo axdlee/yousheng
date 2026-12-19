@@ -1,0 +1,68 @@
+package com.yousheng.live.feature.knowledge
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.yousheng.live.core.data.AppGraph
+import com.yousheng.live.core.model.KnowledgeItem
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import java.util.UUID
+
+/** 主播知识库：录入 → 人工确认 → 进入 AI 生成参考（未确认的绝不给模型）。 */
+class KnowledgeViewModel(private val dao: com.yousheng.live.core.data.db.KnowledgeDao, private val settings: com.yousheng.live.core.data.SettingsRepository = AppGraph.settings) : ViewModel() {
+    val generatingStyle = MutableStateFlow(false)
+
+    /** 解读风格「一句话描述」→ 风格名 + 可直接用的风格提示词（经云端 LLM；未配置时提示） */
+    fun suggestStyle(description: String, onDone: (name: String, prompt: String) -> Unit) = viewModelScope.launch {
+        val d = description.trim()
+        if (d.isEmpty()) { message.value = "先写一句你想要的风格"; return@launch }
+        if (!settings.llmConfig().isConfigured) { message.value = "尚未配置 AI 服务，请先到 AI 设置填写"; return@launch }
+        generatingStyle.value = true
+        try {
+            val system = "你是直播口播的语音导演。用户给一句风格描述，你输出一个 JSON 对象：{\"name\":\"风格名（2-6 字）\",\"prompt\":\"风格提示词（80-160 字，写给另一个模型看：口吻、节奏、情绪、适合的时段与素材、要避免什么）\"}。只输出 JSON。"
+            val cfg = settings.llmConfig()
+            val o = com.yousheng.live.engine.ai.LlmClient().chatJson(cfg, system, d, "style", cfg.model) as? kotlinx.serialization.json.JsonObject ?: throw IllegalStateException("不是 JSON 对象")
+            val name = (o["name"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: ""
+            val prompt = (o["prompt"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: ""
+            if (name.isBlank() || prompt.isBlank()) { message.value = "模型没有返回风格，换句话再试"; return@launch }
+            onDone(name, prompt)
+        } catch (e: Exception) {
+            message.value = "生成风格失败：" + com.yousheng.live.engine.ai.LlmClient.redact(e.message)
+        } finally { generatingStyle.value = false }
+    }
+    val items = dao.observeAll().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val editing = MutableStateFlow<KnowledgeItem?>(null)
+    val message = MutableStateFlow<String?>(null)
+
+    fun new() { editing.value = KnowledgeItem(UUID.randomUUID().toString(), "", "", "craft", false, System.currentTimeMillis(), System.currentTimeMillis()) }
+    fun edit(item: KnowledgeItem) { editing.value = item }
+    fun cancel() { editing.value = null }
+
+    fun save(title: String, content: String, category: String, confirmed: Boolean, onDone: () -> Unit) = viewModelScope.launch {
+        val cur = editing.value ?: return@launch
+        val t = title.trim(); val c = content.trim()
+        if (t.isEmpty() || c.isEmpty()) { message.value = "标题和内容都不能为空"; return@launch }
+        dao.upsert(cur.copy(title = t, content = c, category = category, confirmed = confirmed, updatedAt = System.currentTimeMillis()))
+        editing.value = null
+        onDone()
+    }
+
+    fun setConfirmed(ids: List<String>, confirmed: Boolean) = viewModelScope.launch {
+        if (ids.isEmpty()) return@launch
+        dao.setConfirmed(ids, confirmed, System.currentTimeMillis())
+        message.value = if (confirmed) "已确认 " + ids.size + " 条，AI 原创会参考这些事实" else "已取消确认 " + ids.size + " 条"
+    }
+
+    fun delete(ids: List<String>) = viewModelScope.launch { if (ids.isNotEmpty()) dao.delete(ids) }
+
+    companion object {
+        // 分类标签不绑定具体行业：经历/背景、方法/过程、专业知识、产品/参数，手作与任何主题都适用
+        val CATEGORIES = listOf("style" to "解读风格", "story" to "经历 / 背景", "method" to "方法 / 过程", "craft" to "专业知识", "product" to "产品 / 参数 / 价格", "faq" to "观众常问", "persona" to "人设 / 语言风格", "forbidden" to "不提的话题", "other" to "其他")
+        fun factory() = viewModelFactory { initializer { KnowledgeViewModel(AppGraph.db.knowledgeDao(), AppGraph.settings) } }
+    }
+}

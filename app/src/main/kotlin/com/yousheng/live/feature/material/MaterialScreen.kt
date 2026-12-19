@@ -1,0 +1,451 @@
+package com.yousheng.live.feature.material
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Difference
+import androidx.compose.material.icons.outlined.FileDownload
+import androidx.compose.material.icons.outlined.FileUpload
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.Star
+import androidx.compose.material.icons.outlined.StarBorder
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.yousheng.live.core.data.AppGraph
+import com.yousheng.live.core.data.ImportRow
+import com.yousheng.live.core.model.Material
+import com.yousheng.live.core.model.MaterialOrigin
+import com.yousheng.live.core.model.ReviewStatus
+import com.yousheng.live.feature.plan.TextAction
+import com.yousheng.live.ui.components.LineSubtle
+import com.yousheng.live.ui.components.YsBrandHeader
+import com.yousheng.live.ui.components.YsCard
+import com.yousheng.live.ui.components.YsEmpty
+import com.yousheng.live.ui.components.YsField
+import com.yousheng.live.ui.components.YsIconButton
+import com.yousheng.live.ui.components.YsPill
+import com.yousheng.live.ui.components.YsPrimaryButton
+import com.yousheng.live.ui.components.YsScaffold
+import com.yousheng.live.ui.components.YsSecondaryButton
+import com.yousheng.live.ui.components.YsStatusPill
+import com.yousheng.live.ui.components.clickableNoRipple
+import com.yousheng.live.ui.theme.Danger
+import com.yousheng.live.ui.theme.GoldPrimary
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private val ORIGIN_LABELS = listOf(MaterialOrigin.CURATED to "精选", MaterialOrigin.USER to "我的", MaterialOrigin.AI to "AI", MaterialOrigin.AI_COMMENTARY to "AI 点评")
+
+/** F-10 素材库页（根页）：品牌页头 + 四格工具（导入/导出/去重/回收站）+ 筛选卡 + 栏目胶囊 + 素材卡列表；多选时批量栏挂在底栏之上。 */
+@Composable
+fun MaterialScreen(vm: MaterialViewModel = viewModel(factory = MaterialViewModel.factory()), onEdit: (String?) -> Unit, autoImportPath: String? = null, bottomBar: @Composable () -> Unit = {}) {
+    val state by vm.list.collectAsState()
+    val f by vm.filterState.collectAsState()
+    val sel by vm.selection.collectAsState()
+    val importRows by vm.importRows.collectAsState()
+    val all by remember { AppGraph.materials.observeAll() }.collectAsState(initial = emptyList())
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    // 脚本导入入口：Activity 带 autoImport 参数进入本页后自动执行一次
+    LaunchedEffect(autoImportPath) { autoImportPath?.let { vm.importAuto(context, it) } }
+    val snackbar = remember { SnackbarHostState() }
+    LaunchedEffect(Unit) { vm.message.collect { snackbar.showSnackbar(it) } }
+
+    var menuOpen by remember { mutableStateOf(false) }
+    var showFilters by remember { mutableStateOf(true) } // 设计稿默认展开筛选面板
+    var tagDialog by remember { mutableStateOf(false) }
+    var blockTarget by remember { mutableStateOf<Material?>(null) }
+    var deleteTarget by remember { mutableStateOf<Material?>(null) }
+    var dedupeGroups by remember { mutableStateOf<List<List<Material>>?>(null) }
+    var exportItems by remember { mutableStateOf<List<Material>>(emptyList()) }
+
+    fun exportScope(): List<Material> = if (sel.isNotEmpty()) state.items.filter { it.id in sel } else state.items.filter { it.deletedAt == null }
+
+    val exportJson = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val text = vm.exportJson(exportItems)
+        scope.launch { withContext(Dispatchers.IO) { context.contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) } }; snackbar.showSnackbar("已导出 " + exportItems.size + " 条（JSON）") }
+    }
+    val exportCsv = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val text = vm.exportCsv(exportItems)
+        scope.launch { withContext(Dispatchers.IO) { context.contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) } }; snackbar.showSnackbar("已导出 " + exportItems.size + " 条（CSV）") }
+    }
+    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val (bytes, name) = withContext(Dispatchers.IO) {
+                val b = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0)
+                val n = context.contentResolver.query(uri, null, null, null, null)?.use { c -> if (c.moveToFirst()) c.getString(0) else null } ?: (uri.lastPathSegment ?: "import.txt")
+                b to n
+            }
+            vm.parseImport(bytes, name)
+        }
+    }
+
+    val heading = (if (f.trash) "回收站 " + state.trashTotal + " 条" else "素材库 " + state.liveTotal + " 条") + (if (sel.isNotEmpty()) " · 已选 " + sel.size else "")
+    // 页头问候：各来源的在线条数
+    val byOrigin = remember(all) { all.filter { it.deletedAt == null }.groupBy { it.origin } }
+    val greet = ORIGIN_LABELS.mapNotNull { (o, label) -> byOrigin[o]?.size?.takeIf { it > 0 }?.let { label + " " + it } }.joinToString(" · ")
+
+    YsScaffold(
+        title = heading,
+        bottomBar = {
+            Column {
+                if (sel.isNotEmpty()) BatchBar(
+                    count = sel.size, trash = f.trash,
+                    onTags = { tagDialog = true },
+                    onDelete = { vm.deleteSelected() },
+                    onRestore = { vm.restore(sel.toList()) },
+                    onCancel = { vm.clearSelection() },
+                )
+                bottomBar()
+            }
+        },
+        showTopBar = false,
+        snackbarHost = { SnackbarHost(snackbar) },
+        floatingActionButton = { if (!f.trash) YsPrimaryButton("新建素材", onClick = { onEdit(null) }, icon = Icons.Outlined.Add, fill = false) },
+    ) { padding ->
+        LazyColumn(
+            Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = padding.calculateTopPadding() + 10.dp, bottom = padding.calculateBottomPadding() + 96.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            item {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    YsBrandHeader(heading, greet, modifier = Modifier.weight(1f))
+                    if (sel.isNotEmpty()) TextAction("全选", { vm.selectAllVisible() })
+                }
+            }
+            item {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ToolTile("导入", Icons.Outlined.FileDownload, Modifier.weight(1f)) { importLauncher.launch(arrayOf("application/json", "text/*", "application/csv", "application/octet-stream")) }
+                    Box(Modifier.weight(1f)) {
+                        ToolTile("导出", Icons.Outlined.FileUpload) { menuOpen = true }
+                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                            DropdownMenuItem(text = { Text("导出 JSON" + if (sel.isNotEmpty()) "（已选 " + sel.size + " 条）" else "（当前列表）") }, onClick = { exportItems = exportScope(); menuOpen = false; exportJson.launch("yousheng-materials.json") })
+                            DropdownMenuItem(text = { Text("导出 CSV" + if (sel.isNotEmpty()) "（已选 " + sel.size + " 条）" else "（当前列表）") }, onClick = { exportItems = exportScope(); menuOpen = false; exportCsv.launch("yousheng-materials.csv") })
+                        }
+                    }
+                    ToolTile("去重", Icons.Outlined.Difference, Modifier.weight(1f)) { scope.launch { dedupeGroups = vm.nearDuplicateGroups() } }
+                    ToolTile("回收站", Icons.Outlined.Delete, Modifier.weight(1f)) { vm.setFilter { it.copy(trash = !it.trash) }; vm.clearSelection() }
+                }
+            }
+            if (!f.trash) {
+                item {
+                    YsCard {
+                        YsField(value = f.query, onValueChange = { vm.setQuery(it) }, placeholder = "搜索（字符三元组）")
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            TextAction(if (showFilters) "收起筛选" else "筛选", { showFilters = !showFilters })
+                            Spacer(Modifier.weight(1f))
+                            YsSecondaryButton("随机抽取 3 条试听", { vm.randomPreview(3) }, icon = Icons.Outlined.PlayArrow)
+                        }
+                        if (showFilters) FilterPanel(state, f, vm)
+                    }
+                }
+                item {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        item { YsPill("全部", f.categoryId == null, { vm.setFilter { it.copy(categoryId = null) } }) }
+                        items(state.categories.entries.filter { it.value.isNotEmpty() }.sortedBy { it.value }, key = { it.key }) { (id, name) ->
+                            YsPill(name, f.categoryId == id, { vm.setFilter { it.copy(categoryId = if (it.categoryId == id) null else id) } })
+                        }
+                    }
+                }
+            }
+            if (f.tags.isNotEmpty()) {
+                item {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(state.allTags.filter { it in f.tags }, key = { it }) { t -> YsPill("#" + t, true, { vm.setFilter { it.copy(tags = it.tags - t) } }, soft = true) }
+                    }
+                }
+            }
+            if (!state.loading && state.items.isEmpty()) item { YsEmpty(if (f.trash) "回收站是空的" else "没有匹配的素材") }
+            items(state.items, key = { it.id }) { m ->
+                YsCard(contentPadding = 14.dp) {
+                    MaterialRow(
+                        m = m, categoryName = state.categories[m.categoryId] ?: m.categoryId, blocked = m.id in state.blocked,
+                        selected = m.id in sel, selectionMode = sel.isNotEmpty(),
+                        onClick = { if (sel.isNotEmpty()) vm.toggleSelect(m.id) else onEdit(m.id) },
+                        onToggleSelect = { vm.toggleSelect(m.id) },
+                        onPreview = { vm.preview(m) },
+                        onFav = { vm.toggleFavorite(m) },
+                        onPin = { vm.togglePinned(m) },
+                        onBlock = { blockTarget = m },
+                        onDelete = { deleteTarget = m },
+                        onUnblock = { vm.unblock(m.id) },
+                        onRestore = { vm.restore(listOf(m.id)) },
+                        trash = f.trash,
+                    )
+                }
+            }
+        }
+    }
+
+    if (tagDialog) TagDialog(onDismiss = { tagDialog = false }, onApply = { add, remove -> vm.batchTags(add, remove); tagDialog = false })
+    blockTarget?.let { m ->
+        var reason by remember(m.id) { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { blockTarget = null },
+            title = { Text("屏蔽「" + m.title + "」？") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("调度器不再选用这条素材（可在此页回收站解除）。", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    YsField(value = reason, onValueChange = { reason = it }, placeholder = "原因（可选）")
+                }
+            },
+            confirmButton = { TextAction("屏蔽", { vm.block(m, reason.ifBlank { null }); blockTarget = null }, danger = true) },
+            dismissButton = { TextAction("取消", { blockTarget = null }) },
+        )
+    }
+    deleteTarget?.let { m ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            title = { Text(if (f.trash) "彻底删除「" + m.title + "」？" else "把「" + m.title + "」移入回收站？") },
+            text = { Text(if (f.trash) "不可恢复。" else "软删除，可在回收站恢复。", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+            confirmButton = {
+                TextAction("删除", {
+                    if (f.trash) vm.hardDelete(m.id) else {
+                        // 单条删除：只把这一条交给批量删除，保留用户已勾选的其它条目
+                        val keep = vm.selection.value - m.id
+                        vm.selection.value = setOf(m.id)
+                        vm.deleteSelected()
+                        vm.selection.value = keep
+                    }
+                    deleteTarget = null
+                }, danger = true)
+            },
+            dismissButton = { TextAction("取消", { deleteTarget = null }) },
+        )
+    }
+    dedupeGroups?.let { groups ->
+        AlertDialog(
+            onDismissRequest = { dedupeGroups = null },
+            title = { Text(if (groups.isEmpty()) "没有发现近似重复" else "近似重复 " + groups.size + " 组（SimHash 汉明距离 ≤ 3）") },
+            text = {
+                if (groups.isEmpty()) {
+                    Text("素材库很干净。", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    LazyColumn(Modifier.verticalScroll(rememberScrollState())) {
+                        items(groups) { g ->
+                            var expanded by remember(g.first().id) { mutableStateOf(false) }
+                            Column(Modifier.padding(vertical = 6.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        g.size.toString() + " 条相似：" + g.first().title,
+                                        Modifier.weight(1f).clickableNoRipple { expanded = !expanded }.padding(vertical = 12.dp),
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium,
+                                    )
+                                    TextAction("保留首条，删其余", { vm.deleteDuplicates(g.first().id, g) })
+                                }
+                                if (expanded) g.drop(1).forEach { Text("· " + it.title, Modifier.padding(start = 12.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextAction("关闭", { dedupeGroups = null }) },
+        )
+    }
+    importRows?.let { rows -> ImportDialog(rows, onCancel = { vm.cancelImport() }, onCommit = { skip -> vm.commitImport(skip) }) }
+}
+
+/** 设计稿 .tools 四格：金图标 + 12sp 文字的小卡。 */
+@Composable
+private fun ToolTile(label: String, icon: ImageVector, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    YsCard(modifier = modifier.clickableNoRipple(onClick), contentPadding = 10.dp) {
+        Icon(icon, contentDescription = label, tint = GoldPrimary, modifier = Modifier.size(22.dp).align(Alignment.CenterHorizontally))
+        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.align(Alignment.CenterHorizontally))
+    }
+}
+
+/** 筛选面板：来源、收藏/必播/未审核、标签（最多 40 个，soft 胶囊）。 */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun FilterPanel(state: MaterialListState, f: MaterialFilter, vm: MaterialViewModel) {
+    val hasCondition = f.tags.isNotEmpty() || f.origins.isNotEmpty() || f.favoriteOnly || f.pinnedOnly || f.unreviewedOnly || f.categoryId != null
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            for ((o, label) in ORIGIN_LABELS) {
+                YsPill(label, o in f.origins, { vm.setFilter { it.copy(origins = if (o in it.origins) it.origins - o else it.origins + o) } })
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                YsPill("收藏", f.favoriteOnly, { vm.setFilter { it.copy(favoriteOnly = !it.favoriteOnly) } })
+                YsPill("必播", f.pinnedOnly, { vm.setFilter { it.copy(pinnedOnly = !it.pinnedOnly) } })
+                YsPill("未审核", f.unreviewedOnly, { vm.setFilter { it.copy(unreviewedOnly = !it.unreviewedOnly) } })
+            }
+            if (hasCondition) TextAction("清除全部", { vm.setFilter { MaterialFilter(query = it.query, trash = it.trash) } })
+        }
+        if (state.allTags.isNotEmpty()) {
+            Text("标签", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                state.allTags.take(40).forEach { t ->
+                    YsPill("#" + t, t in f.tags, { vm.setFilter { it.copy(tags = if (t in it.tags) it.tags - t else it.tags + t) } }, soft = true)
+                }
+            }
+        }
+    }
+}
+
+/** 素材卡：可点的头部（勾选框 + 标题 + 元信息 + 播讲正文，长按进入多选）+ 细线下的右侧工具列。 */
+@Composable
+private fun MaterialRow(
+    m: Material, categoryName: String, blocked: Boolean, selected: Boolean, selectionMode: Boolean,
+    onClick: () -> Unit, onToggleSelect: () -> Unit, onPreview: () -> Unit, onFav: () -> Unit, onPin: () -> Unit,
+    onBlock: () -> Unit, onDelete: () -> Unit, onUnblock: () -> Unit, onRestore: () -> Unit, trash: Boolean,
+) {
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    Row(
+        Modifier.fillMaxWidth().pointerInput(m.id) { detectTapGestures(onTap = { onClick() }, onLongPress = { onToggleSelect() }) },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (selectionMode) Checkbox(checked = selected, onCheckedChange = { onToggleSelect() })
+        Column(Modifier.weight(1f)) {
+            Text(m.title, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            // 元信息：「已驳回」「已屏蔽」标红
+            val parts = buildList {
+                add(categoryName to false)
+                if (m.tagList.isNotEmpty()) add(m.tagList.take(3).joinToString(" ") { "#" + it } to false)
+                if (m.origin != MaterialOrigin.CURATED) add((ORIGIN_LABELS.firstOrNull { it.first == m.origin }?.second ?: "") to false)
+                if (m.reviewStatus != ReviewStatus.APPROVED) add((if (m.reviewStatus == ReviewStatus.REJECTED) "已驳回" else "未审核") to (m.reviewStatus == ReviewStatus.REJECTED))
+                if (m.playCount > 0) add("播过 " + m.playCount + " 次" to false)
+                if (blocked) add("已屏蔽" to true)
+            }.filter { it.first.isNotEmpty() }
+            Text(
+                buildAnnotatedString { parts.forEachIndexed { i, (t, red) -> if (i > 0) append(" · "); withStyle(SpanStyle(color = if (red) Danger else muted)) { append(t) } } },
+                style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            if (m.speechText.isNotBlank() && m.speechText != m.title) Text(m.speechText, style = MaterialTheme.typography.bodyMedium, color = muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+    }
+    HorizontalDivider(color = LineSubtle)
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+        if (!trash) {
+            YsIconButton(if (m.favorite) Icons.Outlined.Star else Icons.Outlined.StarBorder, contentDescription = if (m.favorite) "取消收藏" else "收藏", onClick = onFav, tint = if (m.favorite) GoldPrimary else muted)
+            YsIconButton(Icons.Outlined.PushPin, contentDescription = if (m.pinned) "取消必播" else "必播", onClick = onPin, tint = if (m.pinned) GoldPrimary else muted)
+            YsIconButton(Icons.Outlined.PlayArrow, contentDescription = "试听", onClick = onPreview, tint = GoldPrimary)
+        } else {
+            if (blocked) TextAction("解除屏蔽", onUnblock)
+            TextAction("恢复", onRestore)
+        }
+        if (!trash) TextAction("屏蔽", onBlock)
+        YsIconButton(Icons.Outlined.Delete, contentDescription = if (trash) "彻底删除" else "移入回收站", onClick = onDelete, tint = Danger)
+    }
+}
+
+/** 设计稿 .batch：底栏之上的批量操作条。 */
+@Composable
+private fun BatchBar(count: Int, trash: Boolean, onTags: () -> Unit, onDelete: () -> Unit, onRestore: () -> Unit, onCancel: () -> Unit) {
+    Surface(color = MaterialTheme.colorScheme.surface) {
+        Column {
+            HorizontalDivider(color = LineSubtle)
+            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("已选 " + count, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                if (!trash) TextAction("标签", onTags)
+                if (trash) TextAction("恢复", onRestore)
+                TextAction(if (trash) "彻底删除所选" else "删除所选", onDelete, danger = true)
+                TextAction("取消", onCancel, color = MaterialTheme.colorScheme.onSurface)
+            }
+        }
+    }
+}
+
+/** 批量标签：输入逗号分隔，"+" 开头为添加、"-" 开头为移除，无前缀为添加。 */
+@Composable
+private fun TagDialog(onDismiss: () -> Unit, onApply: (List<String>, List<String>) -> Unit) {
+    var text by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("批量标签") },
+        text = { YsField(value = text, onValueChange = { text = it }, placeholder = "如：+治愈, 睡前, -旧标签") },
+        confirmButton = {
+            TextAction("应用", {
+                val tokens = text.split(',', '，').map { it.trim() }.filter { it.isNotEmpty() }
+                onApply(tokens.filterNot { it.startsWith("-") }.map { it.removePrefix("+") }.filter { it.isNotEmpty() }, tokens.filter { it.startsWith("-") && it.length > 1 }.map { it.drop(1) })
+            })
+        },
+        dismissButton = { TextAction("取消", onDismiss, color = MaterialTheme.colorScheme.onSurface) },
+    )
+}
+
+/** 导入预览：重复/近似标记 + 是否跳过精确重复。 */
+@Composable
+private fun ImportDialog(rows: List<ImportRow>, onCancel: () -> Unit, onCommit: (Boolean) -> Unit) {
+    var skipDup by remember { mutableStateOf(true) }
+    val dup = rows.count { it.duplicate }
+    val near = rows.count { it.near.isNotEmpty() }
+    AlertDialog(
+        onDismissRequest = onCancel,
+        title = { Text("导入预览：" + rows.size + " 条") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("精确重复 " + dup + " 条，近似重复 " + near + " 条", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(checked = skipDup, onCheckedChange = { skipDup = it }); Text("跳过与库内完全相同的条目") }
+                LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false)) {
+                    items(rows.take(200)) { r ->
+                        Column(Modifier.padding(vertical = 4.dp)) {
+                            Text(r.material.title, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            val flags = buildList { if (r.duplicate) add("重复"); if (r.near.isNotEmpty()) add("近似：" + r.near.take(2).joinToString("、")) }
+                            if (flags.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { flags.forEach { YsStatusPill(it, live = false) } }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextAction("导入 " + (if (skipDup) rows.size - dup else rows.size) + " 条", { onCommit(skipDup) }) },
+        dismissButton = { TextAction("取消", onCancel, color = MaterialTheme.colorScheme.onSurface) },
+    )
+}
