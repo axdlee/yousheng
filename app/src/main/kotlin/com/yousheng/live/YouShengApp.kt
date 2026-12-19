@@ -16,5 +16,8 @@ class YouShengApp : Application() {
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
             AppGraph.settings.settings.collect { com.yousheng.live.core.model.BroadcasterProfileRuntime.current = it.profile }
         }
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
+            runCatching { AppGraph.director.failStaleJobs() }
+        }
     }
 }

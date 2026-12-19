@@ -39,12 +39,40 @@ description: 有声小筑（YouSheng）的 UI 设计规范与 Compose 实现约�
 - 坑：属性名不能与函数同名；`collectAsState()` 得到的是 val；两个 @Composable 重载各自带注解；M3 的 Slider thumb/track lambda 与 TopAppBar 要 `@OptIn(ExperimentalMaterial3Api::class)`。
 
 ## 首页信息层级（F-18，照 `design/home.html`）
-品牌页头「有声小筑」+ 时段问候（早上好/中午好/下午好/晚上好/夜深了 + 「，今天想怎么播」）→ **大卡**（右上水墨葫芦灯插画；状态胶囊 待命/播讲中/合成中/已暂停/人工接管中/只听音乐/留白/已结束 + 方案名；宋体标题 headlineMedium 白字；副题、「第 x/y 段 · 栏目」、状态行；3dp 金进度条 + 时间；控制行：48dp 幽灵钮 下一条 / **84dp「灯」钮**（金色径向渐变 + 光晕，播放/暂停/开始/继续）/ 48dp 幽灵钮 停止）→ 快捷胶囊行（只听音乐 5 分钟 / 留白 5 分钟 / 下一条 / 收藏 / 不再播放）→ 对我说（YsField + 「执行」）→ 音量卡（人声 / 底乐）→ 自动补货卡（开关 + 库存/引擎/音色）→ 方案芯片 → 手作阶段芯片 → 救场卡（救场一句 / 话题卡）→ 主音色 / 对话第二音色芯片。
+品牌页头「有声小筑」+ 时段问候（早上好/中午好/下午好/晚上好/夜深了 + 「，今天想怎么播」）→ **「小品」卡**（2026-12-19 二稿，不再用径向光晕/出血插画：Surface 实色 + 1px 发丝边 + YsShape.Media 20dp；头部 Row = 96dp 纸灯封面（hero_lantern 取右上主体，ContentScale.Crop/TopEnd，金线 35% 收边）+ 右列 [状态胶囊 待命/播讲中/合成中/已暂停/人工接管中/只听音乐/留白/已结束 + 方案名 labelSmall] [宋体标题 headlineSmall #F2EFE9，待命「点灯，开始播讲」] [meta = 作者·栏目 · 「第 x/y 段」 · 音色名，bodySmall #B9B2A6]；状态行只在不同于标题/副标题/恢复提示时出现（#E8D9B8）；3dp 金进度线 + 11dp 金点（ProgressTrack）+ 时间；控制行 SpaceAround：46dp 幽灵钮 下一条 / **68dp 实心金灯钮**（#F1D7A2→#D2AE69→#9A7739 径向 + 内高光，图标 26dp 墨色，播放/暂停/开始/继续）/ 46dp 幽灵钮 停止）→ 快捷胶囊行（只听音乐 5 分钟 / 留白 5 分钟 / 下一条 / 收藏 / 不再播放）→ 对我说（YsField + 「执行」）→ 音量卡（人声 / 底乐）→ 自动补货卡（开关 + 库存/引擎/音色）→ 方案芯片 → 手作阶段芯片 → 救场卡（救场一句 / 话题卡）→ 主音色 / 对话第二音色芯片。
 - 文字规则：待命时大卡标题「点灯，开始播讲」；有未正常结束的会话时大卡底部提示「上次播讲未正常结束，点「开始」从上次位置继续」。
-- 自动化定位依赖的 contentDescription / text：`开始` / `继续` / `暂停`（灯钮）、`下一条`、`停止`、`返回`、底部 `陪伴`/`方案`/`素材`/`更多`、「更多」页各入口名（`AI 创作室`/`主播知识库`/`音色管理`/`语音 / 浮窗`…）；改文案要同步 `docs/testing/真机验证清单.md`。
+- 空态一律用 `YsEmptyGuide`（图标底 + 标题 + 一句说明 + 最多两个按钮），不要只放一行「暂无数据」；「更多」页三组：内容（AI 创作室 / 主播知识库 / 播放历史 / 音乐中心）/ 直播（主播设定 / 音色管理 / 语音控制 / 智能偏好 / 遥控）/ 设置（AI 设置 / 运行诊断 / 数据管理 / 阶段 00 探针），与 more.html 同步。
+- 系统媒体卡片/锁屏封面：所有 MediaItem 的 MediaMetadata 带 `setArtworkUri(android.resource://<pkg>/<R.drawable.ys_media_art>)`（512² 纸灯封面，背景纯 #0E0E10，GPT Image 生成后用 runtime python 压平背景）；标题 = 素材标题，artist = 「有声小筑 · 栏目 · 音色」。
+- 自动化定位依赖的 contentDescription / text：`开始` / `继续` / `暂停`（灯钮）、`下一条`、`停止`、`返回`、底部 `陪伴`/`方案`/`素材`/`更多`、「更多」页各入口名（`AI 创作室`/`主播知识库`/`音色管理`/`语音控制`…）；改文案要同步 `docs/testing/真机验证清单.md`。
 
 ## 实测与验收
 - 模拟器 YouSheng_Phone（1080×2400，420dpi）截图在 `design/preview/`（home-v4.png 等）；首页首屏 = 页头 + 大卡 + 胶囊 + 指令 + 音量卡，与 home.html 一致；「更多」两列格子与 more.html 一致。
 - 验收方法：`adb -s emulator-5554 exec-out screencap -p > design/preview/<page>.png`，缩到 1200 宽（`sips -Z 1200`）再看；对照设计稿逐屏核对结构，不抠像素。
 - 待办：二级页按设计稿重做后逐页截图；字号放大 1.3× 复测；真机 Ace 3 复核状态栏/导航栏与 ColorOS 媒体通知配色。
 \n## 主播设定页与去葫芦化（2026-12-19，ADR 0007）\n- 入口：更多 → 直播 → 「主播设定」（）。结构：未配 AI 提示卡 → 「一句话介绍自己」卡（YsField 多行 + 「AI 帮我填」+ 建议栏目 YsPill(soft)）→ 「主播档案」卡（带 label 的 YsField：主播名/直播主题（逗号分隔）/产品、背景介绍/特长/拿手话题/语气与风格/观众是谁/不要提到的 + 「保存档案」+「恢复默认（葫芦手作）」+ personaBlock 预览）→ 「AI 帮你准备内容」卡（生成知识库初稿 / 生成解读风格 / 一键编排节目方案，结果用 YsRows/YsRow + 入库按钮）→ busy 时 YsStatusPill。\n- 自动化定位文案：「AI 帮我填」「保存档案」「恢复默认（葫芦手作）」「生成知识库初稿」「生成解读风格」「一键编排节目方案」。\n- 多行输入统一用 （YsShape.Card），不要再用 OutlinedTextField。\n- 图标与插画不得与具体主题（葫芦）绑定：应用图标 = 金线纸灯 + 声波弧（design/assets/app-icon-v2.png → mipmap/ic_launcher*.png + ic_launcher_foreground.png，底色 #0E0E10）；首页插画 = drawable-nodpi/hero_lantern.png（纸灯/云/月，720×773，左缘与底部渐隐，HomeScreen 用 DstIn 再渐隐）。换图流程：GPT Image 生成 1024 底 #0E0E10 → runtime python 按与底色差抠图（<22 透明、22–70 线性）→ sips 缩放。\n- 方案页日期统一 （模拟器 locale 为英文，默认 DateFormat 会显示 11/15/23 6:13 AM）。\n
+
+## 语音 / 浮窗页定位文案补充（2026-12-19）
+- 「播讲引擎」卡：引擎胶囊 自动（本地优先）/ 只用本地 ZipVoice / 只用云端；状态行「本地模型就绪 · zipvoice-distill-int8」或「本地模型缺失 · …」；参考音色行内 文本 / 试听 / 删除（测试参考只有 试听）。
+- 导入区：名字（label「名字」）、参考文本（label「参考文本」）、按钮「录 12 秒导入」↔「停止并导入」、「选音频文件」；状态文案「录音中…」「录音几乎无声…」「已导入「X」」。自动化用这些文案定位，不要改字。
+
+
+## 悬浮窗（design/float.html，经典 View，不经 Compose）
+- 浮窗用 `feature/overlay/FloatingWindow.kt` 的经典 View 实现，色板与 `ui/theme` 相同（常量 INK/GOLD/NIGHT/SURFACE/TEXT/MUTED/LINE），改动先改 `design/float.html` 再同步代码。
+- 浮球：外圈 6dp 光晕（金 14%）+ 56dp 灯芯；播放中金色渐变 + 墨色灯图标，待命乌木底 + 金线灯图标，录音/识别中朱红 + 麦克风图标；可拖动吸边，单击展开，长按按住说话，拖到底部隐藏。
+- 面板：宽 ≤340dp，surface 底 + 1px 白 18% 描边，20dp 圆角；头部宋体标题（16sp）+ 说明（12sp 灰）+ 状态胶囊（直播中金 / 暂停中 / 待命）+ 32dp 收起钮；主行 56dp 金圆播放钮 + 「下一条」「我要说」胶囊（44dp，图标 18dp + 13sp）；次行 4 枚小胶囊 40dp（风格 / 纯音乐 / 底乐 / 焕新）；按住说话条 48dp（金 14% 底 + 金描边，录音中红）；最底一行命令结果 12sp 金。
+- 图标一律用 `res/drawable/ys_ic_*.xml`（lamp / play / pause / next / mic / sparkle / palette / music_note / volume / close，白色线稿或填充，运行时 setTint），禁止在界面文字里用 emoji。
+- 浮窗按钮全部走 `PlaybackLink.dispatchBlocking`（未挂上服务会自动拉起），结果经 `PlaybackLink.results` 显示在面板底部。
+
+## 音色相关页面（2026-12-19）
+- 音色一律显示中文雅名 + 「原名 X」小字，映射在 engine/tts/VoiceCatalog.kt（云端预设 anna→温言…；本地示例 news-female→晓岚…），不得在页面里写死名字。
+- 音色管理页三组：「本地克隆」「模型自带示例 · 只作对照」「云端 · CosyVoice2」；不可用的卡用 error 色写明原因（只用本地/只用云端/模型缺失/参考文本含英文/无 Key）。
+- 卡片操作行用等宽文字芯片（试听 金底墨字 / 其余乌木底细描边，40dp，12sp），不放图标，保证一行放下。
+- 克隆入口：顶栏「克隆」+「克隆一个本地音色」主按钮 → CloneSheet（名字 / 参考文本 / 录 12 秒 / 选音频 / 借一个云端的声音）。
+- 所有 YsScaffold 顶栏必须让开状态栏：YsTopBar 已带 windowInsetsPadding(WindowInsets.statusBars)，新写顶栏不要用固定 56dp 贴顶的 Box。
+- 自动化定位文案：音色管理 / 克隆 / 克隆一个本地音色 / 试听 / 设为主音色 / 编辑 / 删除 / 关闭。
+
+## 启动图标与原生行为层（2026-12-19）
+- 启动图标 = 候选 c：`design/assets/icon-cand-c.png`（GPT Image：纯黑 #0E0E10 底 + 单色金圆盘 + 负空间火焰 + 一道声波）。改图先换这张源图，再在项目根用 DSH runtime python 跑 `scripts/make-launcher-icon.py`，它会重写 `mipmap-*dpi/ic_launcher_foreground.png`（108dp 画布主体占 62%）、`ic_launcher.png`（圆角 18%）/`ic_launcher_round.png`；`mipmap-anydpi-v26/ic_launcher*.xml` 的 foreground 与 monochrome 都指 `@mipmap/ic_launcher_foreground`。不要再手放 `drawable-nodpi/ic_launcher_foreground.png`。
+- 「原生感」平台层已做：NavDisplay 滑入/滑出 + 预测性返回过渡（MainActivity）；`YsPill` 有界水波纹；首页播放钮 LongPress 触感、底部四根页切页 TextHandleMove 触感（`YsNavigationBar` 内置）。
+- `YsField` 的 `modifier` 只作用于外层 Column（可以传 `weight`）；输入框本体固定 `fillMaxWidth`，别再把同一个 modifier 复用到输入框上（曾导致首页指令框 0 高不可见）。
+- 底部弹层（试听/克隆）一律 `rememberModalBottomSheetState(skipPartiallyExpanded = true)`，按钮不能藏在半屏之下。

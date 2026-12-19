@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -22,6 +23,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.LibraryAdd
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Difference
@@ -72,6 +74,7 @@ import com.yousheng.live.ui.components.LineSubtle
 import com.yousheng.live.ui.components.YsBrandHeader
 import com.yousheng.live.ui.components.YsCard
 import com.yousheng.live.ui.components.YsEmpty
+import com.yousheng.live.ui.components.YsEmptyGuide
 import com.yousheng.live.ui.components.YsField
 import com.yousheng.live.ui.components.YsIconButton
 import com.yousheng.live.ui.components.YsPill
@@ -90,7 +93,7 @@ private val ORIGIN_LABELS = listOf(MaterialOrigin.CURATED to "精选", MaterialO
 
 /** F-10 素材库页（根页）：品牌页头 + 四格工具（导入/导出/去重/回收站）+ 筛选卡 + 栏目胶囊 + 素材卡列表；多选时批量栏挂在底栏之上。 */
 @Composable
-fun MaterialScreen(vm: MaterialViewModel = viewModel(factory = MaterialViewModel.factory()), onEdit: (String?) -> Unit, autoImportPath: String? = null, bottomBar: @Composable () -> Unit = {}) {
+fun MaterialScreen(vm: MaterialViewModel = viewModel(factory = MaterialViewModel.factory()), onEdit: (String?) -> Unit, autoImportPath: String? = null, onOpenStudio: () -> Unit = {}, bottomBar: @Composable () -> Unit = {}) {
     val state by vm.list.collectAsState()
     val f by vm.filterState.collectAsState()
     val sel by vm.selection.collectAsState()
@@ -211,7 +214,20 @@ fun MaterialScreen(vm: MaterialViewModel = viewModel(factory = MaterialViewModel
                     }
                 }
             }
-            if (!state.loading && state.items.isEmpty()) item { YsEmpty(if (f.trash) "回收站是空的" else "没有匹配的素材") }
+            if (!state.loading && state.items.isEmpty()) item {
+                val noFilter = f.query.isBlank() && f.categoryId == null && f.tags.isEmpty() && f.origins.isEmpty() && !f.favoriteOnly && !f.pinnedOnly && !f.unreviewedOnly
+                when {
+                    f.trash -> YsEmpty("回收站是空的")
+                    // 库本身是空的：给「导入」和「AI 起草」两条路，而不是一句「没有匹配」
+                    noFilter -> YsEmptyGuide(
+                        "素材库还是空的", "导入一份素材包（JSON / CSV），或到 AI 创作室按主播档案起草一批内容；AI 产物先进待审核，确认后才入库。",
+                        icon = Icons.Outlined.LibraryAdd,
+                        primary = "导入素材包" to { importLauncher.launch(arrayOf("application/json", "text/*", "application/csv", "application/octet-stream")) },
+                        secondary = "AI 起草" to onOpenStudio,
+                    )
+                    else -> YsEmpty("没有匹配的素材", title = "换个筛选试试")
+                }
+            }
             items(state.items, key = { it.id }) { m ->
                 YsCard(contentPadding = 14.dp) {
                     MaterialRow(
@@ -349,7 +365,8 @@ private fun MaterialRow(
 ) {
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     Row(
-        Modifier.fillMaxWidth().pointerInput(m.id) { detectTapGestures(onTap = { onClick() }, onLongPress = { onToggleSelect() }) },
+        // 卡内边距 14 + 4 = 横向 18（设计稿 .mat）
+        Modifier.fillMaxWidth().padding(horizontal = 4.dp).pointerInput(m.id) { detectTapGestures(onTap = { onClick() }, onLongPress = { onToggleSelect() }) },
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (selectionMode) Checkbox(checked = selected, onCheckedChange = { onToggleSelect() })
@@ -368,10 +385,11 @@ private fun MaterialRow(
                 buildAnnotatedString { parts.forEachIndexed { i, (t, red) -> if (i > 0) append(" · "); withStyle(SpanStyle(color = if (red) Danger else muted)) { append(t) } } },
                 style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
-            if (m.speechText.isNotBlank() && m.speechText != m.title) Text(m.speechText, style = MaterialTheme.typography.bodyMedium, color = muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            // 设计稿 .mat .speech：正文色（非弱化色），两行截断
+            if (m.speechText.isNotBlank() && m.speechText != m.title) Text(m.speechText, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
     }
-    HorizontalDivider(color = LineSubtle)
+    Spacer(Modifier.height(4.dp))
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
         if (!trash) {
             YsIconButton(if (m.favorite) Icons.Outlined.Star else Icons.Outlined.StarBorder, contentDescription = if (m.favorite) "取消收藏" else "收藏", onClick = onFav, tint = if (m.favorite) GoldPrimary else muted)

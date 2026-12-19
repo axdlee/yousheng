@@ -80,7 +80,9 @@ fun PlanScreen(vm: PlanViewModel = viewModel(factory = PlanViewModel.factory()),
                             TextAction("去素材库", onOpenMaterials)
                         }
                     }
-                    if (row.plan.updatedAt > 0) Text("版本 " + row.plan.revision + " · " + java.text.SimpleDateFormat("yy-MM-dd HH:mm", java.util.Locale.CHINA).format(Date(row.plan.updatedAt)), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    // 种子方案带的是固定时间戳（2023-11），不是用户改过的：只标「内置方案」，别显示一个假日期
+                    val meta = if (row.plan.updatedAt <= 0) "" else if (row.plan.updatedAt < 1_701_000_000_000L) "内置方案 · 版本 " + row.plan.revision else "版本 " + row.plan.revision + " · " + java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.CHINA).format(Date(row.plan.updatedAt))
+                    if (meta.isNotEmpty()) Text(meta, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         YsSecondaryButton(if (idle) "使用并播放" else "当前条结束后切换", { vm.usePlan(context, row.plan.id) }, enabled = !current, icon = Icons.Outlined.PlayArrow, modifier = Modifier.weight(1f), fill = true)
                         YsSecondaryButton("编辑", { onEdit(row.plan.id) }, icon = Icons.Outlined.Edit, modifier = Modifier.weight(1f), fill = true)

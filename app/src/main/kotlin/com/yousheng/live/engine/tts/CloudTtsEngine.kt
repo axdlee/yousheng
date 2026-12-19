@@ -140,7 +140,7 @@ class CloudTtsEngine(val cfg: CloudTtsConfig, customVoices: List<TtsVoice> = emp
                         val uri = o["uri"]?.jsonPrimitive?.content ?: return@mapNotNull null
                         val name = o["customName"]?.jsonPrimitive?.content ?: uri
                         if (!uri.startsWith("speech:")) return@mapNotNull null
-                        TtsVoice(id = voiceIdOf(uri), speakerId = 0, displayName = name + "（克隆）", lang = "zh", ref = uri)
+                        TtsVoice(id = voiceIdOf(uri), speakerId = 0, displayName = name, lang = "zh", ref = uri)
                     }
                 } finally { c.disconnect() }
             }.getOrElse { Log.w(TAG, "拉取自定义音色失败: " + it.message); emptyList() }
@@ -155,13 +155,10 @@ class CloudTtsEngine(val cfg: CloudTtsConfig, customVoices: List<TtsVoice> = emp
 
         /** 音色 id 只保留安全字符：既做 VoiceProfile.id，也进音频缓存文件名 */
         fun voiceIdOf(ref: String): String = VOICE_ID_PREFIX + ref.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-').take(80)
-        private fun displayNameOf(ref: String): String = ref.substringAfterLast(':').let { n -> presetDisplayName(n).takeIf { ref.count { c -> c == ':' } == 1 && ref.startsWith(CloudTtsConfig.MODEL_COSYVOICE2) } ?: n }
-        private fun presetDisplayName(n: String): String = when (n) {
-            "alex" -> "Alex（男声·沉稳）"; "benjamin" -> "Benjamin（男声·低音）"; "charles" -> "Charles（男声·叙述）"; "david" -> "David（男声·清朗）"
-            "anna" -> "Anna（女声·温柔）"; "bella" -> "Bella（女声·亲切）"; "claire" -> "Claire（女声·知性）"; "diana" -> "Diana（女声·活力）"
-            else -> n
-        }
-        private fun presetGender(n: String): String? = when (n) { "alex", "benjamin", "charles", "david" -> "male"; "anna", "bella", "claire", "diana" -> "female"; else -> null }
+        private fun displayNameOf(ref: String): String = ref.substringAfterLast(':').let { n -> presetDisplayName(n).takeIf { ref.count { c -> c == ':' } == 1 && ref.startsWith(CloudTtsConfig.MODEL_COSYVOICE2) && n in VoiceCatalog.CLOUD_PRESETS } ?: n }
+        /** 预设显示名用中文雅名（VoiceCatalog）；原名在音色管理页的「原名」栏显示 */
+        private fun presetDisplayName(n: String): String = VoiceCatalog.cloudPresetName(n) ?: n
+        private fun presetGender(n: String): String? = VoiceCatalog.cloudPresetGender(n)
     }
 }
 

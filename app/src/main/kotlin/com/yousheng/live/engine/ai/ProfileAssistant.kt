@@ -37,6 +37,7 @@ class ProfileAssistant(private val client: LlmClient) {
         你负责整理成结构化档案并补齐配套内容。要求：
         1. 严禁编造使用者没有说过的具体事实（价格、年份、地名、销量、经历、证书）。缺的信息用「待补充」或一句提问占位（如「做这行几年了？常用什么材料？」），由使用者自己填。
         2. topics 是直播主题/产品，1–4 个；每个不超过 8 个字。background 是第一人称的 60 字以内自我介绍模板，未知处留「待补充」。
+           已有档案若与使用者这次说的不一致（比如换了主题或人设），以使用者这次说的为准，不要把旧档案里的主题、特长、禁忌带进新档案。
         3. categories：结合主题建议 3 个适合口播的栏目（2–6 字名 + 一句话说明），不要与已有栏目重复。
         4. knowledge：6–10 条知识库初稿，category 只能是 story（经历/背景）、method（方法/过程）、craft（工艺/专业知识）、product（产品/参数/价格）、faq（观众常问）、persona（人设/语言风格）；
            每条 content 60 字以内，是「示例 + 待补充」的模板，不能当事实用。
@@ -84,10 +85,11 @@ class ProfileAssistant(private val client: LlmClient) {
             name = p.str("name").trim().take(12).ifBlank { current.name.ifBlank { "小筑" } },
             topics = p.strings("topics").map { it.trim().take(8) }.filter { it.isNotBlank() }.distinct().take(4).ifEmpty { current.topics },
             background = p.str("background").trim().take(300).ifBlank { current.background },
-            specialties = (p.strings("specialties") + current.specialties).map { it.trim() }.filter { it.isNotBlank() }.distinct().take(8),
+            // 以模型返回为准：换人设时旧档案里的特长不能混进新草稿（模型已看到旧档案，相关的它会自己保留）
+            specialties = p.strings("specialties").map { it.trim() }.filter { it.isNotBlank() }.distinct().take(8).ifEmpty { current.specialties },
             tone = p.str("tone").trim().take(60).ifBlank { current.tone },
             audience = p.str("audience").trim().take(60).ifBlank { current.audience },
-            avoid = (p.strings("avoid") + current.avoid).map { it.trim() }.filter { it.isNotBlank() }.distinct().take(8),
+            avoid = p.strings("avoid").map { it.trim() }.filter { it.isNotBlank() }.distinct().take(8).ifEmpty { current.avoid },
             stages = current.stages,
         )
         val categories = root["categories"]?.jsonArray.orEmpty().mapNotNull { e ->

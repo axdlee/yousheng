@@ -34,7 +34,7 @@ class DispatcherTest {
         override suspend fun resume() { paused = false; calls += "resume" }
         override suspend fun skip() { calls += "skip" }
         override suspend fun setPlan(id: String) { calls += "plan:" + id }
-        override suspend fun setVoice(id: String) { calls += "voice:" + id }
+        override suspend fun setVoice(id: String): String { calls += "voice:" + id; return "已切换音色" }
         override fun setVolume(channel: VolumeChannel, value: Float) { calls += "vol:" + channel.key + "=" + value; volume = volume + (channel to value) }
         override suspend fun musicOnly(minutes: Int): Boolean = true
         override suspend fun silence(minutes: Int): Boolean = true
@@ -136,9 +136,9 @@ class DispatcherTest {
     fun 语音音色标签_栏目比重_PLAN_PATCH() = runBlocking {
         val ctl = FakeControl()
         val d = CommandDispatcher(ctl)
+        // 音色切换改为立即生效：即使要求 AFTER_ITEM 也不排队（之前排队后要等整段音乐/留白结束才生效）
         val voice = d.dispatch(Command(CommandAction.SET_VOICE, CommandSource.VOICE, ApplyMode.AFTER_ITEM, args = mapOf("gender" to "female", "tag" to "温柔")))
-        assertEquals(CommandStatus.QUEUED, voice.status)
-        d.onItemBoundary()
+        assertEquals(CommandStatus.APPLIED, voice.status)
         assertEquals("voice:vf", ctl.calls.last())
         val noMale = d.dispatch(Command(CommandAction.SET_VOICE, CommandSource.VOICE, args = mapOf("gender" to "male")))
         assertEquals(CommandStatus.FAILED, noMale.status)

@@ -142,7 +142,7 @@ private fun TrackCard(m: MusicAsset, playing: Boolean, onPlay: () -> Unit, onFav
                     Text(m.title, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium))
                 }
                 Spacer(Modifier.height(3.dp))
-                Text(m.category + " · " + m.durationMs / 1000 + "秒" + (if (m.builtin) " · 内置" else " · 本地"), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                Text(m.category + " · " + m.durationMs / 1000 + " 秒" + (if (m.builtin) " · 内置" else " · 本地"), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
             }
             YsIconButton(
                 icon = if (m.favorite) Icons.Outlined.Star else Icons.Outlined.StarBorder,

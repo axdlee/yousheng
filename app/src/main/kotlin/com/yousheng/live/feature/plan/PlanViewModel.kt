@@ -162,25 +162,33 @@ class PlanViewModel(private val repo: PlanRepository, private val settings: Sett
                     AppGraph.settings.setPlan(id)
                     PlaybackLink.start(context, id)
                 } else {
-                    PlaybackLink.dispatch(Command(CommandAction.SET_PRESET, CommandSource.UI, ApplyMode.AFTER_ITEM, mapOf("id" to id)))
+                    PlaybackLink.send(AppGraph.appCtx, Command(CommandAction.SET_PRESET, CommandSource.UI, ApplyMode.AFTER_ITEM, mapOf("id" to id)))
                 }
             }
         }
     }
 
-    /** 试听栏目：从该栏目随机挑一条立即插播（不改方案）。 */
+    /** 试听栏目：从该栏目随机挑一条试听（试听播放器，不进直播队列、不打断当前播讲，不改方案）。 */
     fun previewSegment(seg: ProgramSegment, now: Boolean) {
         viewModelScope.launch {
-            PlaybackLink.dispatch(Command(CommandAction.INSERT_SEGMENT, CommandSource.UI, args = mapOf("categoryId" to seg.categoryId, "count" to "1", "when" to if (now) "now" else "next")))
+            val pick = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                AppGraph.db.materialDao().byCategory(seg.categoryId).filter { it.speechText.isNotBlank() }.randomOrNull()
+            } ?: run {
+                // 结果走根级提示条（与 PlaybackLink.send 一致），编辑器本身不弹对话框
+                val name = com.yousheng.live.core.data.SeedData.categories.firstOrNull { it.id == seg.categoryId }?.name ?: seg.categoryId
+                PlaybackLink.emitResult(CommandResult("preview:" + System.currentTimeMillis(), com.yousheng.live.core.model.CommandStatus.FAILED, "栏目「" + name + "」还没有可试听的素材，先到素材库或创作室添加"))
+                return@launch
+            }
+            previewMaterial(pick.id, now)
         }
     }
 
     fun previewMaterial(materialId: String, now: Boolean) {
-        viewModelScope.launch { PlaybackLink.dispatch(Command(CommandAction.INSERT_SEGMENT, CommandSource.UI, args = mapOf("materialId" to materialId, "when" to if (now) "now" else "next"))) }
+        viewModelScope.launch { PlaybackLink.send(AppGraph.appCtx, Command(CommandAction.PREVIEW, CommandSource.UI, ApplyMode.NOW, mapOf("materialId" to materialId))) }
     }
 
     fun adjust(action: String, minutes: Int) {
-        viewModelScope.launch { PlaybackLink.dispatch(Command(CommandAction.ADJUST_PLAN, CommandSource.UI, args = mapOf("action" to action, "minutes" to minutes.toString()))) }
+        viewModelScope.launch { PlaybackLink.send(AppGraph.appCtx, Command(CommandAction.ADJUST_PLAN, CommandSource.UI, args = mapOf("action" to action, "minutes" to minutes.toString()))) }
     }
 
     companion object {

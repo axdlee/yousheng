@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.ManageAccounts
 import androidx.compose.material.icons.outlined.MenuBook
@@ -13,6 +12,7 @@ import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.outlined.Science
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.SettingsVoice
 import androidx.compose.material.icons.outlined.SmartToy
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.Tune
@@ -31,7 +31,7 @@ import com.yousheng.live.ui.components.YsSectionLabel
 
 private data class Entry(val icon: ImageVector, val label: String, val open: () -> Unit)
 
-/** 「更多」根页：首页收起的全部入口，按「内容 / 声音 / 直播 / 设置」分组，两列格子 */
+/** 「更多」根页：首页收起的全部入口，按「内容 / 直播 / 设置」分组，两列格子 */
 @Composable
 fun MoreScreen(
     onBack: () -> Unit,
@@ -57,7 +57,7 @@ fun MoreScreen(
         showTopBar = false,
     ) { padding ->
         YsScrollColumn(padding) {
-            YsBrandHeader("更多", "全部入口都在这里，按用途分四组")
+            YsBrandHeader("更多", "全部入口都在这里，按用途分三组")
             YsSectionLabel("内容")
             TileGrid(listOf(
                 Entry(Icons.Outlined.AutoAwesome, "AI 创作室", onOpenStudio),
@@ -65,14 +65,12 @@ fun MoreScreen(
                 Entry(Icons.Outlined.History, "播放历史", onOpenHistory),
                 Entry(Icons.Outlined.MusicNote, "音乐中心", onOpenMusic),
             ))
-            YsSectionLabel("声音")
-            TileGrid(listOf(
-                Entry(Icons.Outlined.RecordVoiceOver, "音色管理", onOpenVoices),
-                Entry(Icons.Outlined.GraphicEq, "语音 / 浮窗", onOpenVoiceSettings),
-            ))
+            // 「声音」组并入「直播」：音色与语音控制都是直播出声的事，单独一组只剩两格（2026-12-19 瘦身）
             YsSectionLabel("直播")
             TileGrid(listOf(
                 Entry(Icons.Outlined.Face, "主播设定", onOpenProfile),
+                Entry(Icons.Outlined.RecordVoiceOver, "音色管理", onOpenVoices),
+                Entry(Icons.Outlined.SettingsVoice, "语音控制", onOpenVoiceSettings),
                 Entry(Icons.Outlined.Tune, "智能偏好", onOpenPreference),
                 Entry(Icons.Outlined.SmartToy, "遥控", onOpenRemote),
             ))

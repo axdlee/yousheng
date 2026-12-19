@@ -5,7 +5,7 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 ADB=${ADB:-adb}
 SERIAL="${1:-}"
-if [ -n "$SERIAL" ]; then ADB="$ADB -s $SERIAL"; fi
+if [ -n "$SERIAL" ]; then export ANDROID_SERIAL="$SERIAL"; fi
 SECS="${2:-180}"
 PKG="com.yousheng.live.debug"
 SVC="$PKG/com.yousheng.live.probe.audio.ProbePlaybackService"

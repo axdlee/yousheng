@@ -47,7 +47,7 @@ object RemoteControl {
         if (server != null) return true
         val s = RemoteControlServer(
             tokens = DataStoreTokens(AppGraph.settings),
-            dispatch = { c -> PlaybackLink.dispatch(c) },
+            dispatch = { c -> PlaybackLink.send(AppGraph.appCtx, c) },
             parseText = { t, src -> parser.parse(t, src) },
         )
         return try {

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.HistoryEdu
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
@@ -29,8 +30,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -43,6 +47,7 @@ import com.yousheng.live.ui.components.LineSubtle
 import com.yousheng.live.ui.components.YsCard
 import com.yousheng.live.ui.components.YsCardTitleStyle
 import com.yousheng.live.ui.components.YsEmpty
+import com.yousheng.live.ui.components.YsEmptyGuide
 import com.yousheng.live.ui.components.YsField
 import com.yousheng.live.ui.components.YsRows
 import com.yousheng.live.ui.components.YsScaffold
@@ -58,7 +63,7 @@ private val ListPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 10.dp,
 
 /** 播放历史 / 复盘：会话列表卡片，点开看统计、手工录入的平台数据与时间轴。 */
 @Composable
-fun HistoryScreen(onBack: () -> Unit, vm: HistoryViewModel = viewModel(factory = HistoryViewModel.factory())) {
+fun HistoryScreen(onBack: () -> Unit, onOpenHome: () -> Unit = {}, vm: HistoryViewModel = viewModel(factory = HistoryViewModel.factory())) {
     val sessions by vm.sessions.collectAsStateWithLifecycle()
     val planNames by vm.planNames.collectAsStateWithLifecycle()
     val selected by vm.selected.collectAsStateWithLifecycle()
@@ -74,10 +79,13 @@ fun HistoryScreen(onBack: () -> Unit, vm: HistoryViewModel = viewModel(factory =
         if (selected == null) {
             LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = ListPadding, verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 item { Text("本地记录每次开始/结束、跳过、收藏与接管；平台数据需手工录入，没有观众数据时只展示播放质量。", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant) }
-                if (sessions.isEmpty()) item { YsEmpty("还没有播放记录") }
+                if (sessions.isEmpty()) item {
+                    YsEmptyGuide("还没有播放记录", "在首页点「开始」播一次，这里就会记下每次开始/结束、跳过、收藏与人工接管；复盘时按方案看时长和跳过率。", icon = Icons.Outlined.HistoryEdu, primary = "去首页" to onOpenHome)
+                }
                 items(sessions, key = { it.id }) { s ->
+                    // 设计稿 .sess：纵向 14 / 横向 18
                     YsCard(Modifier.clip(YsShape.Card).clickableNoRipple { vm.select(s.id) }, contentPadding = 14.dp) {
-                        Row(Modifier.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text((planNames[s.planId] ?: s.planId) + " · " + stateLabel(s.state), style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold))
                                 Spacer(Modifier.height(6.dp))
@@ -119,8 +127,18 @@ fun HistoryScreen(onBack: () -> Unit, vm: HistoryViewModel = viewModel(factory =
                 items(d?.metrics.orEmpty(), key = { "m" + it.id }) { m ->
                     YsCard {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            // 设计稿 .metric p：标签（在线/点赞/评论）用弱化色，数值用正文色
                             Text(
-                                fmt.format(Date(m.at)) + "  在线 " + m.viewers + "  点赞 " + m.likes + "  评论 " + m.comments + (if (m.note.isNotBlank()) "  " + m.note else ""),
+                                buildAnnotatedString {
+                                    append(fmt.format(Date(m.at)) + "  ")
+                                    withStyle(SpanStyle(color = cs.onSurfaceVariant)) { append("在线 ") }
+                                    append(m.viewers.toString()); append("  ")
+                                    withStyle(SpanStyle(color = cs.onSurfaceVariant)) { append("点赞 ") }
+                                    append(m.likes.toString()); append("  ")
+                                    withStyle(SpanStyle(color = cs.onSurfaceVariant)) { append("评论 ") }
+                                    append(m.comments.toString())
+                                    if (m.note.isNotBlank()) { append("  "); append(m.note) }
+                                },
                                 style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f),
                             )
                             TextAction("删除", { vm.deleteMetric(m.id) }, danger = true)

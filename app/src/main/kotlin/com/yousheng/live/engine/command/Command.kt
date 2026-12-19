@@ -40,13 +40,18 @@ interface PlaybackControl {
     suspend fun findVoice(query: String): VoiceProfile?
     /** 按标签找音色（gender=female|male，tag=风格词），用于语音「换个温柔的女声」；找不到返回 null。 */
     suspend fun findVoiceByTags(gender: String?, tag: String?): VoiceProfile?
+    /** 现有音色的展示名（给用户看的提示用） */
+    suspend fun listVoiceNames(): List<String> = emptyList()
     fun currentMaterialId(): String?
     fun volume(channel: VolumeChannel): Float
     suspend fun pause()
     suspend fun resume()
     suspend fun skip()
     suspend fun setPlan(id: String)
-    suspend fun setVoice(id: String)
+    /** 切换会话音色：立即生效（下一条合成即用新音色，正在合成的条目会重合成）；返回给用户看的说明，例如云端音色但云端未配置。 */
+    suspend fun setVoice(id: String): String
+    /** 对话第二音色（双人对话栏目里捧哏/提问的那个）；空串 = 全部用主音色 */
+    suspend fun setDuoVoice(id: String): String = "对话第二音色已设为「" + id + "」"
     fun setVolume(channel: VolumeChannel, value: Float)
     suspend fun musicOnly(minutes: Int): Boolean
     suspend fun silence(minutes: Int): Boolean
@@ -61,8 +66,12 @@ interface PlaybackControl {
     fun stageRule(key: String): com.yousheng.live.core.model.StageRule?
     /** 切换直播阶段：持久化并临时调整本场栏目比重；返回是否应用到当前方案 */
     suspend fun setStage(key: String): Boolean
-    /** F-16 音色试听：直播进行中且未 force 时返回 NEED_CONFIRM；不进入直播队列。 */
+    /** F-16 音色试听：按音色所属引擎合成；直播进行中自动暂停播讲、试听完自动继续（force 仅兼容旧调用）；不进入直播队列。 */
     suspend fun previewVoice(voiceId: String, text: String, force: Boolean): Pair<CommandStatus, String>
+    /** 素材试听：合成（走缓存）后用试听播放器放，不进直播队列、不计播放次数；播讲中先暂停、试完自动继续 */
+    suspend fun previewMaterial(materialId: String): Pair<CommandStatus, String> = CommandStatus.FAILED to "当前版本不支持素材试听"
+    /** 有 AFTER_ITEM 命令在排队：若当前只是音乐/留白填充段，立刻结束它让命令生效（播讲条目照常等边界）。 */
+    fun afterItemQueued() {}
     fun aiRatio(): Float
     /** 按住说话开始：暂停播讲、压低音乐（不暂停）；返回之前是否正在播放。 */
     fun pttBegin(): Boolean
@@ -80,3 +89,6 @@ interface PlaybackControl {
     /** 临时调整编排（不改方案库）：skip_segment 结束当前栏目；add_music / add_silence 在当前栏目后临时加一段。 */
     suspend fun adjustPlan(action: String, minutes: Int, categoryId: String = "", delta: Int = 0): Boolean
 }
+
+/** 音色当前不可用（云端没配 Key / 参考文本含英文 / 模型缺失 / 已停用引擎）：调度器转成 FAILED 原样展示。 */
+class VoiceRejectedException(message: String) : Exception(message)

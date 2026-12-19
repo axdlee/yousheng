@@ -17,6 +17,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -41,6 +44,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ripple
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
@@ -55,6 +59,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
@@ -84,6 +90,7 @@ object YsShape {
     val Card = RoundedCornerShape(14.dp)
     val Pill = RoundedCornerShape(50)
     val Hero = RoundedCornerShape(28.dp)
+    val Media = RoundedCornerShape(20.dp)
     val Tile = RoundedCornerShape(12.dp)
 }
 
@@ -140,7 +147,8 @@ fun YsScaffold(
 
 @Composable
 private fun YsTopBar(title: String, onBack: (() -> Unit)?, actions: @Composable RowScope.() -> Unit) {
-    Box(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 8.dp)) {
+    // 顶栏自己吃掉状态栏/挖孔的内边距：Scaffold 只给内容区补 inset，顶栏不给（真机挖孔屏会把返回钮与标题压掉一半）
+    Box(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.statusBars).height(56.dp).padding(horizontal = 8.dp)) {
         if (onBack != null) {
             IconButton(onClick = onBack, modifier = Modifier.size(40.dp).align(Alignment.CenterStart)) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回", tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(22.dp))
@@ -224,10 +232,12 @@ fun YsSectionLabel(text: String, modifier: Modifier = Modifier, more: String? = 
     }
 }
 
-/** 无水波的点击（设计稿没有 ripple，按下只缩放） */
+/** 有界水波纹的点击（胶囊/按钮的按压反馈；之前关掉 ripple 是「网页感」的来源之一） */
 @Composable
-fun Modifier.clickableNoRipple(onClick: () -> Unit): Modifier =
-    this.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick)
+fun Modifier.clickableNoRipple(onClick: () -> Unit): Modifier {
+    val source = remember { MutableInteractionSource() }
+    return this.clickable(interactionSource = source, indication = ripple(), onClick = onClick)
+}
 
 /** 胶囊芯片：高 44dp；未选中 = 表面色 + 发丝线，选中 = 金色实心，soft = 金色 14% 底金字 */
 @Composable
@@ -341,8 +351,8 @@ fun YsRow(
 }
 
 @Composable
-private fun Modifier.clickableNoRipple(enabled: Boolean, onClick: () -> Unit): Modifier =
-    this.clickable(enabled = enabled, interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick)
+/** 点按用系统水波纹（原生 App 的触感反馈；之前无涟漪是「网页感」的来源之一） */
+private fun Modifier.clickableNoRipple(enabled: Boolean, onClick: () -> Unit): Modifier = this.clickable(enabled = enabled, onClick = onClick)
 
 /** 主按钮：48dp 金色胶囊、墨字 */
 @Composable
@@ -456,7 +466,8 @@ fun YsField(value: String, onValueChange: (String) -> Unit, placeholder: String,
         value = value, onValueChange = onValueChange, enabled = enabled, singleLine = singleLine, maxLines = maxLines,
         textStyle = MaterialTheme.typography.bodyLarge.copy(color = cs.onSurface),
         cursorBrush = SolidColor(GoldPrimary),
-        modifier = modifier.fillMaxWidth(),
+        // modifier 已交给外层 Column（调用方的 weight 生效在这里）；输入框自己只填满，否则 weight 在 Column 里第二次生效把输入框压成 0 高
+        modifier = Modifier.fillMaxWidth(),
         decorationBox = { inner ->
             Box(
                 Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).clip(shape).background(cs.background).border(1.dp, LineSubtle, shape)
@@ -486,6 +497,37 @@ fun YsEmpty(text: String, modifier: Modifier = Modifier, title: String? = null) 
     }
 }
 
+/** 引导空态：卡片 + 宋体标题 + 一句说明 + 最多两个动作。列表为空时不止给一句话，要把「下一步」直接放在手里
+ *  （约定 13：有 AI 一键入口的地方，空态里就要给那个按钮） */
+@Composable
+fun YsEmptyGuide(
+    title: String,
+    text: String,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+    primary: Pair<String, () -> Unit>? = null,
+    secondary: Pair<String, () -> Unit>? = null,
+) {
+    YsCard(modifier) {
+        if (icon != null) {
+            Box(Modifier.size(44.dp).clip(CircleShape).background(GoldPrimary.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
+                Icon(icon, contentDescription = null, tint = GoldPrimary, modifier = Modifier.size(22.dp))
+            }
+            Spacer(Modifier.height(12.dp))
+        }
+        Text(title, style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onSurface)
+        Spacer(Modifier.height(6.dp))
+        Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (primary != null || secondary != null) {
+            Spacer(Modifier.height(14.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                secondary?.let { (label, onClick) -> YsSecondaryButton(label, onClick, modifier = Modifier.weight(1f), fill = true) }
+                primary?.let { (label, onClick) -> YsPrimaryButton(label, onClick, modifier = Modifier.weight(1f)) }
+            }
+        }
+    }
+}
+
 /** 根页底部导航的四个标签 */
 enum class RootTab(val label: String) {
     Home("陪伴"), Plans("方案"), Materials("素材"), More("更多")
@@ -495,14 +537,16 @@ enum class RootTab(val label: String) {
 @Composable
 fun YsNavigationBar(selected: RootTab, onSelect: (RootTab) -> Unit) {
     val cs = MaterialTheme.colorScheme
+    val haptic = LocalHapticFeedback.current
+    val pick: (RootTab) -> Unit = { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onSelect(it) }
     NavigationBar(
         containerColor = cs.surface.copy(alpha = 0.96f), tonalElevation = 0.dp,
         modifier = Modifier.drawBehind { drawLine(LineSubtle, Offset(0f, 0f), Offset(size.width, 0f), 1.dp.toPx()) },
     ) {
-        NavigationBarItem(selected == RootTab.Home, { onSelect(RootTab.Home) }, icon = { Icon(LampIcon, null, modifier = Modifier.size(24.dp)) }, label = { Text(RootTab.Home.label, style = MaterialTheme.typography.labelSmall) }, colors = navItemColors())
-        NavigationBarItem(selected == RootTab.Plans, { onSelect(RootTab.Plans) }, icon = { Icon(Icons.Outlined.Layers, null, modifier = Modifier.size(24.dp)) }, label = { Text(RootTab.Plans.label, style = MaterialTheme.typography.labelSmall) }, colors = navItemColors())
-        NavigationBarItem(selected == RootTab.Materials, { onSelect(RootTab.Materials) }, icon = { Icon(Icons.Outlined.MenuBook, null, modifier = Modifier.size(24.dp)) }, label = { Text(RootTab.Materials.label, style = MaterialTheme.typography.labelSmall) }, colors = navItemColors())
-        NavigationBarItem(selected == RootTab.More, { onSelect(RootTab.More) }, icon = { Icon(Icons.Outlined.Apps, null, modifier = Modifier.size(24.dp)) }, label = { Text(RootTab.More.label, style = MaterialTheme.typography.labelSmall) }, colors = navItemColors())
+        NavigationBarItem(selected == RootTab.Home, { pick(RootTab.Home) }, icon = { Icon(LampIcon, null, modifier = Modifier.size(24.dp)) }, label = { Text(RootTab.Home.label, style = MaterialTheme.typography.labelSmall) }, colors = navItemColors())
+        NavigationBarItem(selected == RootTab.Plans, { pick(RootTab.Plans) }, icon = { Icon(Icons.Outlined.Layers, null, modifier = Modifier.size(24.dp)) }, label = { Text(RootTab.Plans.label, style = MaterialTheme.typography.labelSmall) }, colors = navItemColors())
+        NavigationBarItem(selected == RootTab.Materials, { pick(RootTab.Materials) }, icon = { Icon(Icons.Outlined.MenuBook, null, modifier = Modifier.size(24.dp)) }, label = { Text(RootTab.Materials.label, style = MaterialTheme.typography.labelSmall) }, colors = navItemColors())
+        NavigationBarItem(selected == RootTab.More, { pick(RootTab.More) }, icon = { Icon(Icons.Outlined.Apps, null, modifier = Modifier.size(24.dp)) }, label = { Text(RootTab.More.label, style = MaterialTheme.typography.labelSmall) }, colors = navItemColors())
     }
 }
 

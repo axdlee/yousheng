@@ -34,6 +34,8 @@ class PttRecorder(private val context: Context, private val maxSeconds: Int = 30
     private val buffer = ByteArrayOutputStream()
 
     val isRunning: Boolean get() = running
+    /** 每 100 ms 回传一次电平（0..1，-60 dB..0 dB 线性映射），供浮窗画波形。 */
+    var onLevel: ((Float) -> Unit)? = null
 
     /** 开始录音；返回 null 表示成功，否则为错误说明。 */
     @SuppressLint("MissingPermission")
@@ -74,6 +76,9 @@ class PttRecorder(private val context: Context, private val maxSeconds: Int = 30
                 for (i in 0 until n) { b[2 * i] = (chunk[i].toInt() and 0xFF).toByte(); b[2 * i + 1] = (chunk[i].toInt() shr 8).toByte() }
                 buffer.write(b)
                 total += n
+                var peak = 0
+                for (i in 0 until n) peak = maxOf(peak, kotlin.math.abs(chunk[i].toInt()))
+                onLevel?.invoke(((20 * log10(peak.coerceAtLeast(1) / 32768.0)) + 60.0).div(60.0).coerceIn(0.0, 1.0).toFloat())
             }
             if (total >= maxSamples) Log.i(TAG, "到达 " + maxSeconds + " 秒上限，自动结束")
             running = false

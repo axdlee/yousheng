@@ -391,7 +391,7 @@ private fun TtsTab(vm: ProbeViewModel) {
             // 线程选择单独一行：与音色下拉同行时 4 线程芯片被挤出屏幕，真机上无法点选
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("线程", style = MaterialTheme.typography.bodySmall)
-                listOf(1, 2, 4).forEach { n ->
+                listOf(1, 2, 4, 6, 8).forEach { n ->
                     FilterChip(selected = threads == n, onClick = { threads = n }, label = { Text(n.toString()) })
                 }
             }

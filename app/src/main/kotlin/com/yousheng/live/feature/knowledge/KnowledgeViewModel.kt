@@ -52,7 +52,19 @@ class KnowledgeViewModel(private val dao: com.yousheng.live.core.data.db.Knowled
         onDone()
     }
 
+    /** AI 起草的模板初稿特征：含「待补充」或以「示例：」开头，必须由主播填成真实内容后才能确认 */
+    fun isTemplateDraft(content: String): Boolean = content.contains("待补充") || content.trimStart().startsWith("示例：")
+
     fun setConfirmed(ids: List<String>, confirmed: Boolean) = viewModelScope.launch {
+        if (confirmed) {
+            val drafts = ids.filter { id -> dao.byId(id)?.content?.let { isTemplateDraft(it) } == true }
+            if (drafts.isNotEmpty()) {
+                val real = ids - drafts.toSet()
+                if (real.isNotEmpty()) dao.setConfirmed(real, true, System.currentTimeMillis())
+                message.value = (if (real.isNotEmpty()) "已确认 " + real.size + " 条；" else "") + "有 " + drafts.size + " 条还是 AI 的模板初稿（含「待补充」），先点「编辑」填成你的真实情况再确认"
+                return@launch
+            }
+        }
         if (ids.isEmpty()) return@launch
         dao.setConfirmed(ids, confirmed, System.currentTimeMillis())
         message.value = if (confirmed) "已确认 " + ids.size + " 条，AI 原创会参考这些事实" else "已取消确认 " + ids.size + " 条"

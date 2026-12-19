@@ -174,8 +174,9 @@ interface QueueDao {
 @Dao
 interface PlayEventDao {
     @Query("SELECT * FROM play_events WHERE sessionId = :sessionId ORDER BY at") fun observeBySession(sessionId: String): Flow<List<PlayEvent>>
-    @Query("SELECT materialId FROM play_events WHERE type = 'SKIP' AND materialId IS NOT NULL GROUP BY materialId HAVING COUNT(*) >= :times") suspend fun repeatedlySkipped(times: Int): List<String>
-    @Query("SELECT m.categoryId AS categoryId, SUM(CASE WHEN e.type = 'SKIP' THEN 1 ELSE 0 END) AS skips, COUNT(*) AS total FROM play_events e JOIN materials m ON m.id = e.materialId WHERE e.type IN ('SKIP','COMPLETE') GROUP BY m.categoryId") suspend fun categorySkipStats(): List<CategorySkipStat>
+    /** 只数用户主动的跳过：系统原因（合成失败/素材不存在/播放错误/为排队命令让位）不算观众不爱听 */
+    @Query("SELECT materialId FROM play_events WHERE type = 'SKIP' AND (note IS NULL OR (note NOT IN ('合成失败','素材不存在','让排队的命令立即生效') AND note NOT LIKE '播放错误%')) AND materialId IS NOT NULL GROUP BY materialId HAVING COUNT(*) >= :times") suspend fun repeatedlySkipped(times: Int): List<String>
+    @Query("SELECT m.categoryId AS categoryId, SUM(CASE WHEN e.type = 'SKIP' AND (e.note IS NULL OR (e.note NOT IN ('合成失败','素材不存在','让排队的命令立即生效') AND e.note NOT LIKE '播放错误%')) THEN 1 ELSE 0 END) AS skips, COUNT(*) AS total FROM play_events e JOIN materials m ON m.id = e.materialId WHERE e.type IN ('SKIP','COMPLETE') GROUP BY m.categoryId") suspend fun categorySkipStats(): List<CategorySkipStat>
     @Query("SELECT * FROM play_events WHERE materialId IS NOT NULL AND type = 'COMPLETE' ORDER BY at DESC LIMIT :limit") suspend fun recentCompletes(limit: Int): List<PlayEvent>
     @Query("DELETE FROM play_events WHERE type = 'SKIP'") suspend fun deleteSkips()
     @Query("DELETE FROM play_events") suspend fun deleteAll()

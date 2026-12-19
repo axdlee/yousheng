@@ -99,7 +99,7 @@ fun ProfileScreen(onBack: () -> Unit, onOpenKnowledge: () -> Unit, onOpenAiSetti
                 YsField(form.audience, { form = form.copy(audience = it) }, "25–40 岁、喜欢手作的上班族", singleLine = false, maxLines = 2, label = "观众是谁")
                 YsField(form.avoid.joinToString("、"), { form = form.copy(avoid = it.split('、', ',', '，').map { s -> s.trim() }.filter { s -> s.isNotEmpty() }) }, "竞品、政治、价格以外的隐私", singleLine = false, maxLines = 2, label = "不要提到的")
                 YsPrimaryButton("保存档案", { vm.save(form) }, enabled = !busy)
-                YsSecondaryButton("恢复默认（葫芦手作）", { vm.resetToDefault() }, enabled = !profile.isDefault)
+                YsSecondaryButton("恢复默认（" + BroadcasterProfile.DEFAULT.topicLine() + "）", { vm.resetToDefault() }, enabled = !profile.isDefault)
                 Text("预览：" + form.personaBlock().replace("\n", " / "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 4, overflow = TextOverflow.Ellipsis)
             }
 

@@ -8,6 +8,7 @@ import com.yousheng.live.core.data.AppGraph
 import com.yousheng.live.core.data.ImportRow
 import com.yousheng.live.core.data.MaterialRepository
 import com.yousheng.live.core.model.ApplyMode
+import com.yousheng.live.core.model.CommandStatus
 import com.yousheng.live.core.model.BlockedMaterial
 import com.yousheng.live.core.model.CommandAction
 import com.yousheng.live.core.model.CommandSource
@@ -135,10 +136,9 @@ class MaterialViewModel(private val repo: MaterialRepository) : ViewModel() {
 
     fun patch(m: Material) { _editor.value = _editor.value.copy(material = m) }
 
-    /** 试听：有会话时立即插播；没有会话返回 0 并提示。 */
+    /** 试听：走试听播放器（不进直播队列、不打断播讲、不计播放次数）；播讲中会先暂停、试完自动继续。 */
     fun preview(m: Material) = viewModelScope.launch {
-        val r: CommandResult? = PlaybackLink.dispatch(Command(CommandAction.INSERT_SEGMENT, CommandSource.UI, ApplyMode.NOW, mapOf("materialId" to m.id, "now" to "true")))
-        _message.emit(r?.message ?: "播放服务未运行，无法试听")
+        _message.emit(PlaybackLink.send(AppGraph.appCtx, Command(CommandAction.PREVIEW, CommandSource.UI, ApplyMode.NOW, mapOf("materialId" to m.id))).message)
     }
 
     suspend fun nearDuplicateGroups(): List<List<Material>> = repo.nearDuplicates(repo.allLive())
@@ -196,8 +196,9 @@ class MaterialViewModel(private val repo: MaterialRepository) : ViewModel() {
     fun randomPreview(n: Int) = viewModelScope.launch {
         val picked = randomPick(n)
         if (picked.isEmpty()) { _message.emit("当前筛选下没有可抽取的素材"); return@launch }
-        val r: CommandResult? = PlaybackLink.dispatch(Command(CommandAction.INSERT_SEGMENT, CommandSource.UI, ApplyMode.NOW, mapOf("materialIds" to picked.joinToString(",") { it.id })))
-        _message.emit("随机抽取 " + picked.size + " 条：" + (r?.message ?: "播放服务未运行"))
+        // 抽取试听走试听播放器（不进直播队列、不打断节目）；播放服务没起来时 send 会自动拉起
+        val r = PlaybackLink.send(AppGraph.appCtx, Command(CommandAction.PREVIEW, CommandSource.UI, ApplyMode.NOW, mapOf("materialId" to picked.joinToString(",") { it.id })))
+        if (r.status != CommandStatus.APPLIED) _message.emit("试听失败：" + r.message)
     }
 
     companion object {

@@ -39,3 +39,7 @@ description: 一加 Ace 3 真机调试流程（无线 adb、亮屏保活、探�
 - logcat 过滤：`logcat -d "YS/:V" "*:S"` 无效（tag 含斜杠），必须 `logcat -d | grep -F "YS/"`；`logcat -G 16M` 重启失效。
 - 夜间外放测试先把媒体音量设 0（`cmd media_session volume --stream 3 --set 0`，原值 10）。
 - POC-06 长跑采样 `scripts/soak-monitor.sh`：ColorOS 的 `dumpsys thermalservice` 没有 Thermal Headroom 字段，播讲位置取 `dumpsys media_session` 的 `position=`（首个，勿取 buffered position），播放态匹配 `state=PLAYING`。
+## 模拟器文字输入（2026-12-19 实测）
+- 模拟器 `YouSheng_Phone` 上 AdbIME 广播（`ADB_INPUT_TEXT` / `ADB_INPUT_B64`）即使 `ime set` 后也不向 Compose 输入框提交文字，不要在这条路上重试。
+- 可用：`adb shell input text 'abc%sdef'`（空格写成 `%s`，仅 ASCII）；多行输入框变高后按钮会下移，先 dump 再按新坐标点。
+- 中文输入链路（提示词、档案、知识库）在模拟器上验证时改用英文/拼音句子验证流程是否跑通，中文质量留到真机手动输入或让用户输入。

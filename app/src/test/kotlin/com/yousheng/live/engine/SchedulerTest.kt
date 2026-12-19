@@ -193,4 +193,22 @@ class SchedulerTest {
         val s4 = scheduler.next(st, pool4, now, "s", 0) as Step.Next
         assertTrue(s4.item.materialId in setOf("a1", "a2"))
     }
+
+    @Test
+    fun 偏好记忆_高跳过率栏目不让位给音乐段() {
+        val a = listOf(mat("a1", "a", 1), mat("a2", "a", 2))
+        val b = listOf(mat("b1", "b", 4))
+        val segs = listOf(ProgramSegment(id = "a1", categoryId = "a", value = 1), ProgramSegment(id = "m", categoryId = "", kind = SegmentKind.MUSIC, value = 4))
+        val st = ScheduleState.of(plan(), segs)
+        // 体验走查 2026-12-19：点「开始」后 craft 因跳过率让位给 4 分钟音乐段，用户听到的是长时间没人说话
+        val pool = MaterialPool(mapOf("a" to a), skipRate = mapOf("a" to 1.0f))
+        val s = scheduler.next(st, pool, now, "s", 0) as Step.Next
+        assertEquals(0, s.item.segmentIndex)
+        assertTrue(s.item.materialId in setOf("a1", "a2"))
+        // 让位时直接跳到让位对象（内容栏目），不先经过中间的音乐段
+        val segs2 = listOf(ProgramSegment(id = "a1", categoryId = "a", value = 1), ProgramSegment(id = "m", categoryId = "", kind = SegmentKind.MUSIC, value = 4), ProgramSegment(id = "b1", categoryId = "b", value = 1))
+        val s2 = scheduler.next(ScheduleState.of(plan(), segs2), MaterialPool(mapOf("a" to a, "b" to b), skipRate = mapOf("a" to 1.0f)), now, "s", 0) as Step.Next
+        assertEquals(2, s2.item.segmentIndex)
+        assertTrue(s2.events.contains(ScheduleEvent.SegmentChanged(0, 2)))
+    }
 }

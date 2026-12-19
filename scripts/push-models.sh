@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 ADB=${ADB:-adb}
 SERIAL="${1:-}"
-if [ -n "$SERIAL" ]; then ADB="$ADB -s $SERIAL"; fi
+if [ -n "$SERIAL" ]; then export ANDROID_SERIAL="$SERIAL"; fi
 PKG="${PKG:-com.yousheng.live.debug}"
 SV="models/downloads/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17"
 [ -d "$SV" ] || { echo "缺少 ${SV}，先运行 scripts/fetch-models.sh"; exit 1; }

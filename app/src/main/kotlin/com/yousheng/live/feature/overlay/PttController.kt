@@ -37,6 +37,9 @@ object PttController {
     val phase: StateFlow<PttPhase> = _phase
     private val _message = MutableStateFlow("")
     val message: StateFlow<String> = _message
+    private val _level = MutableStateFlow(0f)
+    /** 录音电平 0..1（仅 RECORDING 期间更新，其他相位为 0）。 */
+    val level: StateFlow<Float> = _level
     @Volatile private var cancelRequested = false
     @Volatile private var pressing = false
     @Volatile private var releaseRequested = false
@@ -71,6 +74,7 @@ object PttController {
                 val err = withContext(Dispatchers.IO) { rec.start() }
                 if (err != null) { _message.value = err; Log.i(TAG, "start 失败 " + err); return@launch }
                 recorder = rec
+                rec.onLevel = { l -> _level.value = l }
                 if (releaseRequested) {           // 录音就绪前手指已松开：按无声处理，直接恢复
                     recorder = null
                     withContext(Dispatchers.IO) { rec.stop() }
@@ -90,6 +94,7 @@ object PttController {
         if (_phase.value != PttPhase.RECORDING) return
         cancelRequested = true
         _phase.value = PttPhase.IDLE
+        _level.value = 0f
         val rec = recorder
         recorder = null
         scope.launch { withContext(Dispatchers.IO) { rec?.stop() } }
@@ -103,6 +108,7 @@ object PttController {
         if (_phase.value != PttPhase.RECORDING) { if (pressing) releaseRequested = true; return }
         val rec = recorder ?: return
         recorder = null
+        _level.value = 0f
         _phase.value = PttPhase.RECOGNIZING
         _message.value = "识别中…"
         vibrate(context, 20)

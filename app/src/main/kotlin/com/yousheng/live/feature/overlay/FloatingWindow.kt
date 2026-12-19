@@ -2,8 +2,11 @@ package com.yousheng.live.feature.overlay
 
 import android.content.Context
 import android.content.Intent
-import android.graphics.Color
+import android.content.res.ColorStateList
+import android.graphics.Canvas
+import android.graphics.Paint
 import android.graphics.PixelFormat
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.provider.Settings
@@ -14,9 +17,12 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
-import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.content.res.ResourcesCompat
+import com.yousheng.live.R
 import com.yousheng.live.core.data.AppGraph
 import com.yousheng.live.core.model.CommandAction
 import com.yousheng.live.core.model.SessionState
@@ -27,13 +33,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
- * F-19 悬浮窗（TYPE_APPLICATION_OVERLAY，经典 View）：
- * 收起态 56dp 浮球可拖动吸边，单击展开，长按按住说话；展开态给暂停/继续、下一条、我要说话、焕新、快捷风格、只听音乐、音乐开关、按住说话。
+ * F-19 悬浮窗（TYPE_APPLICATION_OVERLAY，经典 View），视觉按 design/float.html「深夜书斋」：
+ * 收起态是 56dp 的「灯」浮球（播放中金色发亮、待命乌木描金、录音中朱红），可拖动吸边，单击展开，长按按住说话；
+ * 展开态：宋体标题 + 直播状态胶囊、灯形播放大钮、下一条 / 我要说、风格 / 纯音乐 / 音乐 / 焕新、按住说话、最近一条命令结果。
  * 不授权浮窗时直接打开系统授权页；主界面与通知栏仍可完整使用。
  */
 object FloatingWindow {
@@ -41,12 +47,19 @@ object FloatingWindow {
     private val _shown = MutableStateFlow(false)
     val shown: MutableStateFlow<Boolean> = _shown
     private var wm: WindowManager? = null
-    private var ball: TextView? = null
+    private var ball: View? = null
+    private var ballCore: ImageView? = null
     private var panel: LinearLayout? = null
-    private var statusText: TextView? = null
+    private var titleText: TextView? = null
+    private var subText: TextView? = null
+    private var livePill: TextView? = null
     private var msgText: TextView? = null
     private var pttButton: TextView? = null
-    private var playButton: TextView? = null
+    private var pttBox: FrameLayout? = null
+    private var wave: WaveView? = null
+    /** 最近 2.8 s 的录音电平（28 根 × 100 ms），面板重建也不丢。 */
+    private val waveHist = FloatArray(WAVE_BARS)
+    private var transport: ImageView? = null
     private var ballParams: WindowManager.LayoutParams? = null
     private var panelParams: WindowManager.LayoutParams? = null
     private var job: Job? = null
@@ -54,7 +67,21 @@ object FloatingWindow {
     private var planIndex = 0
     private var planIds: List<Pair<String, String>> = emptyList()
     private var snap: PlaybackSnapshot = PlaybackSnapshot()
+    private var lastResult = ""
     private val density get() = (ball?.context ?: panel?.context)?.resources?.displayMetrics?.density ?: 3f
+
+    // 「深夜书斋」色板（与 ui/theme 一致；浮窗用经典 View，不经 Compose 主题）
+    private const val INK = 0xFF17140E.toInt()
+    private const val GOLD = 0xFFC9A86A.toInt()
+    private const val GOLD_LIGHT = 0xFFE8B86B.toInt()
+    private const val NIGHT = 0xFF0E0E10.toInt()
+    private const val SURFACE = 0xFF19191C.toInt()
+    private const val SURFACE_2 = 0xFF242428.toInt()
+    private const val TEXT = 0xFFF2EFE9.toInt()
+    private const val MUTED = 0xFFA19C93.toInt()
+    private const val LINE = 0x2EFFFFFF
+    private const val GOLD_SOFT = 0x24C9A86A
+    private const val DANGER = 0xFFD9635B.toInt()
 
     fun canDraw(context: Context) = Settings.canDrawOverlays(context)
 
@@ -74,19 +101,19 @@ object FloatingWindow {
             planIds = AppGraph.plans.observePlans().first().map { it.id to it.name }
         }
         job = scope.launch {
-            combine(PlaybackLink.state, PttController.phase, PttController.message) { s, _, _ -> s }
-                .collect { snap = it; render() }
+            PlaybackLink.state.collect { snap = it; render() }
         }
         job = scope.launch { PttController.phase.collect { render() } }
         job = scope.launch { PttController.message.collect { render() } }
-        job = scope.launch { PlaybackLink.results.collect { r -> msgText?.let { it.text = r.message }; Log.i(TAG, "命令结果 " + r.status + " " + r.message) } }
+        job = scope.launch { PttController.level.collect { l -> if (PttController.phase.value == PttPhase.RECORDING) { System.arraycopy(waveHist, 1, waveHist, 0, waveHist.size - 1); waveHist[waveHist.size - 1] = l; wave?.invalidate() } } }
+        job = scope.launch { PlaybackLink.results.collect { r -> lastResult = r.message; msgText?.text = r.message; Log.i(TAG, "命令结果 " + r.status + " " + r.message) } }
         Log.i(TAG, "浮窗已显示")
     }
 
     fun hide(context: Context) {
         ball?.let { runCatching { wm?.removeView(it) } }
         panel?.let { runCatching { wm?.removeView(it) } }
-        ball = null; panel = null; statusText = null; msgText = null; pttButton = null; playButton = null
+        ball = null; ballCore = null; panel = null; titleText = null; subText = null; livePill = null; msgText = null; pttButton = null; pttBox = null; wave = null; transport = null
         expanded = false
         job?.cancel(); job = null
         _shown.value = false
@@ -101,18 +128,40 @@ object FloatingWindow {
 
     private fun dp(v: Int) = (v * density).toInt()
 
-    private fun circle(color: Int) = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(color) }
+    private fun circle(color: Int, stroke: Int = 0, strokeW: Int = 1) = GradientDrawable().apply {
+        shape = GradientDrawable.OVAL; setColor(color); if (stroke != 0) setStroke(dp(strokeW), stroke)
+    }
 
-    private fun rounded(color: Int, stroke: Int) = GradientDrawable().apply { cornerRadius = dp(16f.toInt()).toFloat(); setColor(color); setStroke(dp(1), stroke) }
+    private fun goldCore() = GradientDrawable().apply {
+        shape = GradientDrawable.OVAL; colors = intArrayOf(GOLD_LIGHT, GOLD); orientation = GradientDrawable.Orientation.TOP_BOTTOM
+    }
 
+    private fun rounded(color: Int, radiusDp: Int, stroke: Int = 0) = GradientDrawable().apply {
+        cornerRadius = dp(radiusDp).toFloat(); setColor(color); if (stroke != 0) setStroke(dp(1), stroke)
+    }
+
+    private fun icon(context: Context, res: Int, sizeDp: Int, tint: Int) = ImageView(context).apply {
+        setImageResource(res); imageTintList = ColorStateList.valueOf(tint)
+        layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp))
+    }
+
+    /** 浮球：外圈 6dp 光晕 + 56dp 灯芯，图标 26dp */
     private fun addBall(context: Context) {
-        val size = dp(56)
-        val b = TextView(context).apply {
-            gravity = Gravity.CENTER; setTextColor(Color.WHITE); setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
-            background = circle(0xFF42664F.toInt()); elevation = dp(4).toFloat(); text = "▶"
+        val core = dp(56)
+        val size = core + dp(12)
+        val inner = ImageView(context).apply {
+            setImageResource(R.drawable.ys_ic_lamp); imageTintList = ColorStateList.valueOf(INK)
+            background = goldCore(); elevation = dp(3).toFloat(); setPadding(dp(15), dp(15), dp(15), dp(15))
+            layoutParams = LinearLayout.LayoutParams(core, core).apply { gravity = Gravity.CENTER }
         }
+        val b = LinearLayout(context).apply {
+            background = circle(GOLD_SOFT)
+            layoutParams = ViewGroup.LayoutParams(size, size)
+            addView(inner)
+        }
+        ballCore = inner
         val metrics = context.resources.displayMetrics
-        val params = overlayParams(metrics.widthPixels - size - dp(8), metrics.heightPixels / 3, size, size)
+        val params = overlayParams(metrics.widthPixels - size - dp(2), metrics.heightPixels / 3, size, size)
         ballParams = params
         var downX = 0f; var downY = 0f; var startX = 0; var startY = 0; var moved = false; var ptt = false
         val slop = dp(8)
@@ -158,71 +207,127 @@ object FloatingWindow {
 
     private fun toggleExpand() { if (expanded) collapse() else ballParams?.let { expand(ball!!.context, it.x, it.y) } }
 
+    private fun text(context: Context, sizeSp: Float, color: Int, serif: Boolean = false, maxLines: Int = 2) = TextView(context).apply {
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp); setTextColor(color); this.maxLines = maxLines
+        if (serif) typeface = ResourcesCompat.getFont(context, R.font.ys_serif) ?: Typeface.SERIF
+    }
+
+    /** 胶囊按钮：图标（金线稿）+ 文字，44dp / 小号 40dp */
+    private fun pillBtn(context: Context, label: String, iconRes: Int, small: Boolean = false, onClick: () -> Unit) = TextView(context).apply {
+        text = label; gravity = Gravity.CENTER
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, if (small) 12f else 13f); setTextColor(TEXT)
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        val ic = context.getDrawable(iconRes)?.mutate()?.also { it.setTint(GOLD) }
+        val s = dp(if (small) 14 else 18)
+        ic?.setBounds(0, 0, s, s)
+        setCompoundDrawablesRelative(ic, null, null, null)
+        compoundDrawablePadding = dp(if (small) 4 else 6)
+        background = rounded(SURFACE_2, if (small) 20 else 22, LINE)
+        minHeight = dp(if (small) 40 else 44); minimumHeight = minHeight
+        setPadding(dp(if (small) 6 else 10), 0, dp(if (small) 6 else 10), 0)
+        isSingleLine = true; ellipsize = android.text.TextUtils.TruncateAt.END
+        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(if (small) 5 else 6) }
+        setOnClickListener { onClick() }
+    }
+
     private fun expand(context: Context, x: Int, y: Int) {
         if (panel != null) return
         val metrics = context.resources.displayMetrics
         val width = minOf(metrics.widthPixels - dp(24), dp(340))
         val p = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            background = rounded(0xFFF7F5EF.toInt(), 0xFF42664F.toInt())
-            setPadding(dp(12), dp(10), dp(12), dp(12)); elevation = dp(6).toFloat()
+            background = rounded(SURFACE, 20, LINE)
+            setPadding(dp(16), dp(14), dp(16), dp(16)); elevation = dp(10).toFloat()
         }
-        fun label(text: String, size: Float = 14f, color: Int = 0xFF30473A.toInt()) = TextView(context).apply {
-            this.text = text; setTextSize(TypedValue.COMPLEX_UNIT_SP, size); setTextColor(color); maxLines = 2
-            setPadding(0, dp(2), 0, dp(6))
+        // 头部：宋体标题 + 说明 / 直播状态胶囊 / 收起
+        val head = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.TOP }
+        val headCol = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
-        fun btn(text: String, onClick: () -> Unit) = Button(context).apply {
-            this.text = text; textSize = 13f; isAllCaps = false; minWidth = 0; minimumWidth = 0; minHeight = dp(44); minimumHeight = dp(44)
-            setPadding(dp(6), 0, dp(6), 0)
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) }
-            setOnClickListener { onClick() }
+        titleText = text(context, 16f, TEXT, serif = true).apply { setPadding(0, 0, 0, dp(4)) }
+        subText = text(context, 12f, MUTED)
+        headCol.addView(titleText); headCol.addView(subText)
+        head.addView(headCol)
+        livePill = TextView(context).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f); setTextColor(GOLD); typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setPadding(dp(9), dp(3), dp(9), dp(3)); background = rounded(GOLD_SOFT, 12)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(8); topMargin = dp(1) }
         }
-        statusText = label("", 15f)
-        p.addView(statusText)
-        val row1 = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-        playButton = btn(if (snap.phase == SessionState.PLAYING) "⏸ 暂停" else "▶ 继续") {
-            PlaybackLink.dispatchBlocking(if (snap.phase == SessionState.PLAYING) CommandAction.PAUSE else CommandAction.RESUME)
+        head.addView(livePill)
+        val close = icon(context, R.drawable.ys_ic_close, 32, MUTED).apply {
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            layoutParams = LinearLayout.LayoutParams(dp(32), dp(32)).apply { marginStart = dp(4); topMargin = dp(-2); marginEnd = dp(-8) }
+            setOnClickListener { collapse() }
         }
-        row1.addView(playButton)
-        row1.addView(btn("⏭ 下一条") { PlaybackLink.dispatchBlocking(CommandAction.SKIP_ITEM) })
-        row1.addView(btn("🎙 我要说") { PlaybackLink.dispatchBlocking(CommandAction.HUMAN_TAKEOVER) })
-        row1.addView(btn("✨ 焕新") { PlaybackLink.dispatchBlocking(CommandAction.REFRESH, mapOf("mode" to "light")) })
-        p.addView(row1)
+        head.addView(close)
+        p.addView(head, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(12) })
+
+        // 主行：灯形播放大钮 + 下一条 / 我要说
+        val row1 = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        transport = ImageView(context).apply {
+            background = goldCore(); elevation = dp(2).toFloat(); setPadding(dp(16), dp(16), dp(16), dp(16))
+            imageTintList = ColorStateList.valueOf(INK)
+            layoutParams = LinearLayout.LayoutParams(dp(56), dp(56)).apply { marginEnd = dp(10) }
+            setOnClickListener {
+                PlaybackLink.dispatchBlocking(if (snap.phase == SessionState.PLAYING || snap.phase == SessionState.MUSIC_ONLY || snap.phase == SessionState.SILENCE) CommandAction.PAUSE else CommandAction.RESUME)
+            }
+        }
+        row1.addView(transport)
+        row1.addView(pillBtn(context, "下一条", R.drawable.ys_ic_next) { PlaybackLink.dispatchBlocking(CommandAction.SKIP_ITEM) })
+        row1.addView(pillBtn(context, "我要说", R.drawable.ys_ic_mic) { PlaybackLink.dispatchBlocking(CommandAction.HUMAN_TAKEOVER) })
+        p.addView(row1, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) })
+
+        // 次行：风格 / 纯音乐 / 音乐 / 焕新
         val row2 = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-        row2.addView(btn("🎭 风格") {
-            if (planIds.isEmpty()) return@btn
+        row2.addView(pillBtn(context, "风格", R.drawable.ys_ic_palette, small = true) {
+            if (planIds.isEmpty()) return@pillBtn
             planIndex = (planIndex + 1) % planIds.size
             PlaybackLink.dispatchBlocking(CommandAction.SET_PRESET, mapOf("id" to planIds[planIndex].first))
             msgText?.text = "切换方案：" + planIds[planIndex].second
         })
-        row2.addView(btn("🎵 只听音乐") { PlaybackLink.dispatchBlocking(CommandAction.MUSIC_ONLY, mapOf("minutes" to "5")) })
-        row2.addView(btn("🔊 音乐") {
+        row2.addView(pillBtn(context, "纯音乐", R.drawable.ys_ic_music_note, small = true) { PlaybackLink.dispatchBlocking(CommandAction.MUSIC_ONLY, mapOf("minutes" to "5")) })
+        row2.addView(pillBtn(context, "底乐", R.drawable.ys_ic_volume, small = true) {
             val mute = snap.musicVolume > 0f
             PlaybackLink.dispatchBlocking(CommandAction.SET_VOLUME, if (mute) mapOf("channel" to "music", "value" to "0") else mapOf("channel" to "music", "value" to "20"))
             msgText?.text = if (mute) "音乐已静音" else "音乐已恢复"
         })
-        row2.addView(btn("✕") { collapse() })
-        p.addView(row2)
-        pttButton = TextView(context).apply {
-            text = "按住说话（上滑取消）"; gravity = Gravity.CENTER; setTextColor(Color.WHITE); setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-            background = rounded(0xFF42664F.toInt(), 0xFF42664F.toInt())
-            setPadding(0, dp(16), 0, dp(16))
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) }
+        row2.addView(pillBtn(context, "焕新", R.drawable.ys_ic_sparkle, small = true) { PlaybackLink.dispatchBlocking(CommandAction.REFRESH, mapOf("mode" to "light")) }.also { it.layoutParams = (it.layoutParams as LinearLayout.LayoutParams).apply { marginEnd = 0 } })
+        p.addView(row2, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(12) })
+
+        // 按住说话
+        pttBox = FrameLayout(context).apply { background = rounded(GOLD_SOFT, 24, GOLD); minimumHeight = dp(48) }
+        wave = WaveView(context, waveHist).apply {
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(22)).apply { gravity = Gravity.CENTER; marginStart = dp(56); marginEnd = dp(16) }
         }
+        pttBox!!.addView(wave)
+        pttButton = TextView(context).apply {
+            text = "按住说话 · 上滑取消"; gravity = Gravity.CENTER; setTextColor(GOLD); setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            context.getDrawable(R.drawable.ys_ic_mic)?.mutate()?.also { it.setTint(GOLD); it.setBounds(0, 0, dp(20), dp(20)); setCompoundDrawablesRelative(it, null, null, null) }
+            compoundDrawablePadding = dp(8)
+            setPadding(0, 0, 0, 0); minHeight = dp(48); minimumHeight = dp(48)
+            layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
+        }
+        pttBox!!.addView(pttButton)
         var pttDownY = 0f
         pttButton!!.setOnTouchListener { v, ev ->
             when (ev.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { pttDownY = ev.rawY; v.alpha = 0.8f; PttController.press(context); true }
+                MotionEvent.ACTION_DOWN -> { pttDownY = ev.rawY; v.alpha = 0.7f; PttController.press(context); true }
                 MotionEvent.ACTION_MOVE -> { if (ev.rawY < pttDownY - dp(120)) PttController.requestCancel(context); true }
                 MotionEvent.ACTION_UP -> { v.alpha = 1f; PttController.release(context); true }
                 MotionEvent.ACTION_CANCEL -> { v.alpha = 1f; PttController.requestCancel(context); true }
                 else -> false
             }
         }
-        p.addView(pttButton)
-        msgText = label("", 13f, 0xFF42664F.toInt()).apply { minHeight = dp(20) }
+        p.addView(pttBox, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(10) })
+
+        // 最近一条命令结果
+        msgText = text(context, 12f, GOLD, maxLines = 3).apply { minHeight = dp(18) }
         p.addView(msgText)
-        val params = overlayParams(x.coerceIn(dp(4), metrics.widthPixels - width - dp(4)), y.coerceIn(dp(4), metrics.heightPixels / 2), width, ViewGroup.LayoutParams.WRAP_CONTENT)
+
+        val params = overlayParams(x.coerceIn(dp(12), metrics.widthPixels - width - dp(12)), y.coerceIn(dp(4), metrics.heightPixels / 2), width, ViewGroup.LayoutParams.WRAP_CONTENT)
         panelParams = params
         panel = p
         wm?.addView(p, params)
@@ -233,7 +338,7 @@ object FloatingWindow {
 
     private fun collapse() {
         panel?.let { runCatching { wm?.removeView(it) } }
-        panel = null; statusText = null; msgText = null; pttButton = null; playButton = null
+        panel = null; titleText = null; subText = null; livePill = null; msgText = null; pttButton = null; pttBox = null; wave = null; transport = null
         ball?.visibility = View.VISIBLE
         expanded = false
     }
@@ -241,26 +346,78 @@ object FloatingWindow {
     private fun render() {
         val s = snap
         val phase = PttController.phase.value
+        val playing = s.phase == SessionState.PLAYING || s.phase == SessionState.MUSIC_ONLY || s.phase == SessionState.SILENCE
+        val active = s.phase != SessionState.IDLE && s.phase != SessionState.STOPPED
         ball?.let { b ->
-            val playing = s.phase == SessionState.PLAYING
-            b.background = circle(if (phase != PttPhase.IDLE) 0xFFB3261E.toInt() else if (playing) 0xFF42664F.toInt() else 0xFF8A8F86.toInt())
-            b.text = when { phase == PttPhase.RECORDING -> "●"; phase == PttPhase.RECOGNIZING -> "…"; playing -> "▶"; else -> "⏸" }
+            val (core, halo, tint, iconRes) = when {
+                phase == PttPhase.RECORDING || phase == PttPhase.RECOGNIZING -> Quad(DANGER, 0x2ED9635B, INK, R.drawable.ys_ic_mic)
+                playing -> Quad(0, GOLD_SOFT, INK, R.drawable.ys_ic_lamp)
+                else -> Quad(SURFACE_2, 0, GOLD, R.drawable.ys_ic_lamp)
+            }
+            b.background = circle(halo)
+            ballCore?.let { c ->
+                c.background = if (core == 0) goldCore() else circle(core, if (core == SURFACE_2) LINE else 0)
+                c.imageTintList = ColorStateList.valueOf(tint)
+                c.setImageResource(iconRes)
+                c.alpha = if (phase == PttPhase.RECOGNIZING) 0.6f else 1f
+            }
         }
         val title = when {
-            s.phase == SessionState.IDLE -> "未开始"
+            s.phase == SessionState.IDLE -> "点灯，开始播讲"
+            s.phase == SessionState.STOPPED -> "播讲已结束"
             s.phase == SessionState.TAKEOVER -> "真人接管中 · " + s.title
             s.title.isNotEmpty() -> s.title
-            else -> s.planName.ifEmpty { "未开始" }
+            else -> s.planName.ifEmpty { "点灯，开始播讲" }
         }
-        statusText?.text = title + (if (s.subtitle.isNotBlank()) "\n" + s.subtitle else "") + (if (s.status.isNotBlank()) "\n" + s.status else "")
-        playButton?.text = if (s.phase == SessionState.PLAYING) "⏸ 暂停" else "▶ 继续"
+        titleText?.text = title
+        val sub = listOf(s.planName, s.subtitle).filter { it.isNotBlank() }.distinct().joinToString(" · ")
+        subText?.text = sub
+        subText?.visibility = if (sub.isBlank()) View.GONE else View.VISIBLE
+        livePill?.text = when { playing -> "直播中"; active -> "暂停中"; else -> "待命" }
+        livePill?.setTextColor(if (playing) GOLD else MUTED)
+        livePill?.background = rounded(if (playing) GOLD_SOFT else SURFACE_2, 12)
+        transport?.setImageResource(if (playing) R.drawable.ys_ic_pause else R.drawable.ys_ic_play)
+        transport?.contentDescription = if (playing) "暂停" else "继续"
         pttButton?.let { b ->
-            val enabled = phase == PttPhase.IDLE
-            b.alpha = if (enabled) 1f else 0.6f
-            b.text = when (phase) { PttPhase.RECORDING -> "● 录音中，上滑取消"; PttPhase.RECOGNIZING -> "识别中…"; else -> "按住说话（上滑取消）" }
+            val idle = phase == PttPhase.IDLE
+            b.alpha = if (idle) 1f else 0.85f
+            // 录音中：文字让位给波形，只留左侧麦克风图标；无障碍用 contentDescription 说明状态
+            val recording = phase == PttPhase.RECORDING
+            b.text = when { recording -> ""; phase == PttPhase.RECOGNIZING -> "识别中…"; else -> "按住说话 · 上滑取消" }
+            b.gravity = if (recording) Gravity.START or Gravity.CENTER_VERTICAL else Gravity.CENTER
+            b.setPaddingRelative(if (recording) dp(16) else 0, 0, 0, 0)
+            b.contentDescription = if (recording) "录音中，上滑取消" else b.text
+            val rec = phase != PttPhase.IDLE
+            b.setTextColor(if (rec) TEXT else GOLD)
+            pttBox?.background = rounded(if (rec) 0x38D9635B else GOLD_SOFT, 24, if (rec) DANGER else GOLD)
+            b.setCompoundDrawableTintList(ColorStateList.valueOf(if (rec) TEXT else GOLD))
+            wave?.visibility = if (recording) View.VISIBLE else View.GONE
+            if (phase != PttPhase.RECORDING) waveHist.fill(0f)
         }
-        if (phase != PttPhase.RECORDING) msgText?.text = PttController.message.value
+        if (phase != PttPhase.RECORDING) msgText?.text = PttController.message.value.ifBlank { lastResult }
     }
 
+    private data class Quad(val core: Int, val halo: Int, val tint: Int, val icon: Int)
+
+    /** 按住说话条里的电平波形：28 根圆头竖线，从右往左推进，旧样本渐隐。 */
+    private class WaveView(context: Context, private val hist: FloatArray) : View(context) {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xE6F2EFE9.toInt(); strokeCap = Paint.Cap.ROUND }
+        override fun onDraw(c: Canvas) {
+            val d = resources.displayMetrics.density
+            paint.strokeWidth = 2.5f * d
+            val n = hist.size
+            val gap = width.toFloat() / n
+            val mid = height / 2f
+            val minH = 3f * d
+            for (i in 0 until n) {
+                val h = minH + hist[i] * (height - minH)
+                paint.alpha = (90 + 165f * (i + 1) / n).toInt()
+                val x = gap * (i + 0.5f)
+                c.drawLine(x, mid - h / 2, x, mid + h / 2, paint)
+            }
+        }
+    }
+
+    private const val WAVE_BARS = 28
     private const val TAG = "YS/Float"
 }

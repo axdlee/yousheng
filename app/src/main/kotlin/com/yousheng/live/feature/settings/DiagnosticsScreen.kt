@@ -72,7 +72,8 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
     val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     val outputs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).mapNotNull { d -> when (d.type) { AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "扬声器"; AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_USB_HEADSET -> "有线耳机"; AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLE_HEADSET -> "蓝牙"; AudioDeviceInfo.TYPE_USB_DEVICE -> "USB"; else -> null } }.distinct()
     val recordings = am.activeRecordingConfigurations
-    val cpuFreq = runCatching { (0 until 8).mapNotNull { File("/sys/devices/system/cpu/cpu" + it + "/cpufreq/scaling_cur_freq").takeIf { f -> f.exists() }?.readText()?.trim()?.toIntOrNull() } }.getOrDefault(emptyList())
+    // 模拟器等读不到 cpufreq 时为 0/空，显示「—」而不是误导性的 0 MHz
+    val cpuFreq = runCatching { (0 until 8).mapNotNull { File("/sys/devices/system/cpu/cpu" + it + "/cpufreq/scaling_cur_freq").takeIf { f -> f.exists() }?.readText()?.trim()?.toIntOrNull() } }.getOrDefault(emptyList()).filter { it > 0 }
     val pss = Debug.getPss() / 1024
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { refresh++ }
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
@@ -89,10 +90,10 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
                     Item("麦克风权限", if (mic) "已授权" else "未授权", mic) { launcher.launch(Manifest.permission.RECORD_AUDIO) }
                     Item("悬浮窗权限", if (overlay) "已授权" else "未授权", overlay) { ctx.startActivity(android.content.Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, android.net.Uri.parse("package:" + ctx.packageName)).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
                     Item("电池优化白名单", if (batteryOk) "已忽略电池优化" else "受限制（ColorOS 可能冻结后台）", batteryOk) { ctx.startActivity(android.content.Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, android.net.Uri.parse("package:" + ctx.packageName)).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
-                    Item("播放服务", if (snap.phase != SessionState.IDLE) "运行中 · " + snap.phase else "未运行", snap.phase != SessionState.IDLE)
+                    Item("播放服务", if (snap.phase != SessionState.IDLE) "运行中 · " + snap.phase else "待命（点「开始」或试听时自动启动）", true)
                     Item("音频输出", outputs.joinToString("/").ifEmpty { "未知" }, true)
                     Item("当前录音会话数", recordings.size.toString() + (if (recordings.isEmpty()) "（待机麦克风占用 0）" else "（有 App 在用麦克风）"), recordings.isEmpty())
-                    Item("温控状态", thermalStatus(thermal) + "  CPU " + (cpuFreq.maxOrNull()?.let { it / 1000 }?.toString() ?: "?") + " MHz", thermal < 3)
+                    Item("温控状态", thermalStatus(thermal) + "  CPU " + (cpuFreq.maxOrNull()?.let { (it / 1000).toString() } ?: "—") + (if (cpuFreq.isEmpty()) "" else " MHz"), thermal < 3)
                     Item("内存", "PSS " + pss + " MB", true)
                     Item("库存", "已就绪 " + snap.stockReadyMin + " 分钟 / 目标 " + snap.stockTargetMin + " 分钟", snap.stockReadyMin >= snap.stockTargetMin)
                     Item("AI 生成", if (active > 0) active.toString() + " 个任务进行中" else "空闲", true, divider = false)
@@ -105,7 +106,8 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
             }
             YsSectionLabel("运行日志（最近 200 行，已脱敏）")
             YsCard {
-                Column(Modifier.fillMaxWidth()) { lines.forEach { LogLine(it) } }
+                // 设计稿 .logs：行距 6
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) { lines.forEach { LogLine(it) } }
             }
         }
     }
@@ -133,7 +135,7 @@ private fun LogLine(line: String) {
     val text = if (p == null) AnnotatedString(line, SpanStyle(color = cs.onSurfaceVariant)) else buildAnnotatedString {
         withStyle(SpanStyle(color = cs.onSurfaceVariant)) { append(p.first); append("  ") }
         withStyle(SpanStyle(color = GoldPrimary, fontWeight = FontWeight.Medium)) { append(p.second) }
-        withStyle(SpanStyle(color = if (ErrorWords.any { p.third.contains(it) }) cs.error else cs.onSurface)) { append(" "); append(p.third) }
+        withStyle(SpanStyle(color = if (ErrorWords.any { p.third.contains(it) }) cs.error else cs.onSurfaceVariant)) { append(" "); append(p.third) }
     }
     Text(text, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace, lineHeight = 19.sp))
 }

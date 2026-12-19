@@ -142,9 +142,12 @@ private fun EditDialog(item: KnowledgeItem, vm: KnowledgeViewModel) {
                     Checkbox(checked = confirmed, onCheckedChange = { confirmed = it })
                     Text("已确认是事实（进入 AI 生成参考）", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
                 }
+                if (confirmed && vm.isTemplateDraft(content)) Text(
+                    "这条还是 AI 的模板初稿（含「待补充」/「示例：」），把你的真实情况填进去再勾确认", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error,
+                )
             }
         },
-        confirmButton = { TextAction("保存", { vm.save(title, content, category, confirmed) {} }, enabled = title.isNotBlank() && content.isNotBlank()) },
+        confirmButton = { TextAction("保存", { vm.save(title, content, category, confirmed) {} }, enabled = title.isNotBlank() && content.isNotBlank() && !(confirmed && vm.isTemplateDraft(content))) },
         dismissButton = { TextAction("取消", { vm.cancel() }, color = MaterialTheme.colorScheme.onSurface) },
     )
 }

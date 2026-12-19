@@ -4,6 +4,7 @@ import com.yousheng.live.core.data.PlanCodec
 import com.yousheng.live.core.data.TextNormalizer
 import com.yousheng.live.core.model.AiCallLog
 import com.yousheng.live.core.model.GeneratedItem
+import com.yousheng.live.core.model.GeneratedSegment
 import com.yousheng.live.core.model.GenerationRequest
 import com.yousheng.live.core.model.GenerationResponse
 import com.yousheng.live.core.model.Material
@@ -19,6 +20,9 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonObject
 import java.util.UUID
 
@@ -34,10 +38,10 @@ object CategoryDirections {
     private fun dir(label: String, emotion: String, pace: Float, style: String, technique: String, group: String) =
         CategoryDirection(label, SoundDelivery(emotion, 0.6f, style, pace), technique, group)
 
-    private const val POETRY = "古诗与名句"
-    private const val JOKE = "笑话与谜题"
-    private const val FACT = "历史 / 工艺 / 商品"
-    private const val STORY = "故事 / 感悟 / 双人对话"
+    const val POETRY = "古诗与名句"
+    const val JOKE = "笑话与谜题"
+    const val FACT = "历史 / 工艺 / 商品"
+    const val STORY = "故事 / 感悟 / 双人对话"
 
     val byCategory: Map<String, CategoryDirection> = mapOf(
         "poetry" to dir("古典诗词", "典雅沉静", 0.9f, "舒缓", "韵律断句、留白；原文锁定不改，AI 仅赏析", POETRY),
@@ -87,7 +91,9 @@ class ContentGenerator(
         onCall: (AiCallLog) -> Unit = {},
     ): Result {
         val (system, user) = buildPrompt(req, recentTitles)
-        val root = client.chatJson(config, system, user, "generate:" + req.categoryId, config.model, maxOutputTokens = maxOf(config.maxOutputTokens, 600 + 1600 * req.count), onCall = onCall)
+        // 解读式播讲稿一次要写 3 条 150–600 字，glm-5.4 实测常超过 60 s（模拟器 2026-12-19 三次 60 s 超时）；后台补货不怕慢，只怕白白重试
+        val genCfg = config.copy(timeoutSec = maxOf(config.timeoutSec, 240))
+        val root = client.chatJson(genCfg, system, user, "generate:" + req.categoryId, config.model, maxOutputTokens = maxOf(config.maxOutputTokens, 600 + 2600 * req.count), onCall = onCall)
         return parse(req, root.toString(), existing)
     }
 
@@ -96,7 +102,7 @@ class ContentGenerator(
         val constraint = CategoryDirections.constraints[d.constraintGroup] ?: ""
         val system = """你是家庭直播间的「AI 主播」编剧兼语音导演，为栏目「${d.label}」创作可直接朗读的中文口播内容，并同时给出声音剧本（SoundScript）。
 硬性要求：
-1. 只输出一个 JSON 对象：{"schemaVersion":1,"items":[...]}，items 条数为 ${req.count}。每条 item 字段：title, displayText, speechText, tags[], emotion, estimatedSeconds, segments[], factClaims[], soundScript{}。
+1. 只输出一个 JSON 对象：{"schemaVersion":1,"items":[...]}，items 必须恰好 ${req.count} 条、每条 speechText 150–600 字，不要因为篇幅只写一条或把几首诗合成一条。每条 item 字段：title, displayText, speechText, tags[], emotion, estimatedSeconds, segments[], factClaims[], soundScript{}。
 2. speechText 是朗读原文：口语化、有温度、不输出冗长 AI 腔；不要 Markdown、括号说明或舞台提示写进正文，情绪、重读、停顿只放在 segments 与 soundScript 里。
 3. 区分三类内容：可信事实（factClaims 只写确有其事的内容，来源不足就不写）、参考风格（referenceExamples 只借鉴语气与节奏，禁止复制或近似改写）、待生成内容。
 4. 禁止：冒名引文、虚假商品承诺、低俗/歧视、内容重复、假装读取观众评论。
@@ -123,6 +129,14 @@ doubleSpeaker 栏目（双人对话）必须在 segments 里给 speaker（如「
         return "- 与「" + t.joinToString("、") + "」有自然关联时，用比喻或类比轻轻带过去，不牵强；没有关联就不要硬靠。"
     }
 
+    /** 素材来源（锚点）按栏目类型区分：非诗词栏目的感悟/故事以生活事件为锚，诗词只能点缀（2026-12-19 模拟器实测 flash 在「生活感悟」也整条围绕一首诗写） */
+    private fun anchorLine(req: GenerationRequest): String = when (CategoryDirections.of(req.categoryId).constraintGroup) {
+        CategoryDirections.POETRY -> "- 素材来源：以一首诗或一句名句为锚，围绕它展开。"
+        CategoryDirections.JOKE -> "- 素材来源：生活里的小尴尬、工作趣事、观众可能问的问题；不要围绕诗词写。"
+        CategoryDirections.FACT -> "- 素材来源：主播确认过的事实与经历；没有事实支撑就写经历型感悟，不围绕诗词写。"
+        else -> "- 素材来源：以生活事件、工作处境、家庭、直播间里的人、主播自己的经历为锚；诗词名句最多点缀一句，不要整条围绕一首诗或一位古人展开。"
+    }
+
     /** 解读式播讲规则（用户 2026-12-19 方向调整）：不朗读，像专业解读主播一样带着自己的理解讲给成年观众。 */
     fun interpretBlock(req: GenerationRequest): String {
         val sb = StringBuilder(
@@ -130,6 +144,7 @@ doubleSpeaker 栏目（双人对话）必须在 segments 里给 speaker（如「
             "- 开场 1–2 句先把人拉进来：一个画面、一个反差或一个问题；严禁「先读全文、再逐句解释」的模板，也不要报幕式地说「今天给大家讲…」。\n" +
             "- 用自己的理解把作品和现实生活连起来：工作、家庭、中年心境、手上的活、直播间里的人；接地气、有画面、让人感同身受；可以浅白也可以深一点，但不说教、不故作高深、不堆术语。\n" +
             (req.topicsLine()) + "\n" +
+            anchorLine(req) + "\n" +
             "- 诗词类：原作只挑最打动人的关键句嵌入讲解，不全文背诵；面向成年人，重意境、感悟与美；不要挑妇孺皆知的篇目来凑数。\n" +
             "- 全程有情绪起伏与语气：segments 按语义切句（一句一段）；soundScript.segments 给每句 emotion（中性/高兴/悲伤/愤怒/恐惧/厌恶/惊讶）、emphasis（要重读的词）、paralinguistic（sigh / breath / laughter，少用）、pause；语气词（啊、呢、吧、你猜、说真的）自然出现，不刻意。\n" +
             "- 开头、中段、结尾各放一句「拉住观众」的话：提问、共情或邀请留言（如「你有没有过这种时候」），不假装看到评论。\n" +
@@ -144,7 +159,13 @@ doubleSpeaker 栏目（双人对话）必须在 segments 里给 speaker（如「
     /** 逐条校验并转成素材草稿；哈希与指纹按 MaterialRepository.save 同一口径先算好，便于批内去重。 */
     fun parse(req: GenerationRequest, raw: String, existing: List<Material>): Result {
         val resp = try { json.decodeFromString(GenerationResponse.serializer(), raw) } catch (e: Exception) {
-            return Result(emptyList(), listOf("" to "JSON 解析失败：" + LlmClient.redact(e.message)))
+            // 严格反序列化失败（常见：模型把 factClaims/tags 的字符串写成对象、数字写成字符串）→ 逐条宽松解析，不让一条坏字段拖垮整批
+            val items = try { json.parseToJsonElement(raw).jsonObject["items"]?.jsonArray } catch (e2: Exception) { null }
+                ?: return Result(emptyList(), listOf("" to "JSON 解析失败：" + LlmClient.redact(e.message)))
+            val lenient = items.mapNotNull { el -> (el as? JsonObject)?.let { lenientItem(it) } }
+            if (lenient.isEmpty()) return Result(emptyList(), listOf("" to "JSON 解析失败：" + LlmClient.redact(e.message)))
+            AiLog.log("generate:" + req.categoryId + " 严格解析失败已逐条宽松恢复 items=" + lenient.size + "/" + items.size + " 原因=" + LlmClient.redact(e.message?.take(120)))
+            GenerationResponse(schemaVersion = 1, items = lenient)
         }
         val d = CategoryDirections.of(req.categoryId)
         val range = Regex("(\\d+)\\s*[-–~]\\s*(\\d+)").find(req.lengthRange)?.let { m -> m.groupValues[1].toInt() to m.groupValues[2].toInt() }
@@ -163,6 +184,25 @@ doubleSpeaker 栏目（双人对话）必须在 segments 里给 speaker（如「
             accepted += mat
         }
         return Result(accepted, rejected)
+    }
+
+    /** 宽松取字段：字符串数组里的对象取 claim/text/content/fact/value 之一；标量一律转字符串；不合规的字段跳过而不是报错。 */
+    private fun lenientItem(o: JsonObject): GeneratedItem {
+        fun str(k: String): String = o[k]?.let { c -> (c as? JsonPrimitive)?.contentOrNull ?: c.toString() } ?: ""
+        fun strs(k: String): List<String> = (o[k] as? JsonArray)?.mapNotNull { el ->
+            when (el) {
+                is JsonPrimitive -> el.contentOrNull
+                is JsonObject -> listOf("claim", "text", "content", "fact", "value", "name").firstNotNullOfOrNull { key -> (el[key] as? JsonPrimitive)?.contentOrNull }
+                else -> null
+            } }?.filter { it.isNotBlank() } ?: emptyList()
+        val segments = (o["segments"] as? JsonArray)?.mapNotNull { el -> (el as? JsonObject)?.let { GeneratedSegment(it["speaker"]?.let { c -> (c as? JsonPrimitive)?.contentOrNull } ?: "主播", (it["text"] as? JsonPrimitive)?.contentOrNull ?: return@let null, (it["pauseAfterMs"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull() ?: 0) } } ?: emptyList()
+        val script = (o["soundScript"] as? JsonObject)?.let { ss -> runCatching { json.decodeFromJsonElement(SoundScript.serializer(), ss) }.getOrNull() }
+        return GeneratedItem(
+            title = str("title"), displayText = str("displayText"), speechText = str("speechText"),
+            tags = strs("tags"), origin = str("origin").ifBlank { "ai" }, emotion = str("emotion"),
+            estimatedSeconds = str("estimatedSeconds").toDoubleOrNull()?.toInt() ?: 0,
+            sourceRefs = strs("sourceRefs"), segments = segments, factClaims = strs("factClaims"), soundScript = script,
+        )
     }
 
     private fun validate(item: GeneratedItem, req: GenerationRequest, range: Pair<Int, Int>?, hashes: Set<String>, sigs: List<Long>): String? {

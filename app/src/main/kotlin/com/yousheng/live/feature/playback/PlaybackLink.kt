@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import androidx.core.content.ContextCompat
 import com.yousheng.live.core.model.SessionState
+import com.yousheng.live.core.data.AppGraph
 import com.yousheng.live.engine.command.Command
 import com.yousheng.live.engine.command.CommandDispatcher
 import com.yousheng.live.engine.command.CommandResult
@@ -58,9 +59,25 @@ object PlaybackLink {
 
     suspend fun dispatch(c: Command): CommandResult? = dispatcher.value?.dispatch(c)?.also { emitResult(it) }
 
-    /** 非挂起上下文（按钮回调）投递：有服务才投，没服务静默忽略。 */
+    /**
+     * UI 投递入口：服务没在跑就先把它拉起来（只预加载引擎，不开会话），最多等 4 秒再投递。
+     * 永远返回结果而不返回 null——页面不该再出现「播放服务未运行」。
+     */
+    suspend fun send(context: Context, c: Command): CommandResult {
+        if (dispatcher.value == null) {
+            runCatching { prepare(context) }
+            val t0 = android.os.SystemClock.uptimeMillis()
+            while (dispatcher.value == null && android.os.SystemClock.uptimeMillis() - t0 < 4_000) kotlinx.coroutines.delay(100)
+        }
+        val r = dispatcher.value?.dispatch(c)
+            ?: CommandResult(c.id, com.yousheng.live.core.model.CommandStatus.FAILED, "播放服务没能启动：请回到首页点一次「开始」，再到「运行诊断」看日志")
+        emitResult(r)
+        return r
+    }
+
+    /** 非挂起上下文（浮窗/通知按钮）投递：同样自动拉起服务。 */
     fun dispatchBlocking(action: com.yousheng.live.core.model.CommandAction, args: Map<String, String> = emptyMap()) {
-        dispatcher.value?.let { d -> kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main.immediate).launch { d.dispatch(Command(action, CommandSource.UI, args = args))?.also { emitResult(it) } } }
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main.immediate).launch { send(AppGraph.appCtx, Command(action, CommandSource.UI, args = args)) }
     }
 
     /** 启动播讲：前台服务由 Media3 在播放开始后自动提升。 */

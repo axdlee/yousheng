@@ -103,8 +103,9 @@ fun AiSettingsScreen(onBack: () -> Unit, vm: AiSettingsViewModel = viewModel(fac
 
     // 服务商预设：技术小白只填 Key；端点与模型名已用真实 Key 验证（GLM）或为服务商公开文档值（DeepSeek）
     val presets = listOf(
-        LlmPreset("智谱 GLM（推荐）", "https://open.bigmodel.cn/api/paas/v4", "/chat/completions", "glm-5.4", "glm-5.3-flash", "https://open.bigmodel.cn"),
-        LlmPreset("智谱 GLM 编码套餐", "https://open.bigmodel.cn/api/coding/paas/v4", "/chat/completions", "glm-5.4", "glm-5.3-flash", "https://open.bigmodel.cn"),
+        // 用户 2026-12-19 定口径：主力用 glm-5.3-flash（glm-5.4 思考慢，长生成 60 s+ 且易把 max_tokens 用光）
+        LlmPreset("智谱 GLM（推荐）", "https://open.bigmodel.cn/api/paas/v4", "/chat/completions", "glm-5.3-flash", "glm-5.3-flash", "https://open.bigmodel.cn"),
+        LlmPreset("智谱 GLM 编码套餐", "https://open.bigmodel.cn/api/coding/paas/v4", "/chat/completions", "glm-5.3-flash", "glm-5.3-flash", "https://open.bigmodel.cn"),
         LlmPreset("DeepSeek", "https://api.deepseek.com/v1", "/chat/completions", "deepseek-chat", "deepseek-chat", "https://platform.deepseek.com"),
     )
     val activePreset = presets.firstOrNull { it.baseUrl == baseUrl.trim().trimEnd('/') }

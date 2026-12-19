@@ -73,12 +73,21 @@ class ZipVoiceTtsEngine(private val context: Context, private val numThreads: In
         val clean = text.trim()
         if (clean.isEmpty()) throw TtsException("空文本")
         val voices = listVoices()
-        val v = voices.firstOrNull { it.speakerId == params.speakerId } ?: voices.firstOrNull() ?: throw TtsException("没有可用参考音色，请先在「语音 / 浮窗」页导入")
+        // 指定音色的参考文本不可用（含英文）时退到第一个可用音色，一个坏音色不能让整条播讲失败
+        val v = voices.firstOrNull { it.speakerId == params.speakerId && voiceUsable(context, it.id) }
+            ?: voices.firstOrNull { voiceUsable(context, it.id) }
+            ?: throw TtsException("没有可用的参考音色（参考文本须为中文），请先在「语音 / 浮窗」页导入")
         cancelRequested = false
         val t0 = System.nanoTime()
+        val gc = generationConfig(v, params.speed)
+        if ((gc.referenceText ?: "").any { it in 'A'..'Z' || it in 'a'..'z' }) throw TtsException("参考文本含英文：当前模型对英文参考文本会失控（Mac 复现：21 字生成 70 s、内存 3.3 GB），请换成中文语音 + 中文参考文本")
+        // 输出时长保险：中文约 4–5 字/秒，超过「字数×0.4 s + 15 s」视为失控（参考文本与音频不符等），回调返回 0 停止
+        val capSamples = ((clean.length * 0.4 + 15) * SAMPLE_RATE).toLong()
+        var received = 0L
         try {
-            val audio = obj.generateWithConfigAndCallback(clean, generationConfig(v, params.speed)) { _ -> if (cancelRequested) 0 else 1 }
+            val audio = obj.generateWithConfigAndCallback(clean, gc) { chunk -> received += chunk.size; if (cancelRequested || received > capSamples) 0 else 1 }
             if (cancelRequested) throw TtsException("已取消")
+            if (received > capSamples) throw TtsException("输出异常：时长远超文本长度，参考文本可能与参考音频不符")
             if (audio.samples.isEmpty()) throw TtsException("合成结果为空")
             val wallMs = (System.nanoTime() - t0) / 1_000_000
             val pcm = normalize(audio.samples)
@@ -200,15 +209,38 @@ class ZipVoiceTtsEngine(private val context: Context, private val numThreads: In
         fun importVoice(context: Context, uri: Uri, displayName: String, referenceText: String): TtsVoice {
             val text = referenceText.trim()
             require(text.isNotEmpty()) { "参考文本不能为空" }
+            require(!text.any { it in 'A'..'Z' || it in 'a'..'z' }) { "参考文本请用中文（并配中文语音）：当前模型对英文参考文本会失控" }
             val pcm = PcmDecoder.decode(context, uri, SAMPLE_RATE, MAX_REF_SECONDS) ?: throw TtsException("无法解码该音频（请选 wav / mp3 / m4a）")
+            return saveVoicePcm(context, pcm, displayName, text)
+        }
+
+        /** 已是 24 kHz 单声道 PCM16 的参考音频落盘（录音导入用） */
+        fun saveVoicePcm(context: Context, pcm: ShortArray, displayName: String, referenceText: String): TtsVoice {
+            val text = referenceText.trim()
+            require(text.isNotEmpty()) { "参考文本不能为空" }
             require(pcm.size > SAMPLE_RATE / 2) { "参考音频太短（至少 0.5 秒）" }
+            val pcmCapped = if (pcm.size > SAMPLE_RATE * MAX_REF_SECONDS) pcm.copyOf(SAMPLE_RATE * MAX_REF_SECONDS) else pcm
             val name = displayName.trim().ifEmpty { "音色" }
             val stem = System.currentTimeMillis().toString(36) + "_" + name.map { if (it.isLetterOrDigit()) it else '_' }.joinToString("").take(16)
             val dir = voicesDir(context)
-            WavIo.write(File(dir, stem + ".wav"), pcm, SAMPLE_RATE)
+            WavIo.write(File(dir, stem + ".wav"), pcmCapped, SAMPLE_RATE)
             File(dir, stem + ".txt").writeText(text)
             File(dir, stem + ".name").writeText(name)
             return TtsVoice(id = VOICE_ID_PREFIX + stem, speakerId = -1, displayName = name, lang = "zh", ref = File(dir, stem + ".wav").absolutePath)
+        }
+
+        /** 参考文本可用：非空且不含英文字母（英文参考文本会让模型失控，2026-12-19 Mac 复现） */
+        fun voiceUsable(context: Context, id: String): Boolean {
+            val t = referenceTextOf(context, TtsVoice(id, 0, "", "zh"))
+            return t.isNotBlank() && !t.any { it in 'A'..'Z' || it in 'a'..'z' }
+        }
+
+        /** 改显示名（写入 .name；参考音频不动） */
+        fun renameVoice(context: Context, id: String, name: String) {
+            val stem = id.removePrefix(VOICE_ID_PREFIX)
+            val n = name.trim()
+            if (id.startsWith(TEST_VOICE_ID_PREFIX) || stem.isBlank() || n.isEmpty()) return
+            File(voicesDir(context), stem + ".name").writeText(n)
         }
 
         fun updateReferenceText(context: Context, id: String, text: String) {
@@ -310,18 +342,41 @@ object PcmDecoder {
         }
     }
 
+    /**
+     * 带限重采样：汉明窗 sinc 核按相位表（512 相位 × 63 阶）直接插值，截止 = 较低采样率的 0.45 倍（留 10% 余量）。
+     * 真机实测：纯线性插值会把参考音频里的高频噪声/镜像折进可听频段，零样本克隆会连这份「电磁音」一起复刻（2026-12-19 小雅事件）。
+     * 通带到截止频率前平坦、阻带 > 50 dB；12 秒参考音频耗时百毫秒级，只在导入时跑一次。
+     */
     fun resample(src: ShortArray, from: Int, to: Int): ShortArray {
-        if (from == to) return src
+        if (from == to || src.isEmpty()) return src
+        val taps = 63
+        val half = taps / 2
+        val phases = 512
+        val fc = 0.45 * minOf(from, to) / from
+        val table = Array(phases) { p ->
+            val frac = p.toDouble() / phases
+            val row = DoubleArray(taps) { k ->
+                val t = frac + half - k
+                val sinc = if (abs(t) < 1e-9) 2 * fc else Math.sin(2 * Math.PI * fc * t) / (Math.PI * t)
+                (0.54 + 0.46 * Math.cos(Math.PI * t / half)) * sinc
+            }
+            val s = row.sum()
+            for (k in row.indices) row[k] /= s
+            row
+        }
         val ratio = from.toDouble() / to
         val n = (src.size / ratio).toInt()
         val out = ShortArray(n)
         for (i in 0 until n) {
             val x = i * ratio
-            val i0 = x.toInt().coerceIn(0, src.size - 1)
-            val i1 = (i0 + 1).coerceAtMost(src.size - 1)
-            val f = (x - i0).toFloat()
-            out[i] = (src[i0] + (src[i1] - src[i0]) * f).toInt().toShort()
+            val j0 = Math.floor(x).toInt().coerceIn(0, src.size - 1)
+            val row = table[((x - j0) * phases).toInt().coerceIn(0, phases - 1)]
+            var acc = 0.0
+            for (k in 0 until taps) {
+                val j = j0 + k - half
+                if (j in src.indices) acc += row[k] * src[j]
+            }
+            out[i] = Math.round(acc).coerceIn(-32768L, 32767L).toShort()
         }
         return out
-    }
-}
+    }}

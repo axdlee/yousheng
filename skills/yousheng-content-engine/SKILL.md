@@ -31,3 +31,11 @@ description: 有声小筑的素材生成与内容引擎：Mac 端 chinese-poetry
 - 导入：`scripts/import-pack.sh <serial> content/poetry/poetry-001.json`
 - 验证：`adb logcat -d | grep "YS/IMPORT"`；素材页栏目「诗词」计数应增加。
 \n## 主播档案与提示词拼装（2026-12-19，ADR 0007）\n- （name/topics/background/specialties/tone/audience/avoid/stages）是主题与人设的单一真相源；默认 topics=["葫芦手作"]，用户可在「主播设定」页改或让 AI 一句话填写。\n- 生成提示词拼装顺序（）：profile.personaBlock() → 知识库 category=persona 的已确认条目 → styles → knowledgeFacts → forbiddenTopics； 携带主题， 用 topics 生成「与主题自然关联时用比喻带过去」的指令，不再写死葫芦。\n- 直播阶段：（空则回落 CraftStage 选材/制作/展示/包装）；每条 StageRule(key,label,categories,note) 决定阶段切换时栏目比重调整与留白（ 用 制作|手作|干活|实操 判定）。\n- AI 一键起草（）：draftFromSentence 返回档案字段 + 建议栏目 + 知识库初稿 + 风格初稿 + 节目主题；draftStyles / draftKnowledge / planThemeOf。产物入库口径：知识库条目 confirmed=false（用户核对后才进提示词）、风格 category=style、方案 builtin=false。\n- 知识库分类标签（通用）：style 解读风格 / story 经历·背景 / method 方法·过程 / craft 专业知识 / product 产品·参数·价格 / faq 观众常问 / persona 人设·语言风格 / forbidden 不提的话题 / other。\n- 禁止在逻辑、示例、占位里写死任何主题词；默认别名（Lexicon 的「葫芦课堂」等）只对应种子方案/栏目 id。\n
+
+## 云端 LLM 生成口径（2026-12-19 实测）
+- 默认模型 **glm-5.3-flash**（智谱编码套餐端点 https://open.bigmodel.cn/api/coding/paas/v4，用户口径；glm-5.4 思考慢、常 50–60 s 且把 max_tokens 吃光导致正文为空）。AI 设置页预设已固定为 5.3-flash；Key 只存设备 Keystore，测试 Key 只放 Mac /tmp，禁止写进仓库。
+- 时延预期：3 条解读式稿 flash 约 12–40 s；补货日志看到 `generate:<cat> fail … timeout` 是模型慢于超时，不是断网（超时下限已设 240 s）。
+- 模型输出不可信：`factClaims[]` 常被写成对象数组，`ContentGenerator.parse` 严格失败后会逐条宽松恢复（日志「严格解析失败已逐条宽松恢复 items=n/m」），不要为此改提示词大改结构；条数不足（只给 1 条）时提示词已强调「恰好 N 条」，仍不足就再点一次生成。
+- 僵尸作业：进程被杀后 GENERATING 作业会在下次启动被 `failStaleJobs` 标成 FAILED「可点重试」，不要手工改库。
+- 「AI 生成后自动审核入库」开关在 AI 设置页与创作室页各有一个入口，同一个值；关着时产物停在「待审核」区，直播池只用 APPROVED。
+

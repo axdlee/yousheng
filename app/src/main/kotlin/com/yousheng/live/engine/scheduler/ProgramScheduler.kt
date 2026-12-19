@@ -110,11 +110,14 @@ class ProgramScheduler(
             if (!segmentFinished(st, seg)) {
                 // 偏好记忆：跳过率高的栏目先让位一轮；所有未完成栏目都高跳过率时照常播放
                 val rate = pool.skipRate[seg.categoryId] ?: 0f
-                if (rate >= DEPRIORITIZE_SKIP_RATE && st.segmentIndex !in deprioritized && hasBetterSegment(st, pool, deprioritized)) {
+                val target = if (rate >= DEPRIORITIZE_SKIP_RATE && st.segmentIndex !in deprioritized) betterSegment(st, pool, deprioritized) else null
+                if (target != null) {
                     deprioritized += st.segmentIndex
                     events += ScheduleEvent.SegmentDeprioritized(st.segmentIndex, seg.categoryId, rate)
+                    // 直接跳到让位的对象栏目，而不是下一段：下一段可能是音乐/留白，用户会先听几分钟没人说话
                     val from = st.segmentIndex
-                    st = st.copy(segmentIndex = (from + 1) % n)
+                    if (from != target) events += ScheduleEvent.SegmentChanged(from, target)
+                    st = st.copy(segmentIndex = target)
                     return@repeat
                 }
                 if (!inWindow(seg, minuteOfDay)) events += ScheduleEvent.SegmentNotInWindow(st.segmentIndex)
@@ -180,9 +183,9 @@ class ProgramScheduler(
     fun applyPlan(state: ScheduleState, newPlan: ProgramPlan, segments: List<ProgramSegment>): ScheduleState =
         state.copy(plan = newPlan, segments = segments, segmentIndex = 0, completedInSegment = 0, elapsedInSegmentMs = 0)
 
-    /** 偏好记忆：是否还有未完成、且跳过率未达阈值的栏目可让位。 */
-    private fun hasBetterSegment(state: ScheduleState, pool: MaterialPool, excluding: Set<Int>): Boolean =
-        state.segments.indices.any { i -> i != state.segmentIndex && i !in excluding && !segmentFinished(state, state.segments[i]) && (pool.skipRate[state.segments[i].categoryId] ?: 0f) < DEPRIORITIZE_SKIP_RATE }
+    /** 偏好记忆：下一个未完成、且跳过率未达阈值的内容栏目（让位对象）；没有返回 null。音乐/留白段不算——内容不能为了让位而变成几分钟没人说话。 */
+    private fun betterSegment(state: ScheduleState, pool: MaterialPool, excluding: Set<Int>): Int? =
+        state.segments.indices.firstOrNull { i -> i != state.segmentIndex && i !in excluding && state.segments[i].kind == SegmentKind.SPEECH && !segmentFinished(state, state.segments[i]) && (pool.skipRate[state.segments[i].categoryId] ?: 0f) < DEPRIORITIZE_SKIP_RATE }
 
     private fun segmentFinished(state: ScheduleState, seg: ProgramSegment): Boolean = when (seg.kind) {
         SegmentKind.MUSIC, SegmentKind.SILENCE -> state.completedInSegment >= 1

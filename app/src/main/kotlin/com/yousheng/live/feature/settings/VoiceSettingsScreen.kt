@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.MicNone
 import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material3.HorizontalDivider
@@ -50,6 +51,7 @@ import com.yousheng.live.engine.asr.PttRecorder
 import com.yousheng.live.engine.tts.CloudTtsConfig
 import com.yousheng.live.engine.tts.CloudTtsEngine
 import com.yousheng.live.engine.tts.TtsParams
+import com.yousheng.live.engine.tts.PcmDecoder
 import com.yousheng.live.engine.tts.TtsVoice
 import com.yousheng.live.engine.tts.ZipVoiceTtsEngine
 import com.yousheng.live.engine.command.Command
@@ -71,6 +73,7 @@ import com.yousheng.live.ui.components.YsPrimaryButton
 import com.yousheng.live.ui.components.YsScaffold
 import com.yousheng.live.ui.components.YsScrollColumn
 import com.yousheng.live.ui.components.YsSecondaryButton
+import com.yousheng.live.ui.components.YsRow
 import com.yousheng.live.ui.components.YsSectionLabel
 import com.yousheng.live.ui.components.YsSwitchRow
 import kotlinx.coroutines.Dispatchers
@@ -130,32 +133,7 @@ class VoiceSettingsViewModel(private val settings: SettingsRepository) : ViewMod
 
     // ---------------------------------------------------------------- 本地 ZipVoice（ADR 0010）
 
-    val zipVoices = MutableStateFlow<List<TtsVoice>>(ZipVoiceTtsEngine.scanVoices(AppGraph.appCtx))
-    val zipMsg = MutableStateFlow("")
-    fun refreshVoices() { zipVoices.value = ZipVoiceTtsEngine.scanVoices(AppGraph.appCtx) }
     fun setTtsEngine(e: String) = viewModelScope.launch { settings.setTtsEngine(e) }
-    fun importVoice(uri: Uri, name: String, text: String) = viewModelScope.launch {
-        zipMsg.value = "导入中…"
-        zipMsg.value = withContext(Dispatchers.IO) {
-            runCatching { val v = ZipVoiceTtsEngine.importVoice(AppGraph.appCtx, uri, name, text); "已导入「" + v.displayName + "」，在下方「试听」确认效果" }
-                .getOrElse { "导入失败：" + (it.message ?: it.toString()) }
-        }
-        refreshVoices()
-    }
-    fun deleteVoice(id: String) { ZipVoiceTtsEngine.deleteVoice(AppGraph.appCtx, id); refreshVoices(); zipMsg.value = "已删除，播放服务下次加载时同步到音色管理" }
-    fun saveReferenceText(id: String, text: String) { ZipVoiceTtsEngine.updateReferenceText(AppGraph.appCtx, id, text); zipMsg.value = "参考文本已更新" }
-    /** 本地试听走播放服务（复用已加载的模型，直播进行中需 force） */
-    fun previewZip(v: TtsVoice, force: Boolean = false) = viewModelScope.launch {
-        zipMsg.value = "合成中…"
-        if (!PlaybackLink.isAttached) {
-            // 服务没在跑：拉起服务预加载引擎（不开会话），等调度器挂上再投试听
-            PlaybackLink.prepare(AppGraph.appCtx)
-            var waited = 0
-            while (!PlaybackLink.isAttached && waited < 16) { kotlinx.coroutines.delay(500); waited++ }
-        }
-        val r = PlaybackLink.dispatch(Command(CommandAction.PREVIEW, CommandSource.UI, ApplyMode.NOW, mapOf("voiceId" to v.id, "text" to "晚上好，欢迎来到直播间，今晚我们一起慢慢聊。", "force" to force.toString())))
-        zipMsg.value = r?.let { if (it.status == com.yousheng.live.core.model.CommandStatus.NEED_CONFIRM) "直播进行中：试听会混进直播声音，再点一次「试听」仍要听" else it.message } ?: "播放服务未运行：请先在首页点一次「开始」"
-    }
 
     fun setEnabled(on: Boolean) = viewModelScope.launch { settings.setPttEnabled(on) }
     fun setMaxSeconds(n: Int) = viewModelScope.launch { settings.setPttMaxSeconds(n) }
@@ -174,7 +152,14 @@ class VoiceSettingsViewModel(private val settings: SettingsRepository) : ViewMod
             val res = rec.stop() ?: return@withContext "录音失败：无数据"
             val text = if (res.durationMs > 300 && res.rmsDb > -55.0) { AppGraph.asr.load(); AppGraph.asr.recognize(res.samples, res.sampleRate) } else ""
             asrLoaded.value = AppGraph.asr.isLoaded
-            "时长 " + res.durationMs + " ms · 电平 " + "%.1f".format(res.rmsDb) + " dBFS · 峰值 " + res.peak + (if (res.silenced) " · 被系统静音" else "") + (if (text.isNotBlank()) "\n识别：" + text else "\n（无声，未识别）")
+            val head = "时长 " + res.durationMs + " ms · 电平 " + "%.1f".format(res.rmsDb) + " dBFS · 峰值 " + res.peak
+            when {
+                res.silenced -> head + "\n被系统静音：有其他 App（如直播软件）正占着麦克风，Android 只允许一个 App 收音；直播时请用触屏 / 通知 / 浮窗文字指令"
+                res.durationMs <= 300 -> head + "\n录音太短：没有拿到足够数据，请再试一次；仍不行就看「运行诊断」里的麦克风权限"
+                res.rmsDb <= -55.0 -> head + "\n几乎听不到声音：请对着手机麦克风说一句话再试；仍无声就检查麦克风是否被遮挡或被其他 App 占用"
+                text.isBlank() -> head + "\n有声音但没识别出文字：环境太吵或说的不是中文，靠近一点再说"
+                else -> head + "\n识别：" + text
+            }
         }
         check.value = r
     }
@@ -187,7 +172,7 @@ class VoiceSettingsViewModel(private val settings: SettingsRepository) : ViewMod
 /** 语音控制 / 浮窗设置（F-19 / F-20）：权限、按住说话开关与上限、录音能力检查、ASR 预加载、快捷命令。 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun VoiceSettingsScreen(onBack: () -> Unit, vm: VoiceSettingsViewModel = androidx.lifecycle.viewmodel.compose.viewModel(factory = VoiceSettingsViewModel.factory())) {
+fun VoiceSettingsScreen(onBack: () -> Unit, onOpenVoices: () -> Unit = {}, vm: VoiceSettingsViewModel = androidx.lifecycle.viewmodel.compose.viewModel(factory = VoiceSettingsViewModel.factory())) {
     val context = LocalContext.current
     val ptt by vm.ptt.collectAsState()
     val asrLoaded by vm.asrLoaded.collectAsState()
@@ -195,15 +180,24 @@ fun VoiceSettingsScreen(onBack: () -> Unit, vm: VoiceSettingsViewModel = android
     val settings by vm.prefs.collectAsState()
     var overlayOk by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
     var micOk by remember { mutableStateOf(PttController.hasMicPermission(context)) }
+    // 从系统设置页返回时刷新权限状态（用户可能在系统页里直接改了开关）
+    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
+        overlayOk = Settings.canDrawOverlays(context); micOk = PttController.hasMicPermission(context)
+        onPauseOrDispose { }
+    }
     val floating by FloatingWindow.shown.collectAsState()
     val snackbar = remember { SnackbarHostState() }
-    val overlayLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { overlayOk = Settings.canDrawOverlays(context) }
+    val overlayLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        overlayOk = Settings.canDrawOverlays(context)
+        // 授权回来直接把浮窗亮出来，省得再点一次
+        if (overlayOk && !FloatingWindow.shown.value) FloatingWindow.show(context)
+    }
     val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { micOk = it }
     LaunchedEffect(Unit) { vm.asrLoaded.value = AppGraph.asr.isLoaded }
     val cs = MaterialTheme.colorScheme
 
     YsScaffold(
-        title = "语音控制 / 浮窗",
+        title = "语音控制",
         onBack = onBack,
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
@@ -224,40 +218,8 @@ fun VoiceSettingsScreen(onBack: () -> Unit, vm: VoiceSettingsViewModel = android
                 Hairline()
                 StatusRow(if (zmissing.isEmpty()) "本地模型就绪 · " + zdir.name else "本地模型缺失 · " + zmissing.joinToString("、"), zmissing.isEmpty())
                 Text(zdir.absolutePath, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
-                val zvoices by vm.zipVoices.collectAsState()
-                val zmsg by vm.zipMsg.collectAsState()
-                Text("参考音色（" + zvoices.size + " 个）", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
-                zvoices.forEach { v ->
-                    val test = v.id.startsWith(ZipVoiceTtsEngine.TEST_VOICE_ID_PREFIX)
-                    var editing by remember { mutableStateOf(false) }
-                    var refText by remember { mutableStateOf("") }
-                    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text(v.displayName, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium))
-                                Text(if (test) "模型包自带的测试基准，只作对照" else "导入的克隆音色 · 参考文本 " + ZipVoiceTtsEngine.referenceTextOf(context, v).take(40), style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
-                            }
-                            if (!test) TextAction("文本", { refText = ZipVoiceTtsEngine.referenceTextOf(context, v); editing = true })
-                            TextAction("试听", { vm.previewZip(v) })
-                            if (!test) TextAction("删除", { vm.deleteVoice(v.id) }, danger = true)
-                        }
-                        if (editing) {
-                            YsField(value = refText, onValueChange = { refText = it }, placeholder = "参考文本：音频里说的那句话，一字不差", modifier = Modifier.fillMaxWidth(), singleLine = false, maxLines = 3)
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 6.dp)) {
-                                YsSecondaryButton("保存", { vm.saveReferenceText(v.id, refText); editing = false }, enabled = refText.isNotBlank())
-                                YsSecondaryButton("取消", { editing = false })
-                            }
-                        }
-                    }
-                }
-                var vName by remember { mutableStateOf("") }
-                var vText by remember { mutableStateOf("") }
-                Text("导入新音色：选一段 3–12 秒清晰单人语音，并填上它说的那句原文", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
-                YsField(value = vName, onValueChange = { vName = it }, placeholder = "音色名字，如：老周", modifier = Modifier.fillMaxWidth(), label = "名字")
-                YsField(value = vText, onValueChange = { vText = it }, placeholder = "参考文本（音频里的原话，一字不差）", modifier = Modifier.fillMaxWidth(), singleLine = false, maxLines = 3, label = "参考文本")
-                val pickAudio = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let { vm.importVoice(it, vName, vText) } }
-                YsSecondaryButton("选择音频文件导入（wav / mp3 / m4a）", { pickAudio.launch(arrayOf("audio/*")) }, icon = Icons.Outlined.RecordVoiceOver, enabled = vText.isNotBlank())
-                if (zmsg.isNotBlank()) Text(zmsg, style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
+                Hairline()
+                YsRow(title = "音色管理与克隆", icon = Icons.Outlined.RecordVoiceOver, subtitle = "本地音色 = 3–12 秒参考音频 + 一字不差的参考文本；云端预设只能云端用，可借声音到本地", onClick = onOpenVoices)
             }
             YsSectionLabel("云端 TTS（兜底 / 可选）")
             YsCard {
@@ -285,7 +247,7 @@ fun VoiceSettingsScreen(onBack: () -> Unit, vm: VoiceSettingsViewModel = android
                         YsPill(text = label, selected = cloud.model == m, onClick = { vm.setCloudModel(m) })
                     }
                 }
-                if (cloud.model == CloudTtsConfig.MODEL_MOSS_TTSD) Text("MOSS-TTSD 的音色名尚未核实，试听可能报 Invalid voice；已验证可用的是 CosyVoice2。", style = MaterialTheme.typography.bodySmall, color = cs.error)
+                if (cloud.model == CloudTtsConfig.MODEL_MOSS_TTSD) Text("CosyVoice2 有 8 个预设音色（Anna、Bella、David…）；MOSS-TTSD 只用克隆音色（quanjie / dong1 / leijun 已验证可用），它的预设音色名尚未核实，别选。", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                 Text("音色（预设 + 克隆）", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     CloudTtsEngine.presetVoices(cloud.model).forEach { v -> YsPill(text = v.displayName, selected = cloud.voice == v.ref, onClick = { vm.setCloudVoice(v.ref!!) }) }
@@ -300,7 +262,9 @@ fun VoiceSettingsScreen(onBack: () -> Unit, vm: VoiceSettingsViewModel = android
             YsSectionLabel("浮窗权限")
             YsCard {
                 StatusRow(if (overlayOk) "已授权" else "未授权", overlayOk, action = if (!overlayOk) ({ TextAction("去授权", { overlayLauncher.launch(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + context.packageName))) }) }) else null)
-                YsPrimaryButton(if (floating) "隐藏浮窗" else "显示浮窗", onClick = { FloatingWindow.toggle(context) }, enabled = overlayOk)
+                YsPrimaryButton(if (floating) "隐藏浮窗" else if (overlayOk) "显示浮窗" else "去授权并显示浮窗", onClick = {
+                    if (overlayOk) FloatingWindow.toggle(context) else overlayLauncher.launch(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + context.packageName)))
+                })
                 Text("不授权浮窗时，首页与通知栏仍可完整操作", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
             }
             YsSectionLabel("麦克风权限")
@@ -340,7 +304,7 @@ fun VoiceSettingsScreen(onBack: () -> Unit, vm: VoiceSettingsViewModel = android
                 Text(
                     "暂停 / 继续 / 下一条 / 我来说两句 / 停止陪伴\n" +
                         "音乐小一点 / 人声调到六十 / 只放音乐五分钟 / 先安静两分钟\n" +
-                        "换一个话题 / 今天的葫芦知识 / 接下来讲三个冷笑话 / 换成开心茶馆\n" +
+                        "换一个话题 / 插播一条笑话 / 接下来讲三个冷笑话 / 换成深夜电台\n" +
                         "换个温柔的女声 / 内容换一批 / 原创多一点 / 别再讲这一条 / 把这个收藏",
                     style = MaterialTheme.typography.bodyMedium, color = cs.onSurface,
                 )

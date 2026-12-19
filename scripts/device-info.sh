@@ -4,7 +4,7 @@
 set -euo pipefail
 ADB=${ADB:-adb}
 SERIAL="${1:-}"
-if [ -n "$SERIAL" ]; then ADB="$ADB -s $SERIAL"; fi
+if [ -n "$SERIAL" ]; then export ANDROID_SERIAL="$SERIAL"; fi
 pkg="${PKG:-com.yousheng.live.debug}"
 echo "型号:      $($ADB shell getprop ro.product.market.name | tr -d "\r")"
 echo "codename:  $($ADB shell getprop ro.product.model | tr -d "\r")"

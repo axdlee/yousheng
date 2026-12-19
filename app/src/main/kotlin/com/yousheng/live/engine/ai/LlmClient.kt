@@ -45,7 +45,7 @@ data class LlmConfig(
 data class LlmReply(val content: String, val model: String, val promptTokens: Int, val completionTokens: Int, val latencyMs: Long)
 
 /** httpCode 非空表示服务端返回了状态码；retryable=false（4xx 配置类错误）时调用方不得重试。 */
-class LlmException(message: String, val httpCode: Int? = null, val retryable: Boolean = false) : Exception(message)
+class LlmException(message: String, val httpCode: Int? = null, val retryable: Boolean = false, /** 输出被 max_tokens 截断：重试时应放大上限 */ val truncated: Boolean = false) : Exception(message)
 
 /** 可替换的 HTTP 层，便于单测用假服务端验证退避与备用模型切换。 */
 interface HttpTransport {
@@ -93,6 +93,7 @@ class LlmClient(private val transport: HttpTransport = UrlHttpTransport(), priva
         onCall: (AiCallLog) -> Unit = {},
     ): LlmReply = withContext(Dispatchers.IO) {
         var useModel = model?.takeIf { it.isNotBlank() } ?: config.model
+        var maxTokens = maxOutputTokens ?: config.maxOutputTokens
         var attempt = 0
         var reply: LlmReply? = null
         var failure: LlmException? = null
@@ -100,7 +101,7 @@ class LlmClient(private val transport: HttpTransport = UrlHttpTransport(), priva
             attempt++
             val t0 = System.currentTimeMillis()
             try {
-                val r = request(config, messages, useModel, t0, maxOutputTokens ?: config.maxOutputTokens)
+                val r = request(config, messages, useModel, t0, maxTokens)
                 onCall(AiCallLog(at = t0, model = useModel, purpose = purpose, promptTokens = r.promptTokens, completionTokens = r.completionTokens, latencyMs = r.latencyMs, ok = true))
                 AiLog.log("$purpose ok model=$useModel ${r.latencyMs}ms in=${r.promptTokens} out=${r.completionTokens} attempt=$attempt")
                 reply = r
@@ -108,6 +109,8 @@ class LlmClient(private val transport: HttpTransport = UrlHttpTransport(), priva
                 onCall(AiCallLog(at = t0, model = useModel, purpose = purpose, promptTokens = 0, completionTokens = 0, latencyMs = System.currentTimeMillis() - t0, ok = false, error = redact(e.message)))
                 AiLog.log("$purpose fail model=$useModel ${redact(e.message)} attempt=$attempt retryable=${e.retryable}")
                 if (!e.retryable) { failure = e; break }
+                // 被 max_tokens 截断（GLM 思考把额度用完、正文为空）：放大上限再试，而不是原样重跑三次
+                if (e.truncated && maxTokens < 32_000) maxTokens = (maxTokens * 2).coerceAtMost(32_000)
                 val canFallback = config.fallbackModel.isNotBlank() && useModel != config.fallbackModel
                 if (attempt >= 3) {
                     if (canFallback) { useModel = config.fallbackModel; attempt = 0 } else { failure = e; break }
@@ -137,6 +140,8 @@ class LlmClient(private val transport: HttpTransport = UrlHttpTransport(), priva
             put("model", model)
             put("temperature", config.temperature.toDouble())
             put("max_tokens", maxTokens)
+            // 智谱 GLM 默认带思考：长生成时 reasoning 会把 max_tokens 用光导致 content 为空（2026-12-19 模拟器复现 out=5400 正文空）；只对智谱域名关闭
+            if (config.endpoint().contains("bigmodel.cn") || config.endpoint().contains("z.ai")) put("thinking", buildJsonObject { put("type", "disabled") })
             put("messages", buildJsonArray {
                 messages.forEach { (role, content) -> add(buildJsonObject { put("role", role); put("content", content) }) }
             })
@@ -156,10 +161,12 @@ class LlmClient(private val transport: HttpTransport = UrlHttpTransport(), priva
         val root = try { json.parseToJsonElement(resp.body).jsonObject } catch (e: Exception) {
             throw LlmException("响应不是 JSON", resp.code, retryable = true)
         }
-        val content = root["choices"]?.jsonArray?.getOrNull(0)?.let { runCatching { it.jsonObject }.getOrNull() }
-            ?.get("message")?.let { runCatching { it.jsonObject }.getOrNull() }?.get("content")
+        val choice = root["choices"]?.jsonArray?.getOrNull(0)?.let { runCatching { it.jsonObject }.getOrNull() }
+        val content = choice?.get("message")?.let { runCatching { it.jsonObject }.getOrNull() }?.get("content")
             ?.let { runCatching { it.jsonPrimitive.content }.getOrNull() }
             ?: throw LlmException("响应缺少 choices[0].message.content", resp.code, retryable = false)
+        val finish = choice?.get("finish_reason")?.let { runCatching { it.jsonPrimitive.content }.getOrNull() } ?: ""
+        if (content.isBlank() && finish == "length") throw LlmException("输出被 max_tokens=$maxTokens 截断，模型没有写出正文（finish_reason=length）", resp.code, retryable = true, truncated = true)
         val usage = runCatching { root["usage"]?.jsonObject }.getOrNull()
         fun tok(k: String) = usage?.get(k)?.let { runCatching { it.jsonPrimitive.content.toIntOrNull() }.getOrNull() } ?: 0
         val got = root["model"]?.let { runCatching { it.jsonPrimitive.content }.getOrNull() } ?: model

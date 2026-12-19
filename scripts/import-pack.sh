@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."
 ADB=${ADB:-adb}
 SERIAL="${1:-}"; FILE="${2:-}"; VARIANT="${3:-debug}"
 if [ -z "$FILE" ] || [ ! -f "$FILE" ]; then echo "用法: $0 [serial] <json 文件> [debug|release]" >&2; exit 2; fi
-if [ -n "$SERIAL" ]; then ADB="$ADB -s $SERIAL"; fi
+if [ -n "$SERIAL" ]; then export ANDROID_SERIAL="$SERIAL"; fi
 if [ "$VARIANT" = "release" ]; then PKG=com.yousheng.live; else PKG=com.yousheng.live.debug; fi
 DIR=/sdcard/Android/data/$PKG/files/imports
 $ADB shell mkdir -p "$DIR"

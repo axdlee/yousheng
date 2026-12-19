@@ -2,6 +2,8 @@ package com.yousheng.live.engine.ai
 
 import com.yousheng.live.core.data.MaterialRepository
 import com.yousheng.live.core.data.db.YouShengDatabase
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.first
 import com.yousheng.live.core.model.AiCallLog
 import com.yousheng.live.core.model.GenerationJob
@@ -43,6 +45,12 @@ class ContentDirector(
     suspend fun lastJob(): GenerationJob? = jobs.recent(1).first().firstOrNull()
 
     fun cancel(jobId: String) { cancelled += jobId }
+
+    /** 应用启动时调用：上个进程留下的「进行中」作业已不可能完成，标成失败（可重试），避免列表里堆满僵尸「生成中」。 */
+    suspend fun failStaleJobs() = withContext(Dispatchers.IO) {
+        val now = clock()
+        jobs.active().forEach { jobs.updateStatus(it.id, ProductionStatus.FAILED, now, "应用重启，作业中断（可点重试）") }
+    }
 
     data class Outcome(val job: GenerationJob, val items: List<Material>, val rejected: List<Pair<String, String>>)
 

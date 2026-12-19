@@ -12,6 +12,15 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.border
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.unit.IntOffset
+import com.yousheng.live.ui.theme.GoldPrimary
+import com.yousheng.live.ui.components.LineSubtle
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -38,7 +47,6 @@ import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -57,16 +65,19 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.clickable
+import com.yousheng.live.feature.voice.rememberVoiceEntries
 import androidx.compose.ui.draw.clip
+import androidx.compose.material3.HorizontalDivider
+import com.yousheng.live.ui.components.YsRow
+import com.yousheng.live.ui.components.YsRows
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -85,7 +96,6 @@ import com.yousheng.live.core.model.CommandAction
 import com.yousheng.live.core.model.CommandSource
 import com.yousheng.live.feature.playback.PlaybackLink
 import com.yousheng.live.feature.playback.PlaybackSnapshot
-import com.yousheng.live.ui.components.HeroBrush
 import com.yousheng.live.ui.components.YsBrandHeader
 import com.yousheng.live.ui.components.YsCardTitleStyle
 import com.yousheng.live.ui.components.YsField
@@ -104,6 +114,8 @@ import com.yousheng.live.ui.components.YsSliderRow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Calendar
+
+private enum class VoicePick { MAIN, DUO }
 
 /**
  * 陪伴页（F-18 子集）：深绿大卡显示当前播讲与主控按钮，下方依次是快捷操作、文字指令、音量、内容、方案、手作阶段、救场、音色。
@@ -137,8 +149,38 @@ fun HomeScreen(
     LaunchedEffect(Unit) { PlaybackLink.results.collect { r -> snackbar.showSnackbar(r.message) } }
 
     fun send(action: CommandAction, vararg args: Pair<String, String>, apply: com.yousheng.live.core.model.ApplyMode = ApplyMode.NOW) {
-        scope.launch { PlaybackLink.dispatch(Command(action, CommandSource.UI, apply, args.toMap())) }
+        scope.launch { PlaybackLink.send(context, Command(action, CommandSource.UI, apply, args.toMap())) }
     }
+    var pickingVoice by remember { mutableStateOf<VoicePick?>(null) }
+    var showEngine by remember { mutableStateOf(false) }
+    val voiceEntries = rememberVoiceEntries(voices, duo.ttsEngine)
+    pickingVoice?.let { pick ->
+        com.yousheng.live.feature.voice.VoicePickerSheet(
+            title = if (pick == VoicePick.MAIN) "主音色" else "对话第二音色",
+            entries = voiceEntries,
+            selectedId = if (pick == VoicePick.MAIN) snap.voiceId else duo.duoVoiceId,
+            allowNone = pick == VoicePick.DUO,
+            onPick = { id -> if (pick == VoicePick.MAIN) send(CommandAction.SET_VOICE, "id" to id) else send(CommandAction.SET_VOICE, "id" to id, "role" to "duo"); pickingVoice = null },
+            onManage = { pickingVoice = null; onOpenMore() },
+            onDismiss = { pickingVoice = null },
+        )
+    }
+    if (showEngine) androidx.compose.material3.AlertDialog(
+        onDismissRequest = { showEngine = false },
+        title = { Text("播讲引擎") },
+        text = {
+            Column {
+                listOf("auto" to "自动（本地优先）", "zipvoice" to "只用本地 ZipVoice", "cloud" to "只用云端").forEach { (k, label) ->
+                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { scope.launch { AppGraph.settings.setTtsEngine(k) }; showEngine = false }, verticalAlignment = Alignment.CenterVertically) {
+                        androidx.compose.material3.RadioButton(selected = duo.ttsEngine == k, onClick = { scope.launch { AppGraph.settings.setTtsEngine(k) }; showEngine = false })
+                        Text(label, style = MaterialTheme.typography.bodyLarge)
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = { androidx.compose.material3.TextButton(onClick = { showEngine = false }) { Text("取消") } },
+    )
     fun go(tab: RootTab) {
         when (tab) {
             RootTab.Home -> {}
@@ -174,7 +216,7 @@ fun HomeScreen(
                     onStop = { send(CommandAction.STOP) },
                 )
                 QuickChips(snap, onMusic = { send(CommandAction.MUSIC_ONLY, "minutes" to "5") }, onSilence = { send(CommandAction.SILENCE, "minutes" to "5") }, onSkip = { send(CommandAction.SKIP_ITEM) })
-                CommandCard(onDispatch = { c -> scope.launch { PlaybackLink.dispatch(c) } }, onMessage = { msg -> scope.launch { snackbar.showSnackbar(msg, duration = SnackbarDuration.Long) } })
+                CommandCard(onDispatch = { c -> scope.launch { PlaybackLink.send(context, c) } }, onMessage = { msg -> scope.launch { snackbar.showSnackbar(msg, duration = SnackbarDuration.Long) } })
                 VolumeCard(snap)
                 ContentCard(snap) { send(CommandAction.SET_AUTOGEN, "value" to it.toString()) }
                 YsSectionLabel("方案 · 当前内容播完后切换")
@@ -188,7 +230,7 @@ fun HomeScreen(
                         val m = AppGraph.materials.allLive().filter { it.categoryId == cat && !it.title.isNullOrBlank() }.randomOrNull()
                         if (m == null) snackbar.showSnackbar("「" + cat + "」栏目暂无可用素材") else {
                             snackbar.showSnackbar("插播：" + m.title, duration = SnackbarDuration.Long)
-                            PlaybackLink.dispatch(Command(CommandAction.INSERT_SEGMENT, CommandSource.UI, ApplyMode.NOW, mapOf("materialIds" to m.id, "when" to "now")))
+                            PlaybackLink.send(context, Command(CommandAction.INSERT_SEGMENT, CommandSource.UI, ApplyMode.NOW, mapOf("materialIds" to m.id, "when" to "now")))
                         }
                     } },
                     onTopic = { cat -> scope.launch {
@@ -196,10 +238,34 @@ fun HomeScreen(
                         snackbar.showSnackbar(t?.let { "话题卡：" + it } ?: "「" + cat + "」栏目暂无话题", duration = SnackbarDuration.Long)
                     } },
                 )
-                YsSectionLabel("主音色 · 下一条生效")
-                PillRow(voices.map { it.id to it.displayName }, snap.voiceId) { id -> send(CommandAction.SET_VOICE, "id" to id, apply = ApplyMode.AFTER_ITEM) }
-                YsSectionLabel("对话第二音色 · 「无」= 全部用主音色")
-                PillRow(listOf("" to "无") + voices.map { it.id to it.displayName }, duo.duoVoiceId) { id -> scope.launch { AppGraph.settings.setDuoVoiceId(id) } }
+                // 声音：引擎 + 主音色 + 对话音色，选择走底部抽屉（只列当前设置下能用的音色，不能用的写明原因）
+                YsSectionLabel("声音")
+                YsRows {
+                    val entries = rememberVoiceEntries(voices, duo.ttsEngine)
+                    val main = entries.firstOrNull { it.profile.id == snap.voiceId }
+                    val mainReason = main?.reason
+                    YsRow(
+                        title = "主音色", icon = Icons.Filled.RecordVoiceOver,
+                        subtitle = mainReason ?: main?.meta?.note ?: "还没选音色，下一条用它",
+                        value = main?.meta?.name ?: "未选",
+                        onClick = { pickingVoice = VoicePick.MAIN },
+                    )
+                    HorizontalDivider(color = com.yousheng.live.ui.components.LineSubtle)
+                    val duoV = entries.firstOrNull { it.profile.id == duo.duoVoiceId }
+                    YsRow(
+                        title = "对话第二音色", icon = Icons.Filled.GraphicEq,
+                        subtitle = if (duo.duoVoiceId.isBlank()) "「无」= 全部用主音色" else duoV?.reason ?: duoV?.meta?.note ?: "",
+                        value = if (duo.duoVoiceId.isBlank()) "无" else duoV?.meta?.name ?: "未选",
+                        onClick = { pickingVoice = VoicePick.DUO },
+                    )
+                    HorizontalDivider(color = com.yousheng.live.ui.components.LineSubtle)
+                    YsRow(
+                        title = "播讲引擎", icon = Icons.Filled.Science,
+                        subtitle = when (duo.ttsEngine) { "zipvoice" -> "只用本地：离线、零流量"; "cloud" -> "只用云端：需网络与 Key"; else -> "自动：本地优先，过热或失败时云端兜底" },
+                        value = when (duo.ttsEngine) { "zipvoice" -> "本地"; "cloud" -> "云端"; else -> "自动" },
+                        onClick = { showEngine = true },
+                    )
+                }
             }
         }
     }
@@ -210,87 +276,112 @@ private fun greeting(): String {
     return when (h) { in 5..10 -> "早上好"; in 11..13 -> "中午好"; in 14..17 -> "下午好"; in 18..22 -> "晚上好"; else -> "夜深了" }
 }
 
-/** 夜色大卡：状态胶囊 + 方案名、宋体标题、分段、进度、「灯」形主控按钮与两个幽灵钮 */
+/** 「小品」卡：按系统媒体卡片的骨架——左侧方形封面（纸灯），右侧状态/宋体标题/信息，进度细线 + 一行控件。
+ *  去掉了大面积径向光与出血插画：那是「网页 banner」感的来源（design/home.html .hero，2026-12-19 二稿） */
 @Composable
 private fun HeroCard(snap: PlaybackSnapshot, restoreHint: Boolean, onPlay: () -> Unit, onSkip: () -> Unit, onStop: () -> Unit) {
     val playing = snap.phase == SessionState.PLAYING || snap.phase == SessionState.MUSIC_ONLY || snap.phase == SessionState.SILENCE
-    Box(
-        Modifier.fillMaxWidth().clip(YsShape.Hero).background(HeroBrush),
+    val idle = snap.phase == SessionState.IDLE || snap.phase == SessionState.STOPPED
+    val haptic = LocalHapticFeedback.current
+    // 状态行与标题/副标题/恢复提示同句时不重复画（之前「上次播讲已恢复」三行同义）
+    val titleText = if (idle) "点灯，开始播讲" else snap.title.ifEmpty { "—" }
+    val dupStatus = snap.status.isEmpty() || snap.status == titleText || snap.status == snap.subtitle || (restoreHint && snap.status.startsWith("上次播讲"))
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = YsShape.Media,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, LineSubtle),
+        shadowElevation = 6.dp,
     ) {
-        // 右上角水墨葫芦插画：左缘渐隐，避免压住标题
-        Image(
-            painter = painterResource(com.yousheng.live.R.drawable.hero_lantern), contentDescription = null,
-            modifier = Modifier.align(Alignment.TopEnd).padding(top = 4.dp, end = 0.dp).width(200.dp).aspectRatio(720f / 773f).alpha(0.92f)
-                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                .drawWithContent {
-                    drawContent()
-                    drawRect(brush = Brush.horizontalGradient(0f to Color.Transparent, 1f to Color.Black, startX = 0f, endX = size.width * 0.4f), blendMode = BlendMode.DstIn)
-                },
-        )
-    Column(
-        Modifier.fillMaxWidth().padding(start = 22.dp, end = 22.dp, top = 20.dp, bottom = 22.dp),
-    ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                YsStatusPill(phaseLabel(snap), live = playing)
-                Spacer(Modifier.weight(1f))
-                Text(snap.planName.ifEmpty { "未选方案" }, style = MaterialTheme.typography.labelLarge, color = HeroMuted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-            }
-            Spacer(Modifier.height(16.dp))
-            Text(
-                if (snap.phase == SessionState.IDLE || snap.phase == SessionState.STOPPED) "点灯，开始播讲" else snap.title.ifEmpty { "—" },
-                style = MaterialTheme.typography.headlineMedium, color = Color(0xFFF2EFE9), maxLines = 2, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(end = 72.dp),
-            )
-            if (snap.subtitle.isNotEmpty()) Text(snap.subtitle, style = MaterialTheme.typography.bodyMedium, color = HeroMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (snap.segmentName.isNotEmpty()) {
-                Text("第 " + (snap.segmentIndex + 1) + "/" + snap.segmentCount + " 段 · " + snap.segmentName, style = MaterialTheme.typography.labelLarge, color = HeroMuted)
-            }
-            if (snap.status.isNotEmpty()) Text(snap.status, style = MaterialTheme.typography.bodySmall, color = Color(0xFFE8D9B8), maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (snap.durationMs > 0) {
-                Spacer(Modifier.height(6.dp))
-                LinearProgressIndicator(
-                    progress = { (snap.positionMs.toFloat() / snap.durationMs).coerceIn(0f, 1f) },
-                    modifier = Modifier.fillMaxWidth().height(3.dp).clip(YsShape.Pill),
-                    color = Color(0xFFC9A86A),
-                    trackColor = Color.White.copy(alpha = 0.12f),
-                    strokeCap = androidx.compose.ui.graphics.StrokeCap.Round,
+        Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 18.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                // 封面：纸灯插画取右上角主体，1px 金线收边
+                Image(
+                    painter = painterResource(com.yousheng.live.R.drawable.hero_lantern), contentDescription = null,
+                    contentScale = ContentScale.Crop, alignment = Alignment.TopEnd,
+                    modifier = Modifier.size(96.dp).clip(YsShape.Tile).border(1.dp, GoldPrimary.copy(alpha = 0.35f), YsShape.Tile),
                 )
-                Row(Modifier.fillMaxWidth()) {
-                    Text(fmt(snap.positionMs), style = MaterialTheme.typography.labelMedium, color = HeroMuted)
-                    Spacer(Modifier.weight(1f))
-                    Text(fmt(snap.durationMs), style = MaterialTheme.typography.labelMedium, color = HeroMuted)
-                }
-            }
-            Spacer(Modifier.height(18.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(26.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
-                GhostIcon(Icons.Filled.SkipNext, "下一条", onSkip, enabled = snap.phase != SessionState.IDLE)
-                // 「灯」：暖金径向渐变 + 金色光晕，是整个首页的标志性画面
-                Box(contentAlignment = Alignment.Center, modifier = Modifier.shadow(28.dp, CircleShape, clip = false, ambientColor = Color(0x66C9A86A), spotColor = Color(0x99E8B86B))) {
-                    Surface(
-                        onClick = onPlay,
-                        shape = CircleShape,
-                        color = Color.Transparent,
-                        modifier = Modifier.size(84.dp).clip(CircleShape).background(
-                            Brush.radialGradient(colorStops = arrayOf(0f to Color(0xFFF3DDAE), 0.55f to Color(0xFFD4B06F), 1f to Color(0xFF8F6F30))),
-                        ),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                contentDescription = if (playing) "暂停" else if (snap.phase == SessionState.IDLE || snap.phase == SessionState.STOPPED) "开始" else "继续",
-                                tint = Color(0xFF17140E),
-                                modifier = Modifier.size(42.dp),
-                            )
-                        }
+                Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        YsStatusPill(phaseLabel(snap), live = playing)
+                        Text(
+                            snap.planName.ifEmpty { "未选方案" }, style = MaterialTheme.typography.labelSmall, color = HeroMuted,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        titleText,
+                        style = MaterialTheme.typography.headlineSmall, color = Color(0xFFF2EFE9), maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    )
+                    val meta = listOf(snap.subtitle, if (snap.segmentName.isNotEmpty()) "第 " + (snap.segmentIndex + 1) + "/" + snap.segmentCount + " 段" else "", snap.voiceName)
+                        .filter { it.isNotBlank() }
+                    if (meta.isNotEmpty()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(meta.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = HeroMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                 }
-                GhostIcon(Icons.Filled.Stop, "停止", onStop, enabled = snap.phase != SessionState.IDLE && snap.phase != SessionState.STOPPED)
+            }
+            if (!dupStatus) {
+                Spacer(Modifier.height(10.dp))
+                Text(snap.status, style = MaterialTheme.typography.bodySmall, color = Color(0xFFE8D9B8), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            if (snap.durationMs > 0) {
+                Spacer(Modifier.height(16.dp))
+                ProgressTrack((snap.positionMs.toFloat() / snap.durationMs).coerceIn(0f, 1f))
+                Spacer(Modifier.height(6.dp))
+                Row(Modifier.fillMaxWidth()) {
+                    Text(fmt(snap.positionMs), style = MaterialTheme.typography.labelSmall, color = HeroMuted)
+                    Spacer(Modifier.weight(1f))
+                    Text(fmt(snap.durationMs), style = MaterialTheme.typography.labelSmall, color = HeroMuted)
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceAround, verticalAlignment = Alignment.CenterVertically) {
+                GhostIcon(Icons.Filled.SkipNext, "下一条", onSkip, enabled = !idle)
+                // 「灯」：实心香槟金圆钮 + 顶部一道内高光，是整个首页唯一的金块
+                Surface(
+                    onClick = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); onPlay() },
+                    shape = CircleShape,
+                    color = Color.Transparent,
+                    modifier = Modifier.size(68.dp).clip(CircleShape)
+                        .background(Brush.radialGradient(colorStops = arrayOf(0f to Color(0xFFF1D7A2), 0.5f to Color(0xFFD2AE69), 1f to Color(0xFF9A7739))))
+                        .drawWithContent {
+                            drawContent()
+                            // 内高光：让金钮像一枚有厚度的漆面圆片而不是平涂色块
+                            drawOval(Brush.verticalGradient(listOf(Color(0x40FFFFFF), Color.Transparent)), topLeft = Offset(size.width * 0.14f, size.height * 0.06f), size = Size(size.width * 0.72f, size.height * 0.5f))
+                        },
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                            contentDescription = if (playing) "暂停" else if (idle) "开始" else "继续",
+                            tint = Color(0xFF17140E),
+                            modifier = Modifier.size(26.dp),
+                        )
+                    }
+                }
+                GhostIcon(Icons.Filled.Stop, "停止", onStop, enabled = !idle)
             }
             if (restoreHint) {
-                Spacer(Modifier.height(10.dp))
-                Text("上次播讲未正常结束，点「开始」从上次位置继续", style = MaterialTheme.typography.bodySmall, color = Color(0xFFE8D9B8), textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(12.dp))
+                Text("上次播讲未正常结束，点「开始」从上次位置继续", style = MaterialTheme.typography.bodySmall, color = Color(0xFFE8B86B), textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
             }
+        }
     }
+}
+
+/** 细进度线（3dp）+ 金色光点，代替系统 LinearProgressIndicator 的粗条 */
+@Composable
+private fun ProgressTrack(fraction: Float) {
+    BoxWithConstraints(Modifier.fillMaxWidth().height(3.dp)) {
+        val thumb = 11.dp
+        val travel = maxWidth - thumb
+        Box(Modifier.fillMaxWidth().height(3.dp).clip(YsShape.Pill).background(Color.White.copy(alpha = 0.10f)))
+        Box(
+            Modifier.width(thumb).height(thumb).offset { IntOffset((travel * fraction).roundToPx(), -(thumb.toPx() - 3.dp.toPx()).toInt() / 2) }
+                .background(GoldPrimary, CircleShape).align(Alignment.CenterStart),
+        )
     }
 }
 
@@ -301,10 +392,10 @@ private val HeroMuted = Color(0xFFB9B2A6)
 private fun GhostIcon(icon: ImageVector, label: String, onClick: () -> Unit, enabled: Boolean) {
     androidx.compose.material3.Surface(
         onClick = onClick, enabled = enabled, shape = CircleShape, color = Color.Transparent,
-        border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = if (enabled) 0.28f else 0.12f)),
-        modifier = Modifier.size(48.dp),
+        border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = if (enabled) 0.10f else 0.06f)),
+        modifier = Modifier.size(46.dp),
     ) {
-        Box(contentAlignment = Alignment.Center) { Icon(icon, contentDescription = label, tint = Color.White.copy(alpha = if (enabled) 0.88f else 0.35f), modifier = Modifier.size(22.dp)) }
+        Box(contentAlignment = Alignment.Center) { Icon(icon, contentDescription = label, tint = Color.White.copy(alpha = if (enabled) 0.88f else 0.35f), modifier = Modifier.size(20.dp)) }
     }
 }
 

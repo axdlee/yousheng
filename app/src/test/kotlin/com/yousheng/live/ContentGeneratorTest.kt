@@ -40,7 +40,7 @@ class ContentGeneratorTest {
         assertTrue(system.contains("一本正经俏皮"))
         assertTrue(system.contains("包袱前停顿、反转重读"))
         assertTrue(system.contains("短、自然、有反转"))
-        assertTrue(system.contains("items 条数为 2"))
+        assertTrue(system.contains("items 必须恰好 2 条"))
         assertTrue(system.contains("禁止：冒名引文"))
         assertTrue(user.contains("旧标题一") && user.contains("政治"))
     }

@@ -101,7 +101,7 @@ class SettingsRepository(private val context: Context, private val secrets: Secr
     val settings: Flow<Settings> = context.dataStore.data.map { p ->
         Settings(
             lastPlanId = p[K.plan] ?: "plan-calm",
-            voiceId = p[K.voice]?.takeUnless { it.startsWith("kokoro-") } ?: "",
+            voiceId = p[K.voice]?.takeUnless { isLegacyVoiceId(it) } ?: "",
             voiceVolume = p[K.voiceVolume] ?: 0.75f,
             musicVolume = p[K.musicVolume] ?: 0.20f,
             autogen = p[K.autogen] ?: true,
@@ -212,3 +212,6 @@ suspend fun setPttKeepAsr(on: Boolean) = context.dataStore.edit { it[K.pttKeepAs
     /** 重置全部偏好（含 Key）；LlmConfig 的其他字段一并清掉。 */
     suspend fun clearAll() = context.dataStore.edit { it.clear() }
 }
+
+/** 已停用引擎（Kokoro / CosyVoice3）留下的音色 id：任何地方都不该再选到 */
+fun isLegacyVoiceId(id: String): Boolean = id.isNotEmpty() && !(id.startsWith("zv:") || id.startsWith("cloud-"))

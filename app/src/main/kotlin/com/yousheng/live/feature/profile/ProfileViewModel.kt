@@ -81,7 +81,7 @@ class ProfileViewModel(
 
     fun resetToDefault() = viewModelScope.launch {
         settings.setProfile(BroadcasterProfile.DEFAULT)
-        message.emit("已恢复默认（葫芦手作）")
+        message.emit("已恢复默认（" + BroadcasterProfile.DEFAULT.topicLine() + "）")
     }
 
     fun applyKnowledge(items: List<ProfileAssistant.KnowledgeDraft>) = viewModelScope.launch {

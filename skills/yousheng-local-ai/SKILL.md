@@ -89,4 +89,5 @@ description: 有声小筑端侧 AI 的选型结论与实测数据：TTS 内置 C
 - App 代码：`engine/tts/ZipVoiceTtsEngine.kt`（模型 `models/zipvoice-distill-int8`：encoder.int8 5.6 MB + decoder.int8 124.7 MB + vocos_24khz 54 MB + lexicon + tokens + espeak-ng-data；`OfflineTtsZipVoiceModelConfig(tokens, encoder, decoder, vocoder, dataDir, lexicon)`，provider cpu，maxNumSentences=1；dataDir 在 sherpa ≥2.0 已被忽略并告警，可留空）；克隆音色 = `files/voices/<id>.wav|.txt|.name`（PcmDecoder 解 mp3/m4a → 24 kHz 单声道，≤12 s），测试参考来自模型包 `test_wavs/prompt.txt`（id `zv:test-*`）。
 - 服务侧事实：参考音频每次 `synthesize` 重新编码（Ace 3 估约 1 s），所以 `PlaybackService.mergeForLocal` 把同角色相邻段合并成一次合成；本地串行、云端 3 路并行；`engineMutex` 防止试听 + 预加载并发加载两份模型（曾 1.1 GB 被模拟器 lmkd 杀）；`ACTION_PREPARE` 只预加载不开会话。
 - 模拟器数据（M4 宿主实跑）：就绪 1.8–2.9 s，整条素材 rtf 0.76–0.86；3 GB AVD 合成峰值 RSS 1.4 GB 会被杀 → AVD 已调 6 GB。真机数据待补（POC-09 记录 `6）。
+- **英文参考文本会失控**（2026-12-19 Mac 复现：生成 70 s / 3.3 GB；中文参考正常；目标文本含英文单词正常）：参考音频与参考文本都用中文；引擎已在校验层拒绝（合成前 + 导入时）并加输出时长保险。
 - sherpa-onnx 2.0.4 回调：`generateWithConfigAndCallback(text, gc) { _ -> if (cancel) 0 else 1 }`，返回 0 停止、1 继续。

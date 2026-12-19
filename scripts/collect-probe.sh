@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 ADB=${ADB:-adb}
 SERIAL="${1:-}"
-if [ -n "$SERIAL" ]; then ADB="$ADB -s $SERIAL"; fi
+if [ -n "$SERIAL" ]; then export ANDROID_SERIAL="$SERIAL"; fi
 PKG="${PKG:-com.yousheng.live.debug}"
 OUT="docs/testing/evidence/$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$OUT"

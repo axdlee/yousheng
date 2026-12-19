@@ -6,8 +6,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.LaunchedEffect
+import com.yousheng.live.feature.playback.PlaybackLink
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.lifecycle.lifecycleScope
+import com.yousheng.live.core.data.AppGraph
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
@@ -19,7 +24,15 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.unit.dp
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -28,6 +41,13 @@ import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.ui.NavDisplay
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import com.yousheng.live.feature.home.HomeScreen
 import com.yousheng.live.feature.knowledge.KnowledgeScreen
 import com.yousheng.live.feature.material.MaterialEditorScreen
@@ -86,6 +106,48 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         pendingImport = intent.getStringExtra("autoImport")
+        applyDebugKeyIntent(intent)
+    }
+
+    /**
+     * Debug 包专属：用 adb 配 Key，避免真机输入法（Wetype 中文模式）吃字母。
+     * am start -n com.yousheng.live.debug/com.yousheng.live.MainActivity
+     *   --es cloudApiKey <硅基流动 Key> [--es cloudModel FunAudioLLM/CosyVoice2-0.5B]
+     *   --es llmApiKey <Key> [--es llmBaseUrl …] [--es llmPath …] [--es llmModel …] [--es llmLightModel …]
+     * Key 只进 Keystore 加密的 DataStore；Release 包直接忽略。
+     */
+    private fun applyDebugKeyIntent(intent: Intent) {
+        if (!BuildConfig.DEBUG) return
+        // 模拟器没法用 adb 输中文（输入法无广播接收器）：用 intent 走首页同一条「文字指令」解析与分发链路，便于自动化走查
+        intent.getStringExtra("debugCommand")?.let { text ->
+            intent.removeExtra("debugCommand")
+            lifecycleScope.launch {
+                val o = com.yousheng.live.engine.command.LocalCommandParser().parse(text, com.yousheng.live.core.model.CommandSource.UI)
+                android.util.Log.i("YS/DEBUG", "文字指令「" + text + "」→ " + o.message + " / " + o.commands.size + " 条")
+                o.commands.forEach { c -> val r = com.yousheng.live.feature.playback.PlaybackLink.send(applicationContext, c); android.util.Log.i("YS/DEBUG", "结果 " + r.status + " " + r.message) }
+            }
+        }
+        val cloudKey = intent.getStringExtra("cloudApiKey")?.trim()
+        val llmKey = intent.getStringExtra("llmApiKey")?.trim()
+        if (cloudKey == null && llmKey == null) return
+        val cloudModel = intent.getStringExtra("cloudModel")?.trim()
+        val llmBaseUrl = intent.getStringExtra("llmBaseUrl")?.trim()
+        val llmPath = intent.getStringExtra("llmPath")?.trim()
+        val llmModel = intent.getStringExtra("llmModel")?.trim()
+        val llmLight = intent.getStringExtra("llmLightModel")?.trim()
+        listOf("cloudApiKey", "llmApiKey").forEach { intent.removeExtra(it) }
+        lifecycleScope.launch {
+            val s = AppGraph.settings
+            if (cloudKey != null) {
+                val cur = s.cloudTts.first()
+                s.saveCloudTts(cur.copy(apiKey = cloudKey, model = cloudModel ?: cur.model, voice = if (cloudModel != null && cloudModel != cur.model) "" else cur.voice))
+            }
+            if (llmKey != null) {
+                val cur = s.llm.first()
+                s.saveLlm(cur.copy(apiKey = llmKey, baseUrl = llmBaseUrl ?: cur.baseUrl, path = llmPath ?: cur.path, model = llmModel ?: cur.model, lightModel = llmLight ?: cur.lightModel))
+            }
+            android.util.Log.i("YS/DEBUG", "adb 配 Key 已保存 cloud=" + (cloudKey != null) + " llm=" + (llmKey != null))
+        }
     }
 
     @OptIn(ExperimentalMaterial3Api::class)
@@ -94,6 +156,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge(statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT), navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT))
         super.onCreate(savedInstanceState)
         pendingImport = intent.getStringExtra("autoImport")
+        applyDebugKeyIntent(intent)
         setContent {
             YouShengTheme {
                 val backStack = rememberNavBackStack(HomeRoute)
@@ -101,9 +164,33 @@ class MainActivity : ComponentActivity() {
                 val popBack: () -> Unit = { if (backStack.size > 1) backStack.removeLastOrNull() }
                 val importPath = pendingImport
                 LaunchedEffect(importPath) { if (importPath != null && backStack.lastOrNull() !is MaterialListRoute) backStack.add(MaterialListRoute) }
+                // 任何页面投递的命令结果都在页面底部提示（首页有自己的 snackbar，不重复）
+                val rootSnackbar = remember { SnackbarHostState() }
+                val onHome by rememberUpdatedState(backStack.lastOrNull() is HomeRoute)
+                LaunchedEffect(Unit) { PlaybackLink.results.collect { r -> if (!onHome) rootSnackbar.showSnackbar(r.message) } }
+                Box(Modifier.fillMaxSize()) {
                 NavDisplay(
                     backStack = backStack,
                     onBack = popBack,
+                    // 原生 App 的页面切换：新页从右侧滑入、旧页向左让位；返回/预测性返回反向，不再是网页式的交叉淡入
+                    transitionSpec = {
+                        ContentTransform(
+                            fadeIn(tween(200)) + slideInHorizontally(tween(280, easing = FastOutSlowInEasing)) { it / 4 },
+                            fadeOut(tween(140)) + slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { -it / 6 },
+                        )
+                    },
+                    popTransitionSpec = {
+                        ContentTransform(
+                            fadeIn(tween(200)) + slideInHorizontally(tween(280, easing = FastOutSlowInEasing)) { -it / 6 },
+                            fadeOut(tween(140)) + slideOutHorizontally(tween(240, easing = FastOutSlowInEasing)) { it / 4 },
+                        )
+                    },
+                    predictivePopTransitionSpec = {
+                        ContentTransform(
+                            fadeIn(tween(200)) + slideInHorizontally(tween(280, easing = FastOutSlowInEasing)) { -it / 6 },
+                            fadeOut(tween(140)) + slideOutHorizontally(tween(240, easing = FastOutSlowInEasing)) { it / 4 },
+                        )
+                    },
                     entryProvider = entryProvider {
                         entry<HomeRoute> {
                             HomeScreen(
@@ -152,17 +239,18 @@ class MainActivity : ComponentActivity() {
                         entry<MaterialListRoute> {
                             MaterialScreen(
                                 onEdit = { id -> backStack.add(MaterialEditorRoute(id)) }, autoImportPath = importPath,
+                                onOpenStudio = { backStack.add(StudioRoute) },
                                 bottomBar = { com.yousheng.live.ui.components.YsNavigationBar(com.yousheng.live.ui.components.RootTab.Materials) { tab -> switchRootTab(backStack, tab) } },
                             )
                         }
                         entry<MaterialEditorRoute> { key -> MaterialEditorScreen(materialId = key.materialId, onBack = popBack) }
                         entry<StudioRoute> { StudioScreen(onBack = popBack, onOpenSettings = { backStack.add(AiSettingsRoute) }) }
                         entry<AiSettingsRoute> { AiSettingsScreen(onBack = popBack) }
-                        entry<VoiceSettingsRoute> { VoiceSettingsScreen(onBack = popBack) }
+                        entry<VoiceSettingsRoute> { VoiceSettingsScreen(onBack = popBack, onOpenVoices = { backStack.add(VoiceProfilesRoute) }) }
                         entry<KnowledgeRoute> { KnowledgeScreen(onBack = popBack) }
                         entry<ProfileRoute> { com.yousheng.live.feature.profile.ProfileScreen(onBack = popBack, onOpenKnowledge = { backStack.add(KnowledgeRoute) }, onOpenAiSettings = { backStack.add(AiSettingsRoute) }) }
             entry<RemoteRoute> { com.yousheng.live.feature.settings.RemoteSettingsScreen(onBack = popBack) }
-            entry<HistoryRoute> { com.yousheng.live.feature.history.HistoryScreen(onBack = popBack) }
+            entry<HistoryRoute> { com.yousheng.live.feature.history.HistoryScreen(onBack = popBack, onOpenHome = { switchRootTab(backStack, com.yousheng.live.ui.components.RootTab.Home) }) }
             entry<PreferenceRoute> { com.yousheng.live.feature.settings.PreferenceScreen(onBack = popBack) }
             entry<DiagnosticsRoute> { com.yousheng.live.feature.settings.DiagnosticsScreen(onBack = popBack) }
             entry<DataRoute> { com.yousheng.live.feature.settings.DataScreen(onBack = popBack) }
@@ -170,6 +258,8 @@ class MainActivity : ComponentActivity() {
         entry<VoiceProfilesRoute> { com.yousheng.live.feature.voice.VoiceProfileScreen(onBack = popBack) }
                     },
                 )
+                SnackbarHost(rootSnackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 24.dp))
+                }
             }
         }
     }

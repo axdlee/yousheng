@@ -4,6 +4,7 @@ import com.yousheng.live.core.model.ApplyMode
 import com.yousheng.live.core.model.CommandAction
 import com.yousheng.live.core.model.GenerationMode
 import com.yousheng.live.core.model.CommandStatus
+import com.yousheng.live.core.data.SeedData
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -24,7 +25,7 @@ class CommandDispatcher(private val control: PlaybackControl) {
     private val internal = setOf(CommandAction.SET_FAVORITE, CommandAction.UNBLOCK, CommandAction.PREVIEW)
     val supported: Set<CommandAction> = CommandAction.entries.toSet() - laterStage.keys - internal
     private val afterItemAllowed = setOf(
-        CommandAction.SET_PRESET, CommandAction.SET_VOICE, CommandAction.INSERT_SEGMENT, CommandAction.ADJUST_PLAN, CommandAction.PLAN_PATCH,
+        CommandAction.SET_PRESET, CommandAction.INSERT_SEGMENT, CommandAction.ADJUST_PLAN, CommandAction.PLAN_PATCH,
     )
 
     private val mutex = Mutex()
@@ -34,15 +35,16 @@ class CommandDispatcher(private val control: PlaybackControl) {
 
     suspend fun dispatch(command: Command): CommandResult = mutex.withLock {
         if (seen.put(command.id, command.at) != null) {
-            return CommandResult(command.id, CommandStatus.FAILED, "重复命令已忽略：${label(command.action)}")
+            return CommandResult(command.id, CommandStatus.FAILED, "重复命令已忽略：${describe(command)}")
         }
         while (seen.size > 256) seen.remove(seen.keys.first())
         laterStage[command.action]?.let { stage ->
-            return CommandResult(command.id, CommandStatus.FAILED, "「${label(command.action)}」将在阶段 $stage 实现")
+            return CommandResult(command.id, CommandStatus.FAILED, "「${describe(command)}」将在阶段 $stage 实现")
         }
         if (command.applyMode == ApplyMode.AFTER_ITEM && command.action in afterItemAllowed) {
             afterItem[command.id] = command
-            return CommandResult(command.id, CommandStatus.QUEUED, "将在当前内容播完后执行：${label(command.action)}")
+            control.afterItemQueued()
+            return CommandResult(command.id, CommandStatus.QUEUED, "将在当前内容播完后执行：${describe(command)}")
         }
         runNow(command)
     }
@@ -77,23 +79,33 @@ class CommandDispatcher(private val control: PlaybackControl) {
                 val gender = c.args["gender"]?.takeIf { it.isNotBlank() }
                 val tag = c.args["tag"]?.takeIf { it.isNotBlank() }
                 val voice = if (gender != null || tag != null) {
-                    control.findVoiceByTags(gender, tag) ?: return fail(c, "没有找到" + (if (gender == "female") "女声" else if (gender == "male") "男声" else "音色") + (tag?.let { "（$it）" } ?: "") + "，可以到音色中心选择")
+                    control.findVoiceByTags(gender, tag) ?: return fail(c, "没有找到" + (if (gender == "female") "女声" else if (gender == "male") "男声" else "音色") + (tag?.let { "（$it）" } ?: "") + "。现有音色：" + control.listVoiceNames().take(8).joinToString("、").ifEmpty { "（还没有）" } + "，可以到「更多 → 音色管理」试听后选用")
                 } else {
                     val q = c.args["id"] ?: c.args["profileId"] ?: c.args["voiceId"] ?: c.args["query"] ?: c.args["name"] ?: ""
-                    control.findVoice(q) ?: return fail(c, "找不到音色「$q」")
+                    if (q.isBlank() && c.args["role"] == "duo") return ok(c, control.setDuoVoice(""))
+                    control.findVoice(q) ?: return fail(c, "没有找到叫「$q」的音色或方案。现有音色：" + control.listVoiceNames().take(8).joinToString("、").ifEmpty { "（还没有）" })
                 }
-                control.setVoice(voice.id); ok(c, "已切换音色「${voice.displayName}」")
+                if (c.args["role"] == "duo") {
+                    if (voice.id.isBlank()) return ok(c, control.setDuoVoice(""))
+                    try { ok(c, control.setDuoVoice(voice.id)) } catch (e: VoiceRejectedException) { fail(c, e.message ?: "音色不可用") }
+                } else try { ok(c, control.setVoice(voice.id)) } catch (e: VoiceRejectedException) { fail(c, e.message ?: "音色不可用") }
             }
             CommandAction.SET_VOLUME -> {
                 val channel = c.args["channel"]?.let { k -> VolumeChannel.entries.firstOrNull { it.key == k } }
                     ?: return fail(c, "音量通道必须是 voice 或 music")
                 val previous = control.volume(channel)
-                val value = c.args["value"]?.let { parseVolume(it) }
-                    ?: c.args["delta"]?.trim()?.removePrefix("+")?.toIntOrNull()?.let { d -> (previous * 100).toInt() + d }
+                val base = (previous * 100).toInt()
+                val absolute = c.args["value"]?.let { parseVolume(it) }
+                // 相对调节（「小一点」）夹到 0–100：已经 0% 再小一点不该报错，而是告诉用户已经到底
+                val value = absolute ?: c.args["delta"]?.trim()?.removePrefix("+")?.toIntOrNull()?.let { d -> (base + d).coerceIn(0, 100) }
                     ?: return fail(c, "需要 value(0–100) 或 delta(±整数)")
-                if (value !in 0..100) return fail(c, "音量超出范围：$value")
                 control.setVolume(channel, value / 100f)
-                ok(c, "${channel.label}音量已设为 $value", c.inverse(CommandAction.SET_VOLUME, "channel" to channel.key, "value" to (previous * 100).toInt().toString()))
+                val reply = when {
+                    absolute != null && value !in 0..100 -> return fail(c, "音量超出范围：$value")
+                    absolute == null && value == base -> channel.label + if (base == 0) "已经是最小了（0%）" else "已经是最大了（100%）"
+                    else -> "${channel.label}音量已设为 $value"
+                }
+                ok(c, reply, c.inverse(CommandAction.SET_VOLUME, "channel" to channel.key, "value" to base.toString()))
             }
             CommandAction.MUSIC_ONLY -> {
                 val minutes = c.args["minutes"]?.toIntOrNull() ?: 5
@@ -111,8 +123,9 @@ class CommandDispatcher(private val control: PlaybackControl) {
                     ?: c.args["categoryId"]?.takeIf { it.isNotBlank() }?.let { cat -> control.pickMaterials(cat, c.args["count"]?.toIntOrNull() ?: 1).map { it.id } }
                     ?: return fail(c, "需要 materialId 或 categoryId")
                 val now = c.args["when"] == "now" || c.args["now"] == "true"
+                if (materialIds.isEmpty()) return fail(c, "栏目「" + (SeedData.categories.firstOrNull { it.id == c.args["categoryId"] }?.name ?: c.args["categoryId"]) + "」还没有可用素材，先到素材库或创作室添加")
                 val n = control.insertItems(materialIds, now)
-                if (n <= 0) fail(c, "当前没有在播放，无法插播") else ok(c, if (now) "已插播 " + n + " 条" else "已排在当前内容之后：" + n + " 条")
+                if (n <= 0) fail(c, "现在没有在播讲，插播不了：先到首页点「开始」") else ok(c, if (now) "已插播 " + n + " 条" else "已排在当前内容之后：" + n + " 条")
             }
             CommandAction.ADJUST_PLAN -> {
                 val action = c.args["action"]?.trim() ?: return fail(c, "需要 action（skip_segment / add_music / add_silence）")
@@ -157,7 +170,11 @@ class CommandDispatcher(private val control: PlaybackControl) {
             }
         }
         CommandAction.PREVIEW -> {
-            val voiceId = c.args["voiceId"] ?: return fail(c, "试听需要 voiceId")
+            c.args["materialId"]?.takeIf { it.isNotBlank() }?.let { id ->
+                val (status, msg) = control.previewMaterial(id)
+                return CommandResult(c.id, status, msg)
+            }
+            val voiceId = c.args["voiceId"] ?: return fail(c, "试听需要 voiceId 或 materialId")
             val text = c.args["text"]?.trim().orEmpty()
             if (text.isEmpty()) return fail(c, "试听文本为空")
             val (status, msg) = control.previewVoice(voiceId, text, c.args["force"] == "true")
@@ -171,7 +188,7 @@ class CommandDispatcher(private val control: PlaybackControl) {
                 if (control.setAutogen(enabled)) ok(c, if (enabled) "已开启自动补货" else "已关闭自动补货") else fail(c, "自动补货当前不可用：TTS 引擎未就绪")
             }
             CommandAction.FAVORITE_CURRENT, CommandAction.BLOCK_CURRENT -> {
-                val id = control.currentMaterialId() ?: return fail(c, "当前没有正在播放的内容")
+                val id = control.currentMaterialId() ?: return fail(c, "现在没有正在播讲的条目（可能在放音乐或留白），等讲到内容时再说一次")
                 if (c.action == CommandAction.FAVORITE_CURRENT) {
                     control.setFavorite(id, true)
                     ok(c, "已收藏当前内容", c.inverse(CommandAction.SET_FAVORITE, "materialId" to id, "value" to "false"))
@@ -203,7 +220,7 @@ class CommandDispatcher(private val control: PlaybackControl) {
                 control.setAiRatio(target ?: (control.aiRatio() + delta!!.toFloat()).coerceIn(0f, 1f))
                 ok(c, "已把原创比例调到 " + "%.0f".format((target ?: (control.aiRatio() + delta!!.toFloat())).coerceIn(0f, 1f) * 100) + "%")
             }
-            else -> fail(c, "「${label(c.action)}」尚未实现")
+            else -> fail(c, "「${describe(c)}」尚未实现")
         }
     } catch (e: Exception) {
         fail(c, "执行失败：${e.message ?: e.javaClass.simpleName}")
@@ -217,6 +234,16 @@ class CommandDispatcher(private val control: PlaybackControl) {
         return CommandResult(c.id, CommandStatus.APPLIED, message, undoToken = c.id)
     }
     private fun fail(c: Command, message: String) = CommandResult(c.id, CommandStatus.FAILED, message)
+    /** 给用户看的命令说明（排队 / 去重 / 未实现提示用），不暴露枚举名 */
+    private fun describe(c: Command): String {
+        val cat = c.args["categoryId"]?.let { id -> SeedData.categories.firstOrNull { it.id == id }?.name } ?: ""
+        return when (c.action) {
+            CommandAction.INSERT_SEGMENT -> "插播 " + (c.args["count"]?.let { "$it 条" } ?: c.args["minutes"]?.let { "$it 分钟" } ?: "1 条") + cat
+            CommandAction.ADJUST_PLAN -> (if (c.args["delta"]?.startsWith("-") == true) "少一点" else "多讲一些") + cat
+            CommandAction.SET_VOICE -> "换音色"; CommandAction.SET_PRESET -> "切换方案"; CommandAction.PLAN_PATCH -> "组合调整"
+            else -> when (c.action) { CommandAction.PAUSE -> "暂停"; CommandAction.RESUME -> "继续"; CommandAction.STOP -> "停止陪伴"; CommandAction.SKIP_ITEM -> "下一条"; CommandAction.MUSIC_ONLY -> "只听音乐"; CommandAction.SILENCE -> "留白"; CommandAction.HUMAN_TAKEOVER -> "人工接管"; CommandAction.FAVORITE_CURRENT -> "收藏"; CommandAction.BLOCK_CURRENT -> "不再播放"; CommandAction.SET_VOLUME -> "调音量"; CommandAction.REFRESH -> "换一批内容"; CommandAction.SET_AUTOGEN -> "自动补货开关"; CommandAction.SET_STAGE -> "切换阶段"; else -> "其他调整" }
+        }
+    }
     private fun label(a: CommandAction) = a.name.lowercase().replace('_', ' ')
 
     /** 解析 PLAN_PATCH 的子命令：接受 [{action,args}] 或 {"commands":[...]}，args 值一律转字符串。 */

@@ -61,9 +61,11 @@ class LocalCommandParserTest {
         assertEquals("female", voice.args["gender"])
         assertEquals("温柔", voice.args["tag"])
         assertEquals("male", one("改成男声").commands.single().args["gender"])
-        val unknown = one("换成深夜电台")
-        assertTrue(unknown.needsConfirm)
-        assertTrue(unknown.commands.isEmpty())
+        // 未知名字的「换成 X」交给服务按音色名找（找不到时服务列出可选项），不再弹「要打开方案列表吗」
+        val unknown = one("换成深夜电台").commands.single()
+        assertEquals(CommandAction.SET_VOICE, unknown.action)
+        assertEquals("深夜电台", unknown.args["query"])
+        assertEquals("小雅", one("换成小雅").commands.single().args["query"])
     }
 
     @Test fun insertSegment() {

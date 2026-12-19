@@ -56,6 +56,7 @@ import com.yousheng.live.ui.components.LineSubtle
 import com.yousheng.live.ui.components.YsCard
 import com.yousheng.live.ui.components.YsCardTitleStyle
 import com.yousheng.live.ui.components.YsEmpty
+import com.yousheng.live.ui.components.YsEmptyGuide
 import com.yousheng.live.ui.components.YsField
 import com.yousheng.live.ui.components.YsIconButton
 import com.yousheng.live.ui.components.YsPill
@@ -228,7 +229,7 @@ fun StudioScreen(onBack: () -> Unit, onOpenSettings: () -> Unit, vm: StudioViewM
             }
 
             item { YsSectionLabel("生成任务") }
-            if (jobs.isEmpty()) item { YsEmpty("还没有生成任务") }
+            if (jobs.isEmpty()) item { YsEmptyGuide("还没有生成任务", "点上面的功能卡发起一次：AI 起草的内容先进「待审核」，确认后才入库，不会直接播出去。") }
             else item {
                 YsRows {
                     jobs.forEachIndexed { i, j ->
