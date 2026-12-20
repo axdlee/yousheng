@@ -13,8 +13,8 @@ android {
     applicationId = "com.yousheng.live"
     minSdk = 31
     targetSdk = 36
-    versionCode = 6
-    versionName = "0.3.2"
+    versionCode = 7
+    versionName = "0.3.3"
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     ndk {
       // 只保留目标手机 ABI（一加 Ace 3 / Ace 3 Pro 均为 arm64）；AGP 9 已移除 packaging.jniLibs.includes
