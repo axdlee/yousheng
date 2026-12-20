@@ -77,9 +77,11 @@ object VoiceCatalog {
         if (family == FAMILY_LOCAL) {
             localStem(v.id)?.removePrefix("test-")?.takeIf { isLocalSample(v.id) }?.let { stem ->
                 // 参考音频底噪（2026-12-20 实测 5% 分位帧响度）：零样本克隆会把参考的底噪一起复刻，这是「第二音色有电磁音」的来源
+                // 爆裂点 = 相邻样本突变 >0.3 满幅，2026-12-20 18:50 逐样本实测参考 WAV：news-female 84 次/秒，其余 ≤0.2
                 val noiseNote = when (stem) {
                     "leijun-1" -> "参考是现场演讲录音，底噪约 -42 dB，克隆后停顿里能听到噪声；正式播讲建议用「借云端的声音」做干净克隆"
-                    else -> "参考底噪约 -61 dB，可用；克隆音色（如借云端预设做的）更干净"
+                    "news-female" -> "参考本身带爆裂点（每分钟约 90 次），克隆后每个字都带「呲啦」；只适合当基准，别当主音色或搭档"
+                    else -> "参考底噪约 -61 dB、无爆裂点，可用；克隆音色（如借云端预设做的）更干净"
                 }
                 return Meta(LOCAL_SAMPLES[stem] ?: v.displayName, stem, family, "ZipVoice · 模型自带示例 · $noiseNote", sample = true)
             }
