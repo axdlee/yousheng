@@ -76,7 +76,12 @@ object VoiceCatalog {
         }
         if (family == FAMILY_LOCAL) {
             localStem(v.id)?.removePrefix("test-")?.takeIf { isLocalSample(v.id) }?.let { stem ->
-                return Meta(LOCAL_SAMPLES[stem] ?: v.displayName, stem, family, "ZipVoice · 模型自带示例", sample = true)
+                // 参考音频底噪（2026-12-20 实测 5% 分位帧响度）：零样本克隆会把参考的底噪一起复刻，这是「第二音色有电磁音」的来源
+                val noiseNote = when (stem) {
+                    "leijun-1" -> "参考是现场演讲录音，底噪约 -42 dB，克隆后停顿里能听到噪声；正式播讲建议用「借云端的声音」做干净克隆"
+                    else -> "参考底噪约 -61 dB，可用；克隆音色（如借云端预设做的）更干净"
+                }
+                return Meta(LOCAL_SAMPLES[stem] ?: v.displayName, stem, family, "ZipVoice · 模型自带示例 · $noiseNote", sample = true)
             }
             return Meta(v.displayName.ifBlank { localStem(v.id) ?: v.id }, null, family, "ZipVoice · 本地克隆", sample = false)
         }

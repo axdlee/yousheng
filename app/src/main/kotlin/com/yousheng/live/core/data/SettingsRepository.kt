@@ -50,6 +50,10 @@ data class Settings(
     val ttsEngine: String = "auto",
     /** 本地合成过热保护：off 不拦 / relaxed 只在系统 Thermal Status ≥ 4（CRITICAL）才停本地补货（默认）/ standard ≥ 3 */
     val thermalGuard: String = "relaxed",
+    /** 本地 ZipVoice 合成线程数（用户 12-20：想让用户指定用几个核）；真机实测见 docs/testing/阶段00-真机测试记录.md */
+    val zipThreads: Int = 4,
+    /** ZipVoice flow 步数：2 快速（比实时快）/ 4 标准 / 8 精细，真机基准见 阶段00记录「ZipVoice 线程数与步数基准」 */
+    val zipSteps: Int = 2,
     /** 已应用的多音字规则版本（PolyphoneFixer.VERSION）：不一致时播放服务作废全部音频缓存 */
     val pronVersion: Int = 0,
     /** 停顿倍率（%）：作用于剧本停顿与段落间静音 */
@@ -86,6 +90,8 @@ class SettingsRepository(private val context: Context, private val secrets: Secr
         val voiceMode = stringPreferencesKey("voice_mode")
         val ttsEngine = stringPreferencesKey("tts_engine")
         val thermalGuard = stringPreferencesKey("thermal_guard")
+        val zipThreads = intPreferencesKey("zip_threads")
+        val zipSteps = intPreferencesKey("zip_steps")
         val pronVersion = intPreferencesKey("pron_version")
         val pauseScale = intPreferencesKey("pause_scale")
         val remoteEnabled = booleanPreferencesKey("remote_enabled")
@@ -130,6 +136,8 @@ class SettingsRepository(private val context: Context, private val secrets: Secr
             voiceMode = p[K.voiceMode] ?: "fixed",
             ttsEngine = p[K.ttsEngine] ?: "auto",
             thermalGuard = p[K.thermalGuard] ?: "relaxed",
+            zipThreads = (p[K.zipThreads] ?: 4).coerceIn(1, 8),
+            zipSteps = (p[K.zipSteps] ?: 2).let { if (it == 2 || it == 3) it else 4 },
             pronVersion = p[K.pronVersion] ?: 0,
             pauseScale = p[K.pauseScale] ?: 150,
             remoteEnabled = p[K.remoteEnabled] ?: false,
@@ -178,6 +186,8 @@ class SettingsRepository(private val context: Context, private val secrets: Secr
     suspend fun setVoiceMode(mode: String) = context.dataStore.edit { it[K.voiceMode] = mode }
     suspend fun setTtsEngine(engine: String) = context.dataStore.edit { it[K.ttsEngine] = engine }
     suspend fun setThermalGuard(v: String) = context.dataStore.edit { it[K.thermalGuard] = v }
+    suspend fun setZipThreads(n: Int) = context.dataStore.edit { it[K.zipThreads] = n.coerceIn(1, 8) }
+    suspend fun setZipSteps(n: Int) = context.dataStore.edit { it[K.zipSteps] = n }
     suspend fun setPronVersion(v: Int) = context.dataStore.edit { it[K.pronVersion] = v }
     suspend fun setPauseScale(percent: Int) = context.dataStore.edit { it[K.pauseScale] = percent.coerceIn(50, 200) }
     suspend fun setRemoteEnabled(on: Boolean) = context.dataStore.edit { it[K.remoteEnabled] = on }

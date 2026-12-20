@@ -143,6 +143,8 @@ class VoiceSettingsViewModel(private val settings: SettingsRepository) : ViewMod
 
     fun setTtsEngine(e: String) = viewModelScope.launch { settings.setTtsEngine(e) }
     fun setThermalGuard(v: String) = viewModelScope.launch { settings.setThermalGuard(v) }
+    fun setZipThreads(n: Int) = viewModelScope.launch { settings.setZipThreads(n) }
+    fun setZipSteps(n: Int) = viewModelScope.launch { settings.setZipSteps(n) }
 
     fun setEnabled(on: Boolean) = viewModelScope.launch { settings.setPttEnabled(on) }
     fun setMaxSeconds(n: Int) = viewModelScope.launch { settings.setPttMaxSeconds(n) }
@@ -275,108 +277,30 @@ fun VoiceSettingsScreen(onBack: () -> Unit, onOpenVoices: () -> Unit = {}, vm: V
                     }
                 }
                 Text("只影响本地 ZipVoice 的后台补货与前瞻合成，云端合成不受影响；系统过热会自己降频，关掉也不会损坏手机。", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
-                val modelTick by vm.modelTick.collectAsState()  // 直接读 .value 不会触发重组，状态行会停在导入前的旧文案
-                // 正式包内置模型首启在后台释放：释放中显示进度，释放完（running 翻转）重算就绪状态
-                val bundle by com.yousheng.live.engine.model.BundledModels.progress.collectAsState()
-                val (zdir, zmissing) = remember(modelTick, bundle.running, bundle.finished) { ZipVoiceTtsEngine.modelStatus(context) }
                 Hairline()
-                if (bundle.running) StatusRow("内置模型释放中 " + bundle.percent + "% · " + bundle.current.substringAfterLast('/'), true)
-                else StatusRow(if (zmissing.isEmpty()) "本地模型就绪 · " + zdir.name + (if (bundle.finished) "（安装包内置）" else "") else "本地模型缺失 · " + zmissing.joinToString("、"), zmissing.isEmpty())
-                Text(zdir.absolutePath, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
-                Hairline()
-                ImportModelRow(vm, importing, importMsg) { importLauncher.launch(arrayOf("*/*")) }
-                Hairline()
-                YsRow(title = "音色管理与克隆", icon = Icons.Outlined.RecordVoiceOver, help = "本地音色 = 3–12 秒参考音频 + 一字不差的参考文本；云端预设只能云端用，可借声音到本地", onClick = onOpenVoices)
-            }
-            YsSectionLabel("云端 TTS", help = "兜底 / 可选。OpenAI 兼容 /audio/speech 接口，默认硅基流动 CosyVoice2（8 个预设音色，支持克隆）；「自动」时云端优先（本地克隆音色先本地），「只用云端」未配置或失败时底乐垫场。MOSS-TTSD 只能用克隆音色：先在服务商控制台用参考音频创建，再「拉取克隆音色」。")
-            YsCard {
-                val cloud by vm.cloud.collectAsState()
-                val custom by vm.customVoices.collectAsState()
-                val msg by vm.cloudMsg.collectAsState()
-                var keyText by remember { mutableStateOf("") }
-                if (!cloud.isConfigured) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("还没有账号？", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
-                    TextAction("注册硅基流动（邀请码 kIXS1Gw6）", { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://cloud.siliconflow.cn/i/kIXS1Gw6"))) })
-                }
-                Text(if (cloud.isConfigured) "API Key 已保存（末 4 位 " + cloud.apiKey.takeLast(4) + "），粘贴新 Key 可覆盖" else "API Key", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    YsField(value = keyText, onValueChange = { keyText = it.trim() }, placeholder = "sk-…", modifier = Modifier.weight(1f))
-                    YsSecondaryButton("保存", onClick = { vm.saveCloudKey(keyText); keyText = "" }, enabled = keyText.isNotBlank())
-                    if (cloud.isConfigured) YsSecondaryButton("清除", onClick = { vm.clearCloudKey() })
-                }
-                Text("模型", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                Text("本地合成线程数", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(CloudTtsConfig.MODEL_COSYVOICE2 to "CosyVoice2 0.5B", CloudTtsConfig.MODEL_MOSS_TTSD to "MOSS-TTSD").forEach { (m, label) ->
-                        YsPill(text = label, selected = cloud.model == m, onClick = { vm.setCloudModel(m) })
+                    listOf(2, 3, 4, 5, 6, 8).forEach { n ->
+                        YsPill(text = "$n 线程", selected = settings.zipThreads == n, onClick = { vm.setZipThreads(n) })
                     }
                 }
-                Text("音色（预设 + 克隆）", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    CloudTtsEngine.presetVoices(cloud.model).forEach { v -> YsPill(text = v.displayName, selected = cloud.voice == v.ref, onClick = { vm.setCloudVoice(v.ref!!) }) }
-                    custom.forEach { v -> YsPill(text = v.displayName, selected = cloud.voice == v.ref, onClick = { vm.setCloudVoice(v.ref!!) }, icon = Icons.Outlined.RecordVoiceOver) }
-                }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    YsSecondaryButton("拉取克隆音色", onClick = { vm.fetchCustomVoices() }, enabled = cloud.isConfigured)
-                    YsPrimaryButton("试听", onClick = { vm.testCloud(context, keyText) }, enabled = cloud.isConfigured || keyText.isNotBlank(), fill = false)
-                }
-                if (msg.isNotBlank()) Text(msg, style = MaterialTheme.typography.bodyMedium, color = if (msg.startsWith("成功") || msg.startsWith("已") || msg.startsWith("API")) cs.primary else cs.onSurfaceVariant)
-            }
-            YsSectionLabel("多音字纠正", help = "TTS 遇到多音字（干燥的干、慢慢地走的地、跑得快的得）可能读错音。开启后把这类字换成只有一种读法的同音字再送 TTS（「干燥→甘燥」「慢慢地→慢慢的」），只改朗读文本，不动素材原文、不改模型、不拖慢生成；内置常见规则可整体关闭，自己加的规则始终生效，换了更强的 TTS 也留着。")
-            PolyphoneCard(vm, settings)
-            YsSectionLabel("浮窗权限", help = "不授权浮窗时，首页与通知栏仍可完整操作")
-            YsCard {
-                StatusRow(if (overlayOk) "已授权" else "未授权", overlayOk, action = if (!overlayOk) ({ TextAction("去授权", { overlayLauncher.launch(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + context.packageName))) }) }) else null)
-                YsPrimaryButton(if (floating) "隐藏浮窗" else if (overlayOk) "显示浮窗" else "去授权并显示浮窗", onClick = {
-                    if (overlayOk) FloatingWindow.toggle(context) else overlayLauncher.launch(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + context.packageName)))
-                })
-            }
-            YsSectionLabel("麦克风权限")
-            YsCard {
-                StatusRow(if (micOk) "已授权" else "未授权", micOk, action = if (!micOk) ({ TextAction("去授权", { micLauncher.launch(Manifest.permission.RECORD_AUDIO) }) }) else null)
-                Column(Modifier.fillMaxWidth()) {
-                    YsSwitchRow("按住说话", help = "不会抢直播 App 的麦克风；直播 App 占麦时系统会静音本应用的录音，浮窗会提示「直播占麦中」，此时用按钮 / 通知操作。关闭后浮窗不显示说话条", checked = ptt.enabled, onChange = { vm.setEnabled(it) })
-                    Hairline()
-                    Column(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
-                        Text("单次最长", style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium))
-                        Spacer(Modifier.height(8.dp))
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(15, 30, 45, 60).forEach { n -> YsPill(text = n.toString() + " 秒", selected = ptt.maxSeconds == n, onClick = { vm.setMaxSeconds(n) }) }
-                        }
+                Text("真机实测（Ace 3，46 字）：2 线程 1.7 倍实时、4 线程 1.2–1.4、6 线程 1.5、8 线程 2.0 —— 不是越多越快，小核会拖后腿，默认 4 是最优。改了之后下次合成生效（引擎重新加载）。", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                Hairline()
+                Text("本地合成步数", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(2 to "2 步 · 快速（默认）", 3 to "3 步 · 均衡", 4 to "4 步 · 稳").forEach { (n, label) ->
+                        YsPill(text = label, selected = settings.zipSteps == n, onClick = { vm.setZipSteps(n) })
                     }
-                    Hairline()
-                    YsSwitchRow("识别后保留 ASR 常驻", help = "关：松手识别完即释放（省约 230 MB，下次多等 1.5 s）；开：直播期间更快", checked = ptt.keepAsrLoaded, onChange = { vm.setKeepAsr(it) })
                 }
-            }
-            YsSectionLabel("离线 ASR")
-            YsCard {
-                val modelTick by vm.modelTick.collectAsState()
-                val bundle by com.yousheng.live.engine.model.BundledModels.progress.collectAsState()
-                val para = remember(modelTick, bundle.running, bundle.finished) { ModelStore.paraformerStatus(context) }
-                val sense = remember(modelTick, bundle.running, bundle.finished) { ModelStore.senseVoiceStatus(context) }
-                // POC-08 定稿：Paraformer-Small 为主，SenseVoice 只作回退；两行各报各的模型状态
-                Text("Paraformer-Small int8（主）：" + (if (para.ready) "模型就绪 " + para.name else "缺失 " + para.missing.joinToString()), style = MaterialTheme.typography.bodyMedium, color = if (para.ready) cs.primary else cs.error)
-                Text("SenseVoiceSmall int8（回退）：" + (if (sense.ready) "模型就绪" else "缺失 " + sense.missing.joinToString()), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(if (asrLoaded) "已加载" else "未加载", style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium), modifier = Modifier.weight(1f))
-                    YsSecondaryButton("导入 zip", onClick = { importLauncher.launch(arrayOf("*/*")) }, enabled = !importing)
-                    YsSecondaryButton("预加载", onClick = { vm.preload() }, enabled = para.ready || sense.ready)
-                    YsSecondaryButton("释放", onClick = { vm.release() })
-                }
-            }
-            YsSectionLabel("录音能力检查")
-            YsCard {
-                YsPrimaryButton("录 2 秒并检查", onClick = { if (micOk) vm.runCheck(context.applicationContext) }, enabled = micOk)
-                Text(check, style = MaterialTheme.typography.bodyMedium, color = if (check.startsWith("录音失败")) cs.error else cs.onSurfaceVariant)
-            }
-            YsSectionLabel("快捷命令", help = "本地解析，离线可用；按住说话时说出这些话即可控制播放")
-            YsCard {
-                Text(
-                    "暂停 / 继续 / 下一条 / 我来说两句 / 停止陪伴\n" +
-                        "音乐小一点 / 人声调到六十 / 只放音乐五分钟 / 先安静两分钟\n" +
-                        "换一个话题 / 插播一条笑话 / 接下来讲三个冷笑话 / 换成深夜电台\n" +
-                        "换个温柔的女声 / 内容换一批 / 原创多一点 / 别再讲这一条 / 把这个收藏",
-                    style = MaterialTheme.typography.bodyMedium, color = cs.onSurface,
-                )
+                Text("步数越少越快（真机 46 字）：2 步 0.75 倍实时、3 步约 1.0、4 步 1.2–1.4。用你自己的克隆音色实测（4 段文本）：2 步与 4 步的可懂度（回环识别）相同、音色相似度 0.92 对 0.93，只是毛刺略多；8 步反而更差（偏离蒸馏目标），所以不提供。607 字长稿对照（同一克隆音色）：2 步的句内响度漂移略多（平均 2.5 dB、最大 6.7，4 步 1.6 / 4.2），合成后的响度归一会把突然变小的地方抬回来，所以默认 2 步：本地能追上播放，听感差异要靠人耳定。", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+            Hairline()
+            Text("快捷命令示例", style = MaterialTheme.typography.titleSmall)
+            Text(
+                "音乐小一点 / 人声调到六十 / 只放音乐五分钟 / 先安静两分钟\n" +
+                "换一个话题 / 插播一条笑话 / 接下来讲三个冷笑话 / 换成深夜电台\n" +
+                "换个温柔的女声 / 内容换一批 / 原创多一点 / 别再讲这一条 / 把这个收藏",
+                style = MaterialTheme.typography.bodyMedium, color = cs.onSurface,
+            )
             }
         }
     }

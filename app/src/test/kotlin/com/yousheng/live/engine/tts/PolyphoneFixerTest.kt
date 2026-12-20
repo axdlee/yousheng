@@ -88,4 +88,12 @@ class PolyphoneFixerTest {
         org.junit.Assert.assertEquals("看中间", f("看中间"))
         org.junit.Assert.assertEquals("中间", f("中间"))
     }
+
+    @Test
+    fun 倒_躺下读三声_倒水保持四声() {
+        assertTrue(com.yousheng.live.engine.tts.PolyphoneFixer.apply("瓶子被推倒了，水倒了一地。").contains("推岛"))
+        assertTrue(com.yousheng.live.engine.tts.PolyphoneFixer.apply("他说完就晕倒下。").contains("晕岛"))
+        assertTrue(com.yousheng.live.engine.tts.PolyphoneFixer.apply("帮我倒杯水，倒是挺急的。").contains("倒杯水"))
+        assertTrue(com.yousheng.live.engine.tts.PolyphoneFixer.apply("帮我倒杯水，倒是挺急的。").contains("道是"))
+    }
 }

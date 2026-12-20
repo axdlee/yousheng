@@ -51,7 +51,7 @@ class ZipVoiceTtsEngine(private val context: Context, private val numThreads: In
         val (dir, missing) = modelStatus(context)
         if (missing.isNotEmpty()) throw TtsException("ZipVoice 模型缺失: " + missing.joinToString(", ") + "（目录 " + dir.absolutePath + "）")
         val t0 = System.currentTimeMillis()
-        val obj = OfflineTts(null, config(dir, numThreads))
+        val obj = OfflineTts(null, config(context, dir, numThreads))
         tts = obj
         voicesCache = scanVoices(context)
         Log.i(TAG, "ZipVoice 就绪 loadMs=" + (System.currentTimeMillis() - t0) + " threads=" + numThreads + " steps=" + numSteps + " voices=" + voicesCache.size + " rate=" + obj.sampleRate())
@@ -90,7 +90,8 @@ class ZipVoiceTtsEngine(private val context: Context, private val numThreads: In
             if (received > capSamples) throw TtsException("输出异常：时长远超文本长度，参考文本可能与参考音频不符")
             if (audio.samples.isEmpty()) throw TtsException("合成结果为空")
             val wallMs = (System.nanoTime() - t0) / 1_000_000
-            val pcm = normalize(audio.samples)
+            // ADR 0018：响度一致 + 抑制段内「越说越远」+ 去毛刺 + 底噪门限（替代原先的峰值归一）
+            val pcm = AudioPost.process(audio.samples, audio.sampleRate)
             WavIo.write(target, pcm, audio.sampleRate)
             val durationMs = pcm.size * 1000L / audio.sampleRate
             lastWallMs = wallMs; lastAudioMs = durationMs
@@ -121,13 +122,6 @@ class ZipVoiceTtsEngine(private val context: Context, private val numThreads: In
         }
     }
 
-    /** 峰值归一到 -1 dBFS（与盲听基准一致） */
-    private fun normalize(samples: FloatArray): ShortArray {
-        var peak = 0f
-        for (s in samples) if (abs(s) > peak) peak = abs(s)
-        val gain = if (peak > 1e-4f) 0.891f / peak else 1f
-        return ShortArray(samples.size) { (samples[it].coerceIn(-1f, 1f) * gain * 32767f).toInt().toShort() }
-    }
 
     companion object {
         const val ID = "zipvoice"
@@ -137,7 +131,8 @@ class ZipVoiceTtsEngine(private val context: Context, private val numThreads: In
         const val TEST_VOICE_ID_PREFIX = "zv:test-"
         const val SAMPLE_RATE = 24000
         const val DEFAULT_THREADS = 4
-        const val DEFAULT_STEPS = 4
+        /** 默认 2 步：Ace 3 真机 0.75 倍实时（4 步 1.2–1.4 追不上播放），可懂度相同；段内响度漂移略大由 AudioPost 兜住（ADR 0018） */
+        const val DEFAULT_STEPS = 2
         /** 参考音频上限：ZipVoice 建议短参考（单说话人 <3 s 最佳，过长会拖慢并劣化），超过部分截断 */
         const val MAX_REF_SECONDS = 12
         private val REQUIRED = listOf("encoder.int8.onnx", "decoder.int8.onnx", "vocos_24khz.onnx", "lexicon.txt", "tokens.txt")
@@ -249,14 +244,31 @@ class ZipVoiceTtsEngine(private val context: Context, private val numThreads: In
             referenceTextFile(context, stem).writeText(text.trim())
         }
 
-        fun config(dir: File, numThreads: Int): OfflineTtsConfig {
+        /**
+         * 合并模型自带词典与 APK 内补充词典（assets/tts/lexicon-extra.txt）。
+         * ZipVoice 中文 G2P 完全靠词典、按最长匹配切词；「得」děi 这类没有同音字可替换的读法，只能补词条
+         * （如「那得」「得看」→ d0 ei3）。改了补充词典就把 [LEXICON_EXTRA_VERSION] +1，旧合并文件会被重写。
+         */
+        private const val LEXICON_EXTRA_VERSION = 1
+        fun mergedLexicon(context: Context, dir: File): String {
+            val out = File(context.filesDir, "zipvoice-lexicon-v$LEXICON_EXTRA_VERSION.txt")
+            if (out.length() > 0L) return out.absolutePath
+            val extra = context.assets.open("tts/lexicon-extra.txt").bufferedReader().readLines()
+                .filter { it.isNotBlank() && !it.startsWith("#") }
+            val base = File(dir, "lexicon.txt").readLines()
+            out.writeText((base + extra).joinToString("\n", postfix = "\n"))
+            Log.i(TAG, "合并词典 " + base.size + " + " + extra.size + " 条 → " + out.name)
+            return out.absolutePath
+        }
+
+        fun config(context: Context, dir: File, numThreads: Int): OfflineTtsConfig {
             fun p(n: String) = File(dir, n).absolutePath
             val dataDir = File(dir, "espeak-ng-data").takeIf { it.isDirectory }?.absolutePath ?: ""
             return OfflineTtsConfig(
                 model = OfflineTtsModelConfig(
                     zipvoice = OfflineTtsZipVoiceModelConfig(
                         tokens = p("tokens.txt"), encoder = p("encoder.int8.onnx"), decoder = p("decoder.int8.onnx"),
-                        vocoder = p("vocos_24khz.onnx"), dataDir = dataDir, lexicon = p("lexicon.txt"),
+                        vocoder = p("vocos_24khz.onnx"), dataDir = dataDir, lexicon = mergedLexicon(context, dir),
                     ),
                     numThreads = numThreads, provider = "cpu",
                 ),

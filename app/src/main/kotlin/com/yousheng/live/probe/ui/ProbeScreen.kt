@@ -404,7 +404,7 @@ private fun TtsTab(vm: ProbeViewModel) {
             if (model == ModelStore.Poc09Model.ZIPVOICE) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("步数", style = MaterialTheme.typography.bodySmall)
-                    listOf(2, 4, 8).forEach { n ->
+                    listOf(2, 3, 4, 8).forEach { n ->
                         FilterChip(selected = steps == n, onClick = { steps = n; vm.tts.numSteps = n }, label = { Text(n.toString()) })
                     }
                 }

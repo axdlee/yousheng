@@ -112,3 +112,25 @@ description: 有声小筑端侧 AI 的选型结论与实测数据：TTS 内置 C
 - 多音字：`PolyphoneFixer.apply(text, enabled, userRules)` 用户规则先执行（可覆盖内置），内置约 205 条词级同音替换（已排除撞子串的 论语/可汗/的士/的确/着想/补给/还原）+ 副词「地」→「的」（ABAB / AA / 白名单）+ 「V得补」→「V的补」。日志 `YS/TTS 多音字消歧：before → after`。要加词先想子串冲突（如「可汗」会撞「可汗水」）。
 - AI 生成默认直接入库（`aiAutoReview` 默认 true）；关掉后进「待审核」。
 
+## ZipVoice 词典 G2P、多音字规则版本与轻声结论（2026-12-20，ADR 0017）
+- ZipVoice 中文读音**完全靠词典**：`models/zipvoice-distill-int8/lexicon.txt` 68037 条、单字 20924 条且每个单字只有一种读法（干 gàn、地 dì、得 dé、着 zháo、了 le、还 hái、重 zhòng、长 cháng、行 xíng、乐 lè、数 shù、教 jiào、觉 jué、角 jiǎo）；词在词典里用词读法，否则按单字读法拼。所以「晒干了 / 水干了」读 gàn、「慢慢地」读 dì。tokens.txt 360 个单元只是声母/韵母/声调。
+- 改读法只能改**送 TTS 的文本**：`PolyphoneFixer` 三层——CONTEXT 正则（干 gān/gàn、地→的、教 jiāo、中 zhòng）→ `BUILTIN_WORDS` 词级同音替换（替换字的单字读法必须等于目标读法）→ 副词「地」→「的」。规则来源：`uv run --with pypinyin python tools/tts-eval/polyphone-gen.py < tools/tts-eval/polyphone-candidates.txt`（只生成词典会读错的），`polyphone-audit.py` 核对；歧义词（背着 / 折了 / 长相 / 干将）刻意不加。
+- **规则带版本号 `PolyphoneFixer.VERSION`，改任何规则必须 +1**：播放服务启动时与 `Settings.pronVersion` 不一致就删全部音频缓存重合成（读法替换发生在合成那一刻，旧缓存永远不会变——用户 12-20 听到的「改了没变」就是这个）。
+- 生僻字不需要映射表：词典单字覆盖全部测试句（爨/饕餮/耄耋/齉…），`uv run --with sherpa-onnx --with numpy --with soundfile --with pypinyin python tools/tts-eval/rare_chars.py` 回环 PER ≤ 0.06（CER 偏高全是 SenseVoice 写成同音字）。
+- 轻声/语气词是本地模型的短板：词典里 的/了/着/吗 都已是轻声（de5/le5…），但 ZipVoice 把「想的」读成二声「得」、语气助词声调不稳——规则救不了模型；云端 CosyVoice2 明显更好，语音控制页默认「自动（云端优先）」。「糟蹋」zāo tà 蹋本来就是四声，不是错误。
+- 语音控制页「多音字纠正」卡的试听走正式合成链路，日志 `YS/TTS 多音字消歧：原文 → 替换后`；排查读法先看这行，再看缓存文件时间。
+
+## ZipVoice 线程数与步数（2026-12-20，一加 Ace 3 实测）
+
+- 线程不是越多越快：2/4/6/8 线程 RTF 1.69 / 1.23–1.40 / 1.50 / 1.98（8 Gen 2 只有 1 大 3 中核能用，小核拖后腿），默认 4 是最优；`Settings.zipThreads` 可调，改了要重载引擎（构造时固定）。
+- 步数是真正的速度杠杆：2 步 0.75 倍实时、4 步 1.23、8 步 2.75；2 步回环 CER 与 4 步相同（0.065），自然度需人耳判断；`Settings.zipSteps` 默认 4。
+- 测基准用探针 TTS 页（线程芯片 1/2/4/6/8、步数 2/4/8、46 字固定文本），换线程后要「释放 → 加载」才会生效（加载按钮只在换模型时重新启用）。
+- TTS 里的「呲啦」是 ZipVoice int8 合成信号内部毛刺（audio_flinger 我方 track Underruns=0，跳变成簇远离静音边界），别去改播放管线；根治走云端。
+
+## 响度漂移、参考底噪与后处理（2026-12-20，ADR 0018）
+- 真机拉回的合成 WAV 证明「声音越来越远 / 突然变小」是 ZipVoice 输出本身：一句话中间 1–2 s 掉到 −30…−40 dB；段间响度差 15 dB。播放管线无关（audio_flinger Underruns=0）。
+- 「第二音色电磁音」= 参考音频底噪被零样本克隆复刻：模型自带示例 leijun-1（远山）参考是现场录音，底噪 −42 dB；温言克隆（云端合成的干净参考）−89 dB。正式播讲用「借云端的声音」做干净克隆；噪声参考的底噪在浊音期间压不掉。
+- `AudioPost`（engine/tts/AudioPost.kt）替代峰值归一：门限 + **周期性有声判定**（8 kHz 自相关 70–400 Hz，峰值比 >0.5 且高于底噪 +8 → 语音，只抬不压）→ 短语响度归一 + 慢速自动增益（掉 ≤8 dB 补六成、更多补八成最多 16 dB）→ 扩张器压停顿底噪 → −18 dBFS 归一 → 软限幅。v1 只看电平会把下坠的浊音当停顿压得更小，v2 已修。
+- 缓存规则版本 = `PolyphoneFixer.VERSION × 100 + AudioPost.VERSION`（当前 402）；改任何读法规则或后处理参数都要升版本，否则旧缓存继续播旧读法。
+- 多音字规则 v4：推倒/打倒/晕倒/倒下… → 岛（三声）。**「得」děi 没有同音字**（词典单字 得=dé、嘚=dē），改走补充词典 `assets/tts/lexicon-extra.txt`（那得/就得/还得/得看/得去… 59 条，`tools/tts-eval/lexicon-extra-gen.py` 生成），`ZipVoiceTtsEngine.mergedLexicon` 首次合并（最长匹配，新词无冲突）。新读法问题先查词典：`grep -n '^词 ' models/zipvoice-distill-int8/lexicon.txt`（格式 `词 声母 韵母`，去 q0 u4、给 g0 ei3）。
+- 步数对照（Mac，温言克隆，607 字）：2 步句内漂移 mean 2.5 / max 6.7 dB vs 4 步 1.6 / 4.2，不是「突然变小」主因；默认步数改 2（真机 0.75 倍实时）。sherpa-onnx 2.0.4 引擎未改，所有处理都在引擎外（文本、词典数据、输出 PCM、拼接静音）。

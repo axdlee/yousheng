@@ -74,3 +74,12 @@ description: 有声小筑的 Android 音频实现事实：Media3 MediaSessionSer
 - 本地引擎先把相邻同角色同语速段合并（`mergeForLocal`）再逐段串行合成，不同角色不合并；目标文件名 `<mat>_<主音色>[_<第二音色>].wav`。
 - 多音字消歧在 `spoken()` 里做，只对送 TTS 的文本；素材/去重哈希/提示词不受影响。
 
+## 读法版本缓存作废、句间停顿、方案耗尽垫场（2026-12-20，ADR 0017）
+- 缓存键不变（materialId:voiceId），但音频还取决于读法规则版本：`PolyphoneFixer.VERSION` 变化 → 服务启动删全部缓存（日志 `YS/CACHE 多音字规则升级到 vN 作废缓存=N`，状态栏「读音规则已更新，正在重新合成音频」）。双音色素材的缓存文件名必须带 `_<duoId>`，否则视为缺音频；换第二音色时旧文件删除（`YS/CACHE 换第二音色，旧缓存作废`）。
+- 句间停顿 = 剧本 pauseAfterMs 或按标点补的基础停顿（句末 350 ms / 句中 150 ms）× 停顿倍率（默认 150%）；换角色至少 600 ms × 倍率。排查「停顿太急」先看 `YS/TTS` 日志里的 scale 与 segments。
+- 方案可播内容播完不再直接停播：`bedOnly(2 分钟)` 底乐垫场等补货，最多 3 次，仍无新内容才 endSession(STOPPED)；`bedOnly` 必须是服务类层级函数（control 匿名对象里定义外面调不到）。
+- 温控退让：`Settings.thermalGuard` relaxed(默认 ≥4)/standard(≥3)/off，只拦本地引擎的补货与前瞻合成；真机 Thermal Status 3 时电池只有 28°C，用户要求不要过严。
+## 本地 TTS 输出后处理与缓存规则版本（2026-12-20，ADR 0018）
+- `ZipVoiceTtsEngine.synthesize` 输出经 `AudioPost.process`（纯 Kotlin、不改采样率，每 100 s 音频约 0.1–0.2 s）；不再做峰值归一。
+- 音频缓存规则版本 `PolyphoneFixer.VERSION × 100 + AudioPost.VERSION` 存 `Settings.pronVersion`，PlaybackService 启动时不一致就删文件 + 清表 + 日志「音频规则升级到 vN（读法 vN + 后处理 vM）」。
+- 「电流音 / 越来越远」排查口径：先拉 `files/audio/*.wav` 看模型原始输出（段内包络、参考音频底噪 5% 分位），再看 audio_flinger Underruns；本例两者都指向模型输出。

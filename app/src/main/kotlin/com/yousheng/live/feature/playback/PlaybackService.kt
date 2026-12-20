@@ -243,20 +243,26 @@ class PlaybackService : MediaSessionService() {
         // 多音字规则升级（ADR 0017）：旧缓存是按旧读法合成的，整体作废、按新规则重合成；这是用户听到「改了规则还是旧读法」的根因
         scope.launch {
             val cur = com.yousheng.live.core.data.AppGraph.settings.settings.first()
-            if (cur.pronVersion != com.yousheng.live.engine.tts.PolyphoneFixer.VERSION) {
+            // 缓存规则版本 = 读法版本 × 100 + 音频后处理版本（ADR 0018：响度/去毛刺改了也要重合成）
+            val rule = com.yousheng.live.engine.tts.PolyphoneFixer.VERSION * 100 + com.yousheng.live.engine.tts.AudioPost.VERSION
+            if (cur.pronVersion != rule) {
                 val old = db.audioCacheDao().all()
                 old.forEach { c -> runCatching { File(c.path).delete() } }
                 db.audioCacheDao().clear()
-                com.yousheng.live.core.data.AppGraph.settings.setPronVersion(com.yousheng.live.engine.tts.PolyphoneFixer.VERSION)
-                log("CACHE", "多音字规则升级到 v" + com.yousheng.live.engine.tts.PolyphoneFixer.VERSION, mapOf("作废缓存" to old.size))
-                statusText = "读音规则已更新，正在重新合成音频"; publish()
+                com.yousheng.live.core.data.AppGraph.settings.setPronVersion(rule)
+                log("CACHE", "音频规则升级到 v$rule（读法 v${com.yousheng.live.engine.tts.PolyphoneFixer.VERSION} + 后处理 v${com.yousheng.live.engine.tts.AudioPost.VERSION}）", mapOf("作废缓存" to old.size))
+                statusText = "音频规则已更新，正在重新合成音频"; publish()
             }
         }
         dispatcher = CommandDispatcher(control)
         PlaybackLink.attach(dispatcher)
         scope.launch {
             AppGraph.settings.settings.collectLatest { s ->
+                val prevThreads = settings.zipThreads
+                val prevSteps = settings.zipSteps
                 settings = s
+                // 线程数或步数改了都要重载引擎（构造时固定）
+                if (s.zipThreads != prevThreads || s.zipSteps != prevSteps) scope.launch { engineMutex.withLock { if (zipInst != null) { val old = zipInst!!; zipInst = null; if (engine === old) engine = null; old.release(); log("TTS", "本地引擎参数改为 " + s.zipThreads + " 线程 / " + s.zipSteps + " 步，ZipVoice 下次使用时重新加载", emptyMap()) } } }
                 cloudCfg = AppGraph.settings.cloudTts.first()
                 publish()   // 云端 TTS 配置变化要立刻反映到首页「云端 TTS 已配置/未配置」
                 com.yousheng.live.core.model.BroadcasterProfileRuntime.current = s.profile
@@ -1124,7 +1130,7 @@ class PlaybackService : MediaSessionService() {
             return null
         }
         val t0 = System.currentTimeMillis()
-        val eng = ZipVoiceTtsEngine(applicationContext)
+        val eng = ZipVoiceTtsEngine(applicationContext, settings.zipThreads.coerceIn(1, 8), settings.zipSteps)
         try { eng.prepare() } catch (e: Exception) {
             if (!zipFailLogged) { Log.e(TAG, "ZipVoice 初始化失败", e); zipFailLogged = true }
             return null

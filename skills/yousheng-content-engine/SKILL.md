@@ -81,3 +81,9 @@ description: 有声小筑的素材生成与内容引擎：Mac 端 chinese-poetry
 - 预算下限（`ContentGenerator`）：生成超时 ≥ 480 s；`max_tokens` = max(配置, 1000 + 4200×条数)，上限 32 000；扩写 12 000；截断自动翻倍不变。日志 `in=/out=` 的 completion tokens 来自流末块 usage（无 usage 时按正文长度估算）。
 - 流式累积为空时退回整段 JSON 解析，所以 mock-llm（非流式）与假实现单测都不受影响；要模拟「服务端卡住」用 `YS_MOCK_DELAY_MS` + 中途断连。
 - 「扩写稿未通过校验，保留原稿：」后面一定有原因（「扩写后仍只有 N 字（栏目下限 X）」/ 再次拒绝原因 / 「模型没返回可用条目」），为空说明是旧包。
+
+## 双主持稿、时间词与截断 JSON（2026-12-20，ADR 0017）
+- `GenerationRequest.duoHost`（配置了对话第二音色即 true）：提示词要求 segments 每段带 speaker「主播 / 搭档」、两人自然交替（讲解类搭档只接话 3–6 次）。播放侧「搭档」固定第二音色，换角色间隙 ≥600 ms × 停顿倍率。实测 glm-5.3-flash 会把正文放进 segments、speechText 偏短，属已知。
+- 稿子会被缓存反复播出，所以：提示词禁止具体钟点/日期/相对时间；`TimeMention.soften` 生成后抹掉「下午三点多，」这类句首钟点（body 必须含时段词才抹，「三点建议」不误伤）；调度时 `TimeMention.mismatches` 把时段不符（DAY 5–13 / AFTERNOON 13–18 / NIGHT）的稿排后但不停播，缓存键不变。
+- 截断 JSON：`LlmClient.JsonSalvage` 保留完整 item 闭合括号；模型自报 length/max_tokens 且无可救 → max_tokens 翻倍重试（≤32000）；模型自报 stop 却没闭合不重试；失败全文落盘 `files/ai-failures/<时间>-<purpose>.txt`（`LlmFailureSink.dump`，YouShengApp 设置）。严格解析仍失败则逐条宽松恢复。
+- 新栏目规则/风格/档案只影响写稿，不影响缓存；改稿子、改语速、改读法规则版本才作废缓存。

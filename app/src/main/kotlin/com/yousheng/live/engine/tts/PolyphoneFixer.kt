@@ -122,6 +122,10 @@ object PolyphoneFixer {
         Rule("牛舍", "牛射"),  // niu2 she4（词典原读 niu2 she3）
         Rule("朝鲜", "朝险"),  // chao2 xian3（词典原读 chao2 xian1）
         Rule("倒车", "导车"),  // dao3 che1（词典原读 dao4 che1）
+        // 倒：竖立的东西躺下来 = dao3（摔/跌/扳倒在词典里有，这些常用词没有，逐字回退成 倒 dao4；用户 12-20 反馈「推倒」）
+        Rule("推倒", "推岛"), Rule("打倒", "打岛"), Rule("撞倒", "撞岛"), Rule("弄倒", "弄岛"),
+        Rule("绊倒", "绊岛"), Rule("翻倒", "翻岛"), Rule("晕倒", "晕岛"), Rule("压倒", "压岛"),
+        Rule("颠倒", "颠岛"), Rule("倒下", "岛下"),  // 全部 dao3；「倒水/倒是/倒掉/倒贴」保持 dao4
         Rule("背包客", "悲包客"),  // bei1 bao1 ke4（词典原读 bei4 bao1 ke4）
         Rule("处理", "楚理"),  // chu3 li3（词典原读 chu2 li3）
         Rule("处女", "楚女"),  // chu3 nv3（词典原读 chu2 nv3）
@@ -200,7 +204,7 @@ object PolyphoneFixer {
         Regex("([跑走做写唱跳玩吃睡过活觉懂晓显值认记气急累忙闲坐站躺拿提举抬飞转卖买读学舍来省免使落剩])得(?=$CJK|[，。！？、；：,.!?;:]|$)") to "$1的"
 
     /** 读法规则版本：改动任何规则（词级 / 上下文 / 副词）必须 +1；播放服务启动时据此作废旧音频缓存（PRD 缓存键含 pronunciationVersion） */
-    const val VERSION = 3
+    const val VERSION = 4
 
     /** 内置规则条数（设置页展示用） */
     val builtinCount: Int get() = BUILTIN_WORDS.size + CONTEXT.size + ADVERB_PATTERNS.size + 1
