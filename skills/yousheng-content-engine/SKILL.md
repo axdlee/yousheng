@@ -74,3 +74,10 @@ description: 有声小筑的素材生成与内容引擎：Mac 端 chinese-poetry
 - 篇幅区间（ContentSpec，讲解类 700–1200 字）是写稿目标，不是硬校验：`ContentGenerator.parse` 只拒绝低于栏目可播下限（简注阈值）或超上限的条目；只是篇幅不足、其余校验都过的条目交给扩写一次，**不记拒绝**。
 - 扩写失败（超时 / 截断 / 无效 JSON）或扩写稿没过校验 → 保留原稿入库，日志 `expand:<栏目> 扩写失败，保留原稿：…`；扩写 `maxOutputTokens` 8000（整条 JSON 含 segments + 声音剧本，正文会再带一遍，4000 真机截断）。
 - 真机 12-20 12:30–13:10 的改写作业「拒绝 1–3 条」全是「长度 574–699 字超出 700–1200」或「过短且扩写失败：模型返回的不是有效 JSON」，这是旧口径。
+
+## LLM 流式输出与生成预算（2026-12-20，ADR 0014）
+
+- `LlmClient.chat` 一律走 SSE 流式：`Accept: text/event-stream`、请求体 `stream:true`（OpenAI 另带 `stream_options.include_usage`），`StreamAccumulator` 双协议累积 delta；HTTP `readTimeout` = 90 s 只做**卡住检测**（有字节就不超时），连续 90 s 无字节 → `网络错误：…（已收到 N 字后中断）`，retryable。真机依据：非流式时服务端 4 分钟不出字也要等 245 s 读超时才发现。
+- 预算下限（`ContentGenerator`）：生成超时 ≥ 480 s；`max_tokens` = max(配置, 1000 + 4200×条数)，上限 32 000；扩写 12 000；截断自动翻倍不变。日志 `in=/out=` 的 completion tokens 来自流末块 usage（无 usage 时按正文长度估算）。
+- 流式累积为空时退回整段 JSON 解析，所以 mock-llm（非流式）与假实现单测都不受影响；要模拟「服务端卡住」用 `YS_MOCK_DELAY_MS` + 中途断连。
+- 「扩写稿未通过校验，保留原稿：」后面一定有原因（「扩写后仍只有 N 字（栏目下限 X）」/ 再次拒绝原因 / 「模型没返回可用条目」），为空说明是旧包。

@@ -109,4 +109,59 @@ class LlmClientTest {
         assertEquals("https://api.deepseek.com/anthropic/v1/models?limit=1000", t.gets.first().first)
         assertEquals("sk-abcd1234", t.gets.first().second["x-api-key"])
     }
+
+    /** 流式（SSE）传输：逐行回传，整段文本不完整也无所谓，内容从 delta 累加；用量取最后一个 chunk。 */
+    private class Sse(val lines: List<String>, val code: Int = 200) : HttpTransport {
+        var streamCalls = 0
+        override fun post(url: String, headers: Map<String, String>, body: String, timeoutMs: Int): HttpTransport.Response = error("应走流式")
+        override fun postStream(url: String, headers: Map<String, String>, body: String, connectMs: Int, stallMs: Int, onLine: (String) -> Unit): HttpTransport.Response {
+            streamCalls++; assertTrue(body.contains("\"stream\":true"))
+            lines.forEach(onLine)
+            return HttpTransport.Response(code, "")
+        }
+    }
+
+    @Test fun streaming_openAiDeltasAreAssembledWithUsageFromLastChunk() = runBlocking {
+        val t = Sse(listOf(
+            "data: {\"model\":\"m\",\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":null}}]}",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"晚上好\"}}]}",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"，直播间\"},\"finish_reason\":\"stop\"}]}",
+            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":7}}",
+            "data: [DONE]",
+        ))
+        val r = LlmClient(t, 1).chat(cfg, listOf("user" to "hi"), "test")
+        assertEquals("晚上好，直播间", r.content)
+        assertEquals(12, r.promptTokens); assertEquals(7, r.completionTokens); assertEquals("m", r.model)
+    }
+
+    @Test fun streaming_anthropicDeltasAndTruncation() = runBlocking {
+        val acfg = cfg.copy(protocol = LlmProtocol.ANTHROPIC, baseUrl = "https://api.deepseek.com/anthropic", path = "/v1/messages")
+        val ok = Sse(listOf(
+            "event: message_start", "data: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-x\",\"usage\":{\"input_tokens\":30}}}",
+            "event: content_block_delta", "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"你好\"}}",
+            "event: message_delta", "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":4}}",
+        ))
+        val r = LlmClient(ok, 1).chat(acfg, listOf("user" to "hi"), "test")
+        assertEquals("你好", r.content); assertEquals(30, r.promptTokens); assertEquals(4, r.completionTokens); assertEquals("claude-x", r.model)
+        val cut = Sse(listOf(
+            "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":3}}}",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"},\"usage\":{\"output_tokens\":99}}",
+        ))
+        try { LlmClient(cut, 1).chat(acfg, listOf("user" to "hi"), "test"); fail("should throw") } catch (e: LlmException) { assertTrue(e.truncated); assertTrue(e.retryable) }
+    }
+
+    @Test fun streaming_serverErrorEventIsRetryableAndFallsBack() = runBlocking {
+        val t = object : HttpTransport {
+            var n = 0
+            override fun post(url: String, headers: Map<String, String>, body: String, timeoutMs: Int): HttpTransport.Response = error("no")
+            override fun postStream(url: String, headers: Map<String, String>, body: String, connectMs: Int, stallMs: Int, onLine: (String) -> Unit): HttpTransport.Response {
+                n++; if (n == 1) { onLine("data: {\"error\":{\"message\":\"overloaded sk-abcd1234\"}}"); return HttpTransport.Response(200, "") }
+                onLine("data: {\"choices\":[{\"delta\":{\"content\":\"好了\"}}]}"); return HttpTransport.Response(200, "")
+            }
+        }
+        val logs = ArrayList<AiCallLog>()
+        val r = LlmClient(t, 1).chat(cfg, listOf("user" to "hi"), "test") { logs += it }
+        assertEquals("好了", r.content); assertEquals(2, t.n)
+        assertEquals("服务端错误：overloaded sk-***", logs[0].error)
+    }
 }

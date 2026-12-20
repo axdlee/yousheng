@@ -93,8 +93,9 @@ class ContentGenerator(
     ): Result {
         val (system, user) = buildPrompt(req, recentTitles)
         // 讲解类一条 700–1200 字，segments/soundScript 还会把正文再带一遍：每条按 3600 token 预算（上限 16000）；flash 写长稿常超 60 s，超时下限 240 s
-        val genCfg = config.copy(timeoutSec = maxOf(config.timeoutSec, 240))
-        val root = client.chatJson(genCfg, system, user, "generate:" + req.categoryId, config.model, maxOutputTokens = maxOf(config.maxOutputTokens, 800 + 3600 * req.count).coerceAtMost(16_000), onCall = onCall)
+        // 用户 12-20：生成预算放宽松、留足余量。流式读取后总时长不再卡死（只有 90 s 不来数据才算卡住），timeout 只是兜底；token 上限按每条 4200 给到 32000
+        val genCfg = config.copy(timeoutSec = maxOf(config.timeoutSec, 480))
+        val root = client.chatJson(genCfg, system, user, "generate:" + req.categoryId, config.model, maxOutputTokens = maxOf(config.maxOutputTokens, 1000 + 4200 * req.count).coerceAtMost(32_000), onCall = onCall)
         val short = ArrayList<GeneratedItem>()
         val first = parse(req, root.toString(), existing) { short += it }
         if (short.isEmpty()) return first
@@ -106,8 +107,8 @@ class ContentGenerator(
             val name = item.title.ifBlank { item.speechText.take(16) }
             val (sys, usr) = expandPrompt(req, json.encodeToString(GeneratedItem.serializer(), item), spec)
             // runCatching 会吞掉 CancellationException：作业被取消时必须原样抛出
-            // 扩写要把整条 JSON（正文 + segments + 声音剧本，正文会再带一遍）重写一遍，4000 token 真机实测被截断成无效 JSON，给 8000
-            val out = try { kotlin.Result.success(client.chatJson(genCfg, sys, usr, "expand:" + req.categoryId, config.model, maxOutputTokens = 8_000, onCall = onCall)) }
+            // 扩写要把整条 JSON（正文 + segments + 声音剧本，正文会再带一遍）重写一遍，4000 token 真机实测被截断成无效 JSON，给 12000
+            val out = try { kotlin.Result.success(client.chatJson(genCfg, sys, usr, "expand:" + req.categoryId, config.model, maxOutputTokens = 12_000, onCall = onCall)) }
                 catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (t: Throwable) { kotlin.Result.failure(t) }
                 .getOrElse { e -> AiLog.log("expand:" + req.categoryId + " 扩写失败，保留原稿：" + LlmClient.redact(e.message?.take(120) ?: e.javaClass.simpleName)); null }
             // 扩写不是目的，稿子能播才是：扩写没拿到结果就用原稿（parse 已保证不低于可播下限）。真机 2026-12-20：改写 0 条拒绝 2 条全是 574–699 字差几十字不到 700

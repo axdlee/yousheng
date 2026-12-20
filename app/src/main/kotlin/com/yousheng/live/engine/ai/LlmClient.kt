@@ -7,6 +7,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -66,7 +67,7 @@ interface HttpTransport {
 }
 
 class UrlHttpTransport : HttpTransport {
-    override fun post(url: String, headers: Map<String, String>, body: String, timeoutMs: Int): HttpTransport.Response = send("POST", url, headers, body, timeoutMs)
+    override fun post(url: String, headers: Map<String, String>, body: String, timeoutMs: Int): HttpTransport.Response = send("POST", url, headers, body, timeoutMs, timeoutMs, null)
     override fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpTransport.Response = send("GET", url, headers, null, timeoutMs, timeoutMs, null)
     override fun postStream(url: String, headers: Map<String, String>, body: String, connectMs: Int, stallMs: Int, onLine: (String) -> Unit): HttpTransport.Response = send("POST", url, headers, body, connectMs, stallMs, onLine)
 
@@ -186,15 +187,21 @@ class LlmClient(private val transport: HttpTransport = UrlHttpTransport(), priva
             LlmProtocol.OPENAI -> openAiBody(config, messages, model, maxTokens)
             LlmProtocol.ANTHROPIC -> anthropicBody(config, messages, model, maxTokens)
         }
+        headers["Accept"] = "text/event-stream"
+        // 流式读取：服务端卡住不发字就按「两段数据之间超时」失败重试，不把整次调用押在一次读超时上
+        // （真机 12-20 14:00：非流式 245 s 才报 timeout，重试 94 s 就成功——白等了 2 分半）
+        val acc = StreamAccumulator(config.protocol, model, t0, maxTokens)
         val resp = try {
-            transport.post(config.endpoint(), headers, body, config.timeoutSec * 1000)
+            transport.postStream(config.endpoint(), headers, body, CONNECT_TIMEOUT_MS, STALL_TIMEOUT_MS) { line -> acc.onLine(line) }
         } catch (e: IOException) {
-            throw LlmException("网络错误：" + redact(e.message), retryable = true)
+            throw LlmException("网络错误：" + redact(e.message) + (if (acc.started) "（已收到 " + acc.chars + " 字后中断）" else ""), retryable = true)
         }
         if (resp.code !in 200..299) {
             val retryable = resp.code == 408 || resp.code == 429 || resp.code >= 500
             throw LlmException("HTTP " + resp.code + " " + redact(resp.body.take(200)), resp.code, retryable)
         }
+        // 服务端按 SSE 流式回了：用累加结果；否则（不支持 stream 的假服务端/网关）退回整段 JSON 解析
+        acc.finish(resp.code)?.let { return it }
         val root = try { json.parseToJsonElement(resp.body).jsonObject } catch (e: Exception) {
             throw LlmException("响应不是 JSON", resp.code, retryable = true)
         }
@@ -208,6 +215,9 @@ class LlmClient(private val transport: HttpTransport = UrlHttpTransport(), priva
         put("model", model)
         put("temperature", config.temperature.toDouble())
         put("max_tokens", maxTokens)
+        put("stream", true)
+        // 用量统计随最后一个 chunk 回来（支持的服务商）；不支持就按字数估算，预算口径不至于记 0
+        put("stream_options", buildJsonObject { put("include_usage", true) })
         // 智谱 GLM 默认带思考：长生成时 reasoning 会把 max_tokens 用光导致 content 为空（2026-12-19 模拟器复现 out=5400 正文空）；只对智谱域名关闭
         if (config.endpoint().contains("bigmodel.cn") || config.endpoint().contains("z.ai")) put("thinking", buildJsonObject { put("type", "disabled") })
         put("messages", buildJsonArray {
@@ -220,6 +230,7 @@ class LlmClient(private val transport: HttpTransport = UrlHttpTransport(), priva
         put("model", model)
         put("max_tokens", maxTokens)
         put("temperature", config.temperature.toDouble())
+        put("stream", true)
         val system = messages.filter { it.first == "system" }.joinToString("\n\n") { it.second }
         if (system.isNotBlank()) put("system", system)
         val merged = ArrayList<Pair<String, StringBuilder>>()
@@ -298,10 +309,70 @@ class LlmClient(private val transport: HttpTransport = UrlHttpTransport(), priva
     }
 
     companion object {
+        /** 连接超时；两段流式数据之间的最长等待（服务端卡住就失败重试，而不是等满整次调用的 timeout） */
+        const val CONNECT_TIMEOUT_MS = 20_000
+        const val STALL_TIMEOUT_MS = 90_000
+
         /** 错误信息脱敏：去掉可能的 Bearer 令牌与 sk- 开头的 Key。 */
         fun redact(s: String?): String = (s ?: "").replace(Regex("Bearer [A-Za-z0-9._-]+"), "Bearer ***").replace(Regex("sk-[A-Za-z0-9_-]{4,}"), "sk-***").take(200)
     }
 }
 
+/**
+ * SSE 流式响应累加器：OpenAI 兼容取 choices[0].delta.content（最后一个 chunk 带 usage），Anthropic 取 content_block_delta；
+ * 只累加不解析 JSON 正文，截断/空正文的错误口径与整段解析一致。
+ */
+private class StreamAccumulator(private val protocol: LlmProtocol, private val model: String, private val t0: Long, private val maxTokens: Int) {
+    private val json = Json { ignoreUnknownKeys = true }
+    private val sb = StringBuilder()
+    var started = false; private set
+    var chars = 0; private set
+    private var finish = ""
+    private var stop = ""
+    private var promptTokens = 0
+    private var completionTokens = 0
+    private var got = ""
+    private var error: String? = null
+
+    fun onLine(line: String) {
+        if (!line.startsWith("data:")) return
+        val data = line.removePrefix("data:").trim()
+        if (data.isEmpty() || data == "[DONE]") return
+        started = true
+        val obj = runCatching { json.parseToJsonElement(data).jsonObject }.getOrNull() ?: return
+        obj["error"]?.let { e -> error = ((e as? JsonObject)?.str("message")?.ifBlank { e.toString() } ?: e.toString()).take(200); return }
+        fun usage(u: JsonElement?, vararg keys: String) { (u as? JsonObject)?.let { o -> keys.forEach { k -> o.str(k).toIntOrNull()?.let { v -> when (k) { "prompt_tokens", "input_tokens" -> promptTokens = v; else -> completionTokens = v } } } } }
+        when (protocol) {
+            LlmProtocol.OPENAI -> {
+                (obj["choices"] as? JsonArray)?.firstOrNull()?.let { it as? JsonObject }?.let { ch ->
+                    // 首个 chunk 的 content 常为 null（只带 role）：JsonNull.content 是字面量 "null"，要跳过
+                    (ch["delta"] as? JsonObject)?.get("content")?.takeUnless { it is JsonNull }?.let { c -> runCatching { c.jsonPrimitive.content }.getOrNull()?.let { sb.append(it) } }
+                    ch.str("finish_reason").takeIf { it.isNotBlank() }?.let { finish = it }
+                }
+                usage(obj["usage"], "prompt_tokens", "completion_tokens")
+                obj.str("model").takeIf { it.isNotBlank() }?.let { got = it }
+            }
+            LlmProtocol.ANTHROPIC -> when (obj.str("type")) {
+                "message_start" -> (obj["message"] as? JsonObject)?.let { m -> got = m.str("model").ifBlank { model }; usage(m["usage"], "input_tokens") }
+                "content_block_delta" -> (obj["delta"] as? JsonObject)?.let { d -> if (d.str("type") == "text_delta") sb.append(d.str("text")) }
+                // stop_reason 在 message_delta 的 delta 里（spec），兼容放在顶层的实现
+                "message_delta" -> { stop = ((obj["delta"] as? JsonObject)?.str("stop_reason") ?: "").ifBlank { obj.str("stop_reason") }.ifBlank { stop }; usage(obj["usage"], "output_tokens") }
+            }
+        }
+        chars = sb.length
+    }
+
+    /** 流式拿到过事件才接管；返回 null 表示服务端没用 SSE，交给整段解析。 */
+    fun finish(code: Int): LlmReply? {
+        if (!started) return null
+        error?.let { throw LlmException("服务端错误：" + LlmClient.redact(it), code, retryable = true) }
+        val content = sb.toString()
+        if (content.isBlank() && (finish == "length" || stop == "max_tokens")) throw LlmException("输出被 max_tokens=$maxTokens 截断，模型没有写出正文（" + (if (finish.isNotEmpty()) "finish_reason=length" else "stop_reason=max_tokens") + "）", code, retryable = true, truncated = true)
+        if (content.isBlank()) throw LlmException("响应没有正文", code, retryable = false)
+        // 服务端没给 usage：中文约 1 字 ≈ 1.3 token，按字数估算，预算不记 0
+        val out = if (completionTokens > 0) completionTokens else (content.length * 1.3f).toInt()
+        return LlmReply(content, got.ifBlank { model }, promptTokens, out, System.currentTimeMillis() - t0)
+    }
+}
 /** 读取 JSON 对象里的字符串字段（缺失或类型不符返回空串）。 */
 fun JsonObject.str(key: String): String = this[key]?.let { runCatching { it.jsonPrimitive.content }.getOrNull() } ?: ""

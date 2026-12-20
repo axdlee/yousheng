@@ -2,6 +2,7 @@
 """有声小筑「模拟 LLM」：返回合法的解读式播讲稿 JSON。
 用途：没有模型 Key 的环境（模拟器 / CI）跑通 App → LLM → 校验入库 的真实链路。仅测试，不进仓库产物。
 运行：python3 tools/testing/mock-llm.py [端口]   设备侧 AI 设置填 http://127.0.0.1:<端口>（先 adb reverse tcp:<端口> tcp:<端口>）
+请求体 stream:true 时回 OpenAI SSE 流（验证 ADR 0014 流式与 90 s 卡住检测）；YS_MOCK_STREAM_STALL_MS=120000 可让流在中途卡住。
 """
 import json
 import os
@@ -31,10 +32,47 @@ def speech(seed: str, target: int) -> str:
 
 
 class H(BaseHTTPRequestHandler):
+    _stalled = False
+
     def log_message(self, fmt, *args):
         sys.stderr.write("[mock-llm] " + (fmt % args) + "\n")
 
+    def _sse(self, body: dict):
+        # OpenAI 流式（ADR 0014 验证用）：正文切成 4 块 delta，末块带 usage，再 [DONE]。
+        # YS_MOCK_STREAM_STALL_MS=120000：发完第 2 块后停住，模拟服务端卡住 → App 应在 90 s 读超时后报「网络错误（已收到 N 字后中断）」并重试
+        content = body["choices"][0]["message"]["content"]
+        model = body.get("model") or "mock"
+        # 按 4 段连续切块（不是跨步切片），拼回来必须等于原文
+        n = len(content)
+        pieces = [content[i * n // 4:(i + 1) * n // 4] for i in range(4)]
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        stall = float(os.environ.get("YS_MOCK_STREAM_STALL_MS") or 0)
+        # YS_MOCK_STREAM_STALL_ONCE=1：只卡第一次请求，重试那次正常 → 验证 App 的 90 s 卡住检测 + 重试成功
+        if os.environ.get("YS_MOCK_STREAM_STALL_ONCE") and H._stalled:
+            stall = 0
+        for i, piece in enumerate(pieces):
+            if i == 2 and stall > 0:
+                H._stalled = True
+                self.log_message("stream stall %.0f ms", stall)
+                time.sleep(stall / 1000.0)
+            chunk = {"id": "mock", "object": "chat.completion.chunk", "model": model, "choices": [{"index": 0, "delta": {"content": piece}, "finish_reason": None}]}
+            self.wfile.write(("data: " + json.dumps(chunk, ensure_ascii=False) + "\n\n").encode("utf-8"))
+            self.wfile.flush()
+            time.sleep(0.05)
+        usage = body.get("usage") or {}
+        last = {"id": "mock", "object": "chat.completion.chunk", "model": model, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": usage.get("prompt_tokens", 0), "completion_tokens": usage.get("completion_tokens", 0), "total_tokens": usage.get("total_tokens", 0)}}
+        self.wfile.write(("data: " + json.dumps(last) + "\n\ndata: [DONE]\n\n").encode("utf-8"))
+        self.wfile.flush()
+        self.log_message("stream done pieces=%d", len(pieces))
+
     def _json(self, code: int, body: dict):
+        if getattr(self, "_stream", False) and code == 200 and "choices" in body and not getattr(self, "_anthropic", False):
+            self._sse(body)
+            return
         # Anthropic Messages 格式：把 OpenAI 形状的回复包回 content[].text
         if getattr(self, "_anthropic", False) and code == 200 and "choices" in body:
             usage = body.get("usage") or {}
@@ -64,8 +102,10 @@ class H(BaseHTTPRequestHandler):
         delay = float(os.environ.get("YS_MOCK_DELAY_MS") or 0)
         if delay > 0:
             time.sleep(delay / 1000.0)
+        self._stream = False
         try:
             req = json.loads(raw)
+            self._stream = bool(req.get("stream"))
         except Exception:
             self._json(400, {"error": {"message": "bad json"}})
             return

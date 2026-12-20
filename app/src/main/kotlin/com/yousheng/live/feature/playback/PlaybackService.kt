@@ -150,6 +150,9 @@ class PlaybackService : MediaSessionService() {
     private val restored = kotlinx.coroutines.CompletableDeferred<Unit>()
     /** 按需合成计数（前台条目 / 试听 / 补货各占 1）：被抢占的后台任务只能减掉自己那一份，不能把前台还在等的合成判成没人要 */
     private val onDemand = AtomicInteger(0)
+    /** 后台合成（补货循环 / 前瞻合成）计数：与 onDemand 分开，前台按需合成不用等后台；后台之间用 localSynth 串行本地模型 */
+    private val bgDemand = AtomicInteger(0)
+    private val localSynth = Mutex()
     private val previewing = AtomicBoolean(false)   // 试听合成进行中：不算播讲的按需合成，换音色不该取消它
     /** 合成代次：按需合成开始/换音色/停止时 +1，旧合成任务据此识别「被抢占」而不是故障 */
     private val synthGen = java.util.concurrent.atomic.AtomicInteger(0)
@@ -301,7 +304,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
-        phaseTimer?.cancel(); tickerJob?.cancel(); replenishJob?.cancel(); refreshJob?.cancel()
+        phaseTimer?.cancel(); tickerJob?.cancel(); replenishJob?.cancel(); refreshJob?.cancel(); prefetchJob?.cancel()
         mediaSession?.release()
         speech.release(); music.release()
         PlaybackLink.detach(dispatcher)
@@ -594,6 +597,7 @@ class PlaybackService : MediaSessionService() {
         // 合成期间被暂停/接管：音频就绪但不播出，等恢复后再 play
         if (phase == SessionState.PAUSED) { speech.pause(); releaseBed("暂停") }
         else if (phase == SessionState.TAKEOVER) stopSpeechOnly()
+        prefetchUpcoming()
     }
 
     /** 占位静音：让会话播放器处于播放态 → Media3 立即提升前台并显示通知。 */
@@ -899,7 +903,7 @@ class PlaybackService : MediaSessionService() {
         }
         val aborted = AtomicBoolean(false)
         // 试听也会置 onDemand，但没有播放会话（待命时也能试听）：session 判定要放开 previewing（真机 12-20：停止播讲后随机试听报「合成失败」）
-        fun live(): Boolean = onDemand.get() > 0 && (session != null || previewing.get())
+        fun live(): Boolean = onDemand.get() + bgDemand.get() > 0 && (session != null || previewing.get())
         if (parts.size > 1 && eng !is ZipVoiceTtsEngine && duoEng !is ZipVoiceTtsEngine) {
             // 云端每段一次 HTTPS 往返：多段并行请求（限并发）再按序拼接，整条音频就绪后再起播
             val gate = Semaphore(CLOUD_SYNTH_CONCURRENCY)
@@ -1080,7 +1084,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     private fun releaseEngineIfIdle() {
-        val idle = onDemand.get() == 0 && lastSynthAt > 0 && System.currentTimeMillis() - lastSynthAt > ENGINE_IDLE_RELEASE_MS
+        val idle = onDemand.get() + bgDemand.get() == 0 && lastSynthAt > 0 && System.currentTimeMillis() - lastSynthAt > ENGINE_IDLE_RELEASE_MS
         if (!idle) return
         val eng = engine ?: return
         if (eng.isPrepared) {
@@ -1120,8 +1124,8 @@ class PlaybackService : MediaSessionService() {
                         for (m in out.items) {
                             if (!isActive || onDemand.get() > 0) break
                             while (pttHold && isActive) delay(100)   // 录音期间暂缓新的合成
-                            onDemand.incrementAndGet()
-                            val c = try { synthesizeMaterial(m) } finally { onDemand.decrementAndGet() }
+                            bgDemand.incrementAndGet()
+                            val c = try { synthSerialized(m) } finally { bgDemand.decrementAndGet() }
                             if (c != null) { ready = true; AppGraph.director.markAudioReady(out.job.id) }
                         }
                         if (ready) poolDirty = true
@@ -1188,11 +1192,72 @@ class PlaybackService : MediaSessionService() {
                 for (mat in batch) {
                     if (!isActive || onDemand.get() > 0) break
                     while (pttHold && isActive) delay(100)   // 录音期间暂缓新的合成
-                    onDemand.incrementAndGet(); synthesizing += mat.id
-                    val r = try { synthesizeMaterial(mat) } finally { onDemand.decrementAndGet(); synthesizing -= mat.id }
+                    bgDemand.incrementAndGet(); synthesizing += mat.id
+                    val r = try { synthSerialized(mat) } finally { bgDemand.decrementAndGet(); synthesizing -= mat.id }
                     if (r == null) break
                 }
                 publish()
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ 前瞻合成
+
+    /** 后台合成入口：云端直接合成（HTTPS 可并行），本地单模型用 localSynth 串行，补货循环与前瞻合成互不撞模型 */
+    private suspend fun synthSerialized(mat: Material): AudioCache? =
+        if (engineOrder().first()) synthesizeMaterial(mat) else localSynth.withLock { synthesizeMaterial(mat) }
+
+    /** 前瞻条数：跨过当前条目后往后看的语音条目数。云端合成 10–60 s 一条，往前看 4 条足够把边界处的等待藏起来。 */
+    private val PREFETCH_LOOKAHEAD = 4
+    private var prefetchJob: Job? = null
+
+    /**
+     * 前瞻合成：沿调度器在当前状态的副本上往后看几条，没有当前音色缓存的语音条目先在后台合成好，
+     * 边界处只剩段间隔（用户 12-20：合成要跑在播报前面好几步，不能到边界才等）。
+     * 只是预判，真正的调度仍在边界时重算；多合成的音频留在缓存里以后照用（键 = 素材 + 音色）。
+     */
+    private fun prefetchUpcoming() {
+        val s = session ?: return
+        prefetchJob?.cancel()
+        prefetchJob = scope.launch {
+            delay(2_000)   // 起播稳定后再看，不跟起播抢 CPU
+            if (session !== s || !isActive) return@launch
+            val v = voice ?: return@launch
+            var st = schedule
+            var pos = nextPosition()
+            val cal = java.util.Calendar.getInstance()
+            val minute = cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE)
+            val now = System.currentTimeMillis() + (currentItem?.durationMs ?: 0L)
+            val todo = LinkedHashSet<String>()
+            repeat(PREFETCH_LOOKAHEAD) {
+                val step = scheduler.next(st, pool, now, s.id, pos, minute)
+                if (step !is Step.Next) return@repeat
+                st = step.state; pos++
+                val id = step.item.takeIf { it.kind == SegmentKind.SPEECH }?.materialId ?: return@repeat
+                // 缓存行在但文件被「清理缓存」删掉的也算缺（readyAudio 已按文件存在性过滤，这里再查一次是防止 readyAudio 还没刷新）
+                val cached = db.audioCacheDao().find(id, v.id)
+                if (id !in pool.readyAudio && id !in synthesizing && (cached == null || !File(cached.path).exists())) todo += id
+            }
+            if (session !== s) return@launch
+            if (todo.isEmpty()) { log("PREFETCH", "前瞻：接下来几条都已有音频", emptyMap()); return@launch }
+            val mats = todo.mapNotNull { pool.find(it) }
+            if (mats.isEmpty()) return@launch
+            val cloudFirst = engineOrder().first()
+            val hot = (monitor.sample().thermalStatus ?: 0) >= THERMAL_PAUSE_STATUS && !cloudFirst
+            log("PREFETCH", "前瞻合成", mapOf("count" to mats.size, "titles" to mats.joinToString("、") { it.title }, "cloudFirst" to cloudFirst, "hot" to hot))
+            coroutineScope {
+                // 云端可并行（限 2 路，补货循环另算）；本地单模型串行
+                val sem = Semaphore(if (cloudFirst) 2 else 1)
+                mats.map { mat -> async {
+                    sem.withPermit {
+                        if (!isActive || onDemand.get() > 0 || hot || session !== s || mat.id in synthesizing) return@withPermit
+                        while (pttHold && isActive && onDemand.get() == 0) delay(200)
+                        if (onDemand.get() > 0 || session !== s) return@withPermit
+                        bgDemand.incrementAndGet(); synthesizing += mat.id
+                        val r = try { synthSerialized(mat) } finally { bgDemand.decrementAndGet(); synthesizing -= mat.id }
+                        if (r != null) log("PREFETCH", "前瞻合成完成", mapOf("title" to mat.title, "durationMs" to r.durationMs))
+                    }
+                } }.awaitAll()
             }
         }
     }
