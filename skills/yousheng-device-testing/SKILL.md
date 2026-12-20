@@ -43,3 +43,20 @@ description: 一加 Ace 3 真机调试流程（无线 adb、亮屏保活、探�
 - 模拟器 `YouSheng_Phone` 上 AdbIME 广播（`ADB_INPUT_TEXT` / `ADB_INPUT_B64`）即使 `ime set` 后也不向 Compose 输入框提交文字，不要在这条路上重试。
 - 可用：`adb shell input text 'abc%sdef'`（空格写成 `%s`，仅 ASCII）；多行输入框变高后按钮会下移，先 dump 再按新坐标点。
 - 中文输入链路（提示词、档案、知识库）在模拟器上验证时改用英文/拼音句子验证流程是否跑通，中文质量留到真机手动输入或让用户输入。
+
+
+## 无线调试 serial 形态（2026-12-19）
+- ColorOS 无线调试有时只以 mDNS 形态出现：`adb devices -l` 显示 `adb-<serial> (2)._adb-tls-connect._tcp`（含空格和括号），拿不到 ip:port。所有 adb 命令必须 `adb -s "$S"`（加引号）；脚本统一用 `export ANDROID_SERIAL="$SERIAL"`。
+- dsh-android 的 android_tap_element / android_find_text 不认这种 serial，改用自写 uiautomator 解析（dump /dev/tty，按 text/content-desc 找坐标后 `input tap`）。
+- 手机上显示浮窗后：`dumpsys window windows | grep com.yousheng.live.debug` 会多出一个 TYPE_APPLICATION_OVERLAY 窗口；uiautomator dump 看不到浮窗（含浮球），只能截图。
+
+## adb 反向端口与模拟服务（2026-12-20）
+- 模拟器访问 Mac 上的服务：`adb -s emulator-5554 reverse tcp:8787 tcp:8787`，App 里填 `http://127.0.0.1:8787`。模拟器重启后 reverse 会丢，要重做。
+- 要往输入框打字但不想被软键盘顶布局：`adb shell ime disable com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME`，此时 `input text` 仍可用且页面不滚；用完 `ime enable` + `ime set` 恢复。键盘弹出时按 BACK 只收键盘，但偶尔会直接退出页面丢失未保存输入，输入完先点保存再返回。
+- 冷启动（am start / monkey）不 force-stop 时会回到上次停留页；走查脚本要回首页就连按返回或先 `am force-stop`。
+- `tap=待讲解` 这类子串匹配会先命中 AI 卡副标题「全库 N 条待讲解」（打开面板）；要点筛选胶囊就上滑一次后用完整文案「待讲解 N」或坐标 (396,1566)。
+
+## 模拟器文字输入（2026-12-20）
+- Gboard 弹「Try out your stylus」促销层后，`input text` / KEYCODE / AdbIME 广播全部到不了 Compose 输入框，Cancel 无效，BACK 直接退出 App。
+- 解法：`adb -s emulator-5554 shell ime disable com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME`，无软键盘后硬键直达焦点字段：`input tap x y` 再 `input text 'a%sb'`（仅 ASCII，%s = 空格）；测完 `ime enable` + `ime set` 恢复。
+- `uiautomator dump` 的 EditText `text` 即 Compose 输入值；引导流程完整走法见 docs/testing/首次引导-实现记录.md §4。

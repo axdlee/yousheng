@@ -36,6 +36,7 @@ import com.yousheng.live.feature.plan.InField
 import com.yousheng.live.feature.plan.TextAction
 import com.yousheng.live.ui.components.YsCard
 import com.yousheng.live.ui.components.YsField
+import com.yousheng.live.ui.components.YsHelpTip
 import com.yousheng.live.ui.components.YsPill
 import com.yousheng.live.ui.components.YsPrimaryButton
 import com.yousheng.live.ui.components.YsScaffold
@@ -61,13 +62,10 @@ fun KnowledgeScreen(onBack: () -> Unit, vm: KnowledgeViewModel = viewModel(facto
         ) {
             item {
                 // 设计稿标题内的「已确认 N / M」放在 24sp 顶栏会被截断，改为页首状态胶囊
-                YsStatusPill("已确认 " + items.count { it.confirmed } + " / " + items.size, live = true)
-            }
-            item {
-                Text(
-                    "录入手艺经历、制作方法、工艺、商品参数与价格。只有「已确认」的条目会作为事实提供给 AI 原创；未确认的不会进入提示词。",
-                    style = MaterialTheme.typography.bodySmall.copy(lineHeight = 22.sp), color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    YsStatusPill("已确认 " + items.count { it.confirmed } + " / " + items.size, live = true)
+                    YsHelpTip("录入手艺经历、制作方法、工艺、商品参数与价格。只有「已确认」的条目会作为事实提供给 AI 原创；未确认的不会进入提示词。")
+                }
             }
             if (selected.isNotEmpty()) {
                 item {
@@ -140,7 +138,8 @@ private fun EditDialog(item: KnowledgeItem, vm: KnowledgeViewModel) {
                 }
                 Row(Modifier.heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Checkbox(checked = confirmed, onCheckedChange = { confirmed = it })
-                    Text("已确认是事实（进入 AI 生成参考）", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
+                    Text("已确认是事实", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
+                    YsHelpTip("已确认的条目才会作为事实提供给 AI 原创生成参考；未确认的不会进入提示词")
                 }
                 if (confirmed && vm.isTemplateDraft(content)) Text(
                     "这条还是 AI 的模板初稿（含「待补充」/「示例：」），把你的真实情况填进去再勾确认", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error,

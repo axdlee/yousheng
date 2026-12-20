@@ -44,9 +44,12 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.yousheng.live.feature.plan.TextAction
+import com.yousheng.live.core.data.BuiltinMusic
 import com.yousheng.live.core.model.MusicAsset
 import com.yousheng.live.ui.components.YsCard
+import com.yousheng.live.ui.components.clickableNoRipple
 import com.yousheng.live.ui.components.YsField
+import com.yousheng.live.ui.components.YsHelpTip
 import com.yousheng.live.ui.components.YsIconButton
 import com.yousheng.live.ui.components.YsPill
 import com.yousheng.live.ui.components.YsScaffold
@@ -97,7 +100,7 @@ fun MusicScreen(onBack: () -> Unit) {
     ) { padding ->
         LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PagePadding, verticalArrangement = Arrangement.spacedBy(14.dp)) {
             item {
-                Text("收藏的曲子作为底乐优先播放（下一段起生效）；内置底乐「小筑底乐」不可删除。AI 生成配乐属于后续增强项。", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                YsHelpTip("收藏的曲子作为底乐优先播放（下一段起生效）。可导入 mp3 / wav / flac / aac / ogg / m4a，单个不超过 50 MB；内置底乐不可删除。")
             }
             item {
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -111,8 +114,10 @@ fun MusicScreen(onBack: () -> Unit) {
                     onCategory = { vm.setCategory(m, it) }, onDelete = if (m.builtin) null else { { vm.delete(m) } },
                 )
             }
+            item { CreditsCard() }
         }
     }
+
     pendingUri?.let { uri ->
         var title by remember(uri) { mutableStateOf("") }
         var category by remember(uri) { mutableStateOf(MusicViewModel.CATEGORIES.first()) }
@@ -127,8 +132,35 @@ fun MusicScreen(onBack: () -> Unit) {
 }
 
 /** 曲目卡：标题（收藏时带金星）+ 分类/时长/来源，右侧收藏按钮；下方 试听 / 分类 / 删除（内置不可删） */
+/** 署名卡（CC BY 4.0 要求）：默认收起，列出每首内置曲的雅名、原曲名与来源。 */
 @Composable
-private fun TrackCard(m: MusicAsset, playing: Boolean, onPlay: () -> Unit, onFavorite: () -> Unit, onCategory: (String) -> Unit, onDelete: (() -> Unit)?) {
+private fun CreditsCard() {
+    var open by remember { mutableStateOf(false) }
+    val cs = MaterialTheme.colorScheme
+    YsCard(Modifier.clickableNoRipple { open = !open }) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("关于内置底乐", style = MaterialTheme.typography.titleSmall, color = cs.onSurface)
+                Spacer(Modifier.height(3.dp))
+                Text(BuiltinMusic.tracks.size.toString() + " 首 · " + BuiltinMusic.AUTHOR + " · " + BuiltinMusic.LICENSE, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+            }
+            Text(if (open) "收起" else "展开", style = MaterialTheme.typography.labelMedium, color = GoldPrimary, modifier = Modifier.padding(start = 12.dp))
+        }
+        if (open) {
+            Spacer(Modifier.height(10.dp))
+            BuiltinMusic.tracks.forEach { t ->
+                Text(t.title + " · " + t.origin, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                Spacer(Modifier.height(2.dp))
+            }
+            Spacer(Modifier.height(6.dp))
+            Text("来源 incompetech.com，许可证 CC BY 4.0（creativecommons.org/licenses/by/4.0/）。内置曲已重新编码并统一响度；「流光」截取原曲前 5 分钟。", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun TrackCard(
+m: MusicAsset, playing: Boolean, onPlay: () -> Unit, onFavorite: () -> Unit, onCategory: (String) -> Unit, onDelete: (() -> Unit)?) {
     val cs = MaterialTheme.colorScheme
     var cat by remember(m.id) { mutableStateOf(false) }
     YsCard {

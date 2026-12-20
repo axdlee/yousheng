@@ -1,0 +1,17 @@
+launch
+tap=更多
+tap=语音控制
+shot=import-before
+tap=导入模型包（zip）
+wait=2500
+shot=saf-picker
+tap=Show roots
+wait=1800
+taplast=Downloads
+wait=2500
+shot=saf-downloads
+tap=zipvoice.zip
+wait=25000
+assert=校验通过
+shot=import-after
+back

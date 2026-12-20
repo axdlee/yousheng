@@ -325,7 +325,9 @@ class ProbeViewModel(app: Application) : AndroidViewModel(app) {
             if (!f.exists()) ctx.assets.open("probe/" + asset + ".wav").use { ins -> f.outputStream().use { ins.copyTo(it) } }
             out += CmdSample(asset, EXPECTED_ACTIONS[asset].orEmpty(), expected, f)
         }
-        val dir = ModelStore.modelRoots(ctx).mapNotNull { r -> File(r, "poc08").takeIf { it.isDirectory } }.firstOrNull()
+        val roots = ModelStore.modelRoots(ctx)
+        val dir = roots.mapNotNull { r -> File(r, "poc08").takeIf { it.isDirectory } }.firstOrNull()
+        ProbeLog.add("ASR", "poc08 样本目录", mapOf("roots" to roots.joinToString(" | "), "dir" to (dir?.absolutePath ?: "null"), "exists" to (dir?.exists()), "listable" to (dir?.listFiles()?.size ?: -1)))
         val idx = dir?.let { File(it, "commands.json") }
         if (idx != null && idx.exists()) runCatching {
             val arr = kotlinx.serialization.json.Json.parseToJsonElement(idx.readText()) as kotlinx.serialization.json.JsonArray
@@ -361,8 +363,14 @@ class ProbeViewModel(app: Application) : AndroidViewModel(app) {
                 val t0 = System.nanoTime()
                 val o = parser.parse(r.text, CommandSource.VOICE)
                 val pms = (System.nanoTime() - t0) / 1_000_000
-                val got = o.commands.singleOrNull()?.action?.name
-                val good = got == s.expectedAction && !o.needsConfirm
+                val got = o.commands.joinToString("+") { it.action.name }
+                // 期望值含元期望：CONFIRM=应请求确认、NONE=闲聊应拒答不执行、MULTI=应解析出多条；其余按动作名精确匹配
+                val good = !when (s.expectedAction) {
+                    "CONFIRM" -> !o.needsConfirm
+                    "NONE" -> o.commands.isNotEmpty() || o.needsConfirm
+                    "MULTI" -> o.commands.size < 2
+                    else -> got != s.expectedAction || o.needsConfirm
+                }
                 if (good) ok++
                 walls += r.wallMs; rtfs += r.rtf; parses += pms; lastPss = r.pssAfterKb; lastHeadroom = r.headroomAfter
                 detail += (if (good) "✓ " else "✗ ") + s.id + " → " + r.text + "  [" + got + "]" + (o.message?.let { " (" + it + ")" } ?: "")

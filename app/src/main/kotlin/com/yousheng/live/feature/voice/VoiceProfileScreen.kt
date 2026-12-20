@@ -75,6 +75,7 @@ import com.yousheng.live.ui.components.LineSubtle
 import com.yousheng.live.ui.components.YsCard
 import com.yousheng.live.ui.components.YsCardTitleStyle
 import com.yousheng.live.ui.components.YsField
+import com.yousheng.live.ui.components.YsHelpTip
 import com.yousheng.live.ui.components.YsPill
 import com.yousheng.live.ui.components.YsPrimaryButton
 import com.yousheng.live.ui.components.YsRow
@@ -129,20 +130,22 @@ fun VoiceProfileScreen(onBack: () -> Unit, vm: VoiceProfileViewModel = viewModel
                 YsRows {
                     YsRow(
                         title = "播讲引擎", icon = Icons.Outlined.GraphicEq,
-                        subtitle = when (prefs.ttsEngine) { "zipvoice" -> "只用本地：离线、零流量"; "cloud" -> "只用云端：需网络与 Key"; else -> "自动：本地优先，过热或失败时云端兜底" },
+                        help = when (prefs.ttsEngine) { "zipvoice" -> "只用本地：离线、零流量"; "cloud" -> "只用云端：需网络与 Key"; else -> "自动：云端优先（音质好、不发热），没配 Key 或云端失败时本地兜底" },
                         value = when (prefs.ttsEngine) { "zipvoice" -> "本地"; "cloud" -> "云端"; else -> "自动" },
                         onClick = { showEngine = true },
                     )
                     HorizontalDivider(color = LineSubtle)
                     YsRow(
                         title = "本地 ZipVoice", icon = Icons.Outlined.RecordVoiceOver,
-                        subtitle = if (localReady) "模型就绪 · 音色 = 参考音频 + 参考文本，可无限克隆" else "模型文件缺失，本地音色暂时用不了（models/zipvoice-distill-int8）",
+                        subtitle = if (localReady) null else "模型文件缺失，本地音色暂时用不了（models/zipvoice-distill-int8）",
+                        help = "音色 = 参考音频 + 参考文本，可无限克隆",
                         value = if (localReady) "就绪" else "缺失",
                     )
                     HorizontalDivider(color = LineSubtle)
                     YsRow(
                         title = "云端 CosyVoice2", icon = Icons.Outlined.Star,
-                        subtitle = if (cloudReady) "Key 已配置 · 8 个预设 + 云端克隆" else "还没填 API Key（AI 设置页）· 填了才能借云端的声音",
+                        subtitle = if (cloudReady) "8 个预设 + 云端克隆" else "还没填 API Key（AI 设置页）",
+                        help = "填了 Key 才能借云端的声音",
                         value = if (cloudReady) "已配置" else "未配置",
                     )
                 }
@@ -152,23 +155,20 @@ fun VoiceProfileScreen(onBack: () -> Unit, vm: VoiceProfileViewModel = viewModel
             }
             item {
                 YsCard {
-                    YsSectionLabel("选择方式")
+                    YsSectionLabel("选择方式", help = when (prefs.voiceMode) {
+                        "random" -> "每条内容从收藏的音色里稳定随机（没收藏则用自定义音色）；同一条始终同一音色，便于命中缓存"
+                        "ai" -> "按素材的音色提示与标签匹配音色标签，匹配不到用固定音色"
+                        else -> "所有内容用同一个音色"
+                    })
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         for ((k, label) in MODE_OPTIONS) YsPill(label, prefs.voiceMode == k, { vm.setMode(k) })
                     }
-                    Text(
-                        when (prefs.voiceMode) {
-                            "random" -> "每条内容从收藏的音色里稳定随机（没收藏则用自定义音色）；同一条始终同一音色，便于命中缓存"
-                            "ai" -> "按素材的音色提示与标签匹配音色标签，匹配不到用固定音色"
-                            else -> "所有内容用同一个音色"
-                        },
-                        style = MaterialTheme.typography.bodySmall.copy(lineHeight = 22.sp), color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                     if (prefs.voiceMode == "fixed") {
                         val fixed = entries.firstOrNull { it.profile.id == prefs.voiceId }
                         YsRow(
                             title = "固定音色", icon = Icons.Outlined.RecordVoiceOver,
-                            subtitle = fixed?.reason ?: fixed?.meta?.note ?: "点一下选，下一条就用它",
+                            subtitle = fixed?.reason ?: fixed?.meta?.note,
+                            help = "点一下选，下一条就用它",
                             value = fixed?.meta?.name ?: "未选",
                             onClick = { pickingFixed = true },
                         )
@@ -179,7 +179,7 @@ fun VoiceProfileScreen(onBack: () -> Unit, vm: VoiceProfileViewModel = viewModel
                 YsCard {
                     Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("停顿倍率：" + prefs.pauseScale + "%", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium))
-                        Text("（剧本停顿与段落间静音）", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        YsHelpTip("控制剧本停顿与段落间静音的时长", modifier = Modifier.align(Alignment.CenterVertically))
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("50%", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -198,15 +198,12 @@ fun VoiceProfileScreen(onBack: () -> Unit, vm: VoiceProfileViewModel = viewModel
                 }
             }
             if (samples.isNotEmpty()) {
-                item { YsSectionLabel("模型自带示例 · 只作对照") }
+                item { YsSectionLabel("模型自带示例", help = "只作对照基准，不用于正式播讲") }
                 items(samples, key = { it.profile.id }) { e ->
                     VoiceCard(e, onFavorite = { vm.toggleFavorite(e.profile) }, onPreview = { previewing = e.profile }, onEdit = null, onDelete = null, onSetMain = { vm.setFixed(e.profile.id) })
                 }
             }
-            item { YsSectionLabel("云端 · CosyVoice2" + if (cloudReady) "" else "（未配置）") }
-            if (cloud.isEmpty()) item {
-                Text("云端音色会在配置 API Key 后由播放服务自动同步；也可以去「克隆」里借云端的声音到本地。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
+            item { YsSectionLabel("云端 · CosyVoice2" + if (cloudReady) "" else "（未配置）", help = "配置 API Key 后由播放服务自动同步；也可以去「克隆」里借云端的声音到本地") }
             items(cloud, key = { it.profile.id }) { e ->
                 VoiceCard(e, onFavorite = { vm.toggleFavorite(e.profile) }, onPreview = { previewing = e.profile }, onEdit = { editing = e.profile }, onDelete = null, onCopy = { vm.copy(e.profile) }, onSetMain = { vm.setFixed(e.profile.id) })
             }
@@ -234,12 +231,14 @@ fun VoiceProfileScreen(onBack: () -> Unit, vm: VoiceProfileViewModel = viewModel
         val sentences = remember { VoiceProfileViewModel.testSentences() }
         ModalBottomSheet(onDismissRequest = { previewing = null }, sheetState = sheet) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(top = 22.dp, bottom = 24.dp).navigationBarsPadding()) {
-                Text("试听「" + VoiceCatalog.meta(v).name + "」", style = YsCardTitleStyle())
-                Text("统一测试句（不进入直播队列）", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp, bottom = 10.dp))
+                Row(Modifier.fillMaxWidth().padding(bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("试听「" + VoiceCatalog.meta(v).name + "」", style = YsCardTitleStyle(), modifier = Modifier.weight(1f))
+                    YsHelpTip("统一测试句，不进入直播队列")
+                }
                 Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
                     sentences.forEachIndexed { i, (label, text) ->
-                        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(vertical = 8.dp), verticalAlignment = Alignment.Top) {
-                            RadioButton(selected = choice == i, onClick = { choice = i }, modifier = Modifier.padding(top = 2.dp))
+                        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable { choice = i }.padding(vertical = 8.dp), verticalAlignment = Alignment.Top) {
+                            RadioButton(selected = choice == i, onClick = null, modifier = Modifier.padding(top = 2.dp))
                             Column(Modifier.padding(start = 12.dp)) {
                                 Text(label, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium))
                                 Text(text, style = MaterialTheme.typography.labelSmall.copy(lineHeight = 19.sp), color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp))
@@ -292,9 +291,10 @@ internal fun EngineDialog(current: String, onPick: (String) -> Unit, onDismiss: 
         title = { Text("播讲引擎") },
         text = {
             Column {
-                listOf("auto" to "自动（本地优先）", "zipvoice" to "只用本地 ZipVoice", "cloud" to "只用云端").forEach { (k, label) ->
-                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                        RadioButton(selected = current == k, onClick = { onPick(k) })
+                listOf("auto" to "自动（云端优先）", "zipvoice" to "只用本地 ZipVoice", "cloud" to "只用云端").forEach { (k, label) ->
+                    // 整行可点（真机实测只点单选圈很难命中，用户点了文字没反应）
+                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { onPick(k) }, verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(selected = current == k, onClick = null)
                         Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(start = 6.dp).weight(1f).heightIn(min = 48.dp).padding(top = 12.dp, bottom = 12.dp))
                     }
                 }
@@ -322,11 +322,10 @@ private fun CloneSheet(vm: VoiceProfileViewModel, cloudReady: Boolean, onDismiss
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(top = 8.dp, bottom = 24.dp).navigationBarsPadding(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("克隆本地音色", style = YsCardTitleStyle())
-            Text(
-                "本地引擎是「零样本克隆」：给它 3–12 秒清晰的中文单人语音 + 这段话一字不差的原文，它就能用这个声音念任何内容。安静环境、一个人说、不加背景音乐。",
-                style = MaterialTheme.typography.bodySmall.copy(lineHeight = 20.sp), color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("克隆本地音色", style = YsCardTitleStyle(), modifier = Modifier.weight(1f))
+                YsHelpTip("零样本克隆：给 3–12 秒清晰的中文单人语音 + 这段话一字不差的原文，就能用这个声音念任何内容。要安静环境、一个人说、不加背景音乐。")
+            }
             YsField(value = name, onValueChange = { name = it }, placeholder = "给这个声音起个名字，如：老周", label = "名字", modifier = Modifier.fillMaxWidth())
             YsField(value = text, onValueChange = { text = it }, placeholder = "音频里说的那句话，一字不差（当前模型不支持英文）", label = "参考文本", singleLine = false, maxLines = 3, modifier = Modifier.fillMaxWidth())
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -336,10 +335,12 @@ private fun CloneSheet(vm: VoiceProfileViewModel, cloudReady: Boolean, onDismiss
                 YsSecondaryButton("选音频文件", { pickAudio.launch(arrayOf("audio/*")) }, icon = Icons.Outlined.RecordVoiceOver, enabled = text.isNotBlank(), modifier = Modifier.weight(1f))
             }
             HorizontalDivider(color = LineSubtle)
-            Text("或者借一个云端的声音", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium))
-            if (!cloudReady) Text("云端 TTS 还没填 API Key（AI 设置页）。填了以后，点一个预设就能让云端念一段参考句，自动导入成本地音色。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("或者借一个云端的声音", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), modifier = Modifier.weight(1f))
+                YsHelpTip("点一个预设：云端念参考句后自动导入成本地音色，名字取预设雅名；想更像本人可多试两次。")
+            }
+            if (!cloudReady) Text("云端 TTS 还没填 API Key（AI 设置页）", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             else {
-                Text("点一下：云端念参考句 → 导入本地。名字自动取预设的雅名，想更像本人可多试两次。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(VoiceCatalog.CLOUD_PRESETS.keys.toList()) { k ->
                         YsPill((VoiceCatalog.cloudPresetName(k) ?: k) + " · " + VoiceCatalog.cloudPresetNote(k).substringAfter("· ").trim(), false, { vm.cloneFromCloud(VoiceCatalog.cloudPresetOriginal(k)) }, enabled = !cloning && !rec)
@@ -422,7 +423,13 @@ private fun VoiceEditDialog(v: VoiceProfile, onSaveRef: (String) -> Unit, onRena
     var instruction by remember { mutableStateOf(v.param("instruction")) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (isLocalUser) "编辑本地音色" else "编辑音色预设") },
+        title = {
+            val note = when { isLocalUser -> "参考音频本身不能替换；换声音请重新克隆一个。"; v.builtin -> "云端预设的发音人不可改；要换发音人请用「复制」后改副本"; else -> null }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(if (isLocalUser) "编辑本地音色" else "编辑音色预设")
+                if (note != null) YsHelpTip(note)
+            }
+        },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 InField("名字") { YsField(value = name, onValueChange = { name = it }, placeholder = "", enabled = isLocalUser || !v.builtin) }
@@ -433,8 +440,6 @@ private fun VoiceEditDialog(v: VoiceProfile, onSaveRef: (String) -> Unit, onRena
                 }
                 InField("情绪预设（如 温暖、欢快；引擎支持时生效）") { YsField(value = emotion, onValueChange = { emotion = it }, placeholder = "") }
                 InField("朗读指令（如 像聊天一样自然）") { YsField(value = instruction, onValueChange = { instruction = it }, placeholder = "") }
-                if (isLocalUser) Text("参考音频本身不能替换；换声音请重新克隆一个。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (!isLocalUser && v.builtin) Text("云端预设的发音人不可改；要换发音人请用「复制」后改副本", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         },
         confirmButton = {

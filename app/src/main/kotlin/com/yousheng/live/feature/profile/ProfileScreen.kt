@@ -18,6 +18,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -26,6 +27,7 @@ import com.yousheng.live.core.model.BroadcasterProfile
 import com.yousheng.live.ui.components.YsCard
 import com.yousheng.live.ui.components.YsCardTitleStyle
 import com.yousheng.live.ui.components.YsField
+import com.yousheng.live.ui.components.YsHelpTip
 import com.yousheng.live.ui.components.YsPill
 import com.yousheng.live.ui.components.YsPrimaryButton
 import com.yousheng.live.ui.components.YsRow
@@ -72,8 +74,10 @@ fun ProfileScreen(onBack: () -> Unit, onOpenKnowledge: () -> Unit, onOpenAiSetti
                 }
             }
             YsCard {
-                Text("一句话介绍自己", style = YsCardTitleStyle(), color = MaterialTheme.colorScheme.onSurface)
-                Text("不用通顺、不用专业，说说你是谁、直播卖什么或做什么、观众是什么人，AI 帮你整理成主播档案。", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("一句话介绍自己", style = YsCardTitleStyle(), color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
+                    YsHelpTip("不用通顺、不用专业，说说你是谁、直播卖什么或做什么、观众是什么人，AI 帮你整理成主播档案")
+                }
                 YsField(sentence, { sentence = it }, "例如：我叫小雅，做手工银饰十年了，边打边聊，观众多是喜欢手作的上班族", singleLine = false, maxLines = 5, label = "你是谁、做什么、观众是谁")
                 YsPrimaryButton(if (busy) "AI 正在填…" else "AI 帮我填", { vm.aiFill(sentence) }, enabled = sentence.isNotBlank() && !busy && configured)
                 draft?.let { d ->
@@ -89,8 +93,10 @@ fun ProfileScreen(onBack: () -> Unit, onOpenKnowledge: () -> Unit, onOpenAiSetti
             }
 
             YsCard {
-                Text("主播档案", style = YsCardTitleStyle(), color = MaterialTheme.colorScheme.onSurface)
-                Text("生成播讲稿、排节目、定风格都按这份档案来；没写的就不提。", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("主播档案", style = YsCardTitleStyle(), color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
+                    YsHelpTip("生成播讲稿、排节目、定风格都按这份档案来；没写的就不提")
+                }
                 YsField(form.name, { form = form.copy(name = it.take(12)) }, "小筑", label = "主播名")
                 YsField(form.topics.joinToString("、"), { form = form.copy(topics = it.split('、', ',', '，').map { s -> s.trim() }.filter { s -> s.isNotEmpty() }) }, "手工银饰、耳环定制", singleLine = false, maxLines = 2, label = "直播主题 / 产品（逗号隔开，可多个）")
                 YsField(form.background, { form = form.copy(background = it) }, "做了十年手工银饰，从爱好变成职业……", singleLine = false, maxLines = 5, label = "背景介绍")
@@ -104,8 +110,10 @@ fun ProfileScreen(onBack: () -> Unit, onOpenKnowledge: () -> Unit, onOpenAiSetti
             }
 
             YsCard {
-                Text("AI 帮你准备内容", style = YsCardTitleStyle(), color = MaterialTheme.colorScheme.onSurface)
-                Text("按上面的档案生成，结果先给你过目，确认后才会用到直播里。", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("AI 帮你准备内容", style = YsCardTitleStyle(), color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
+                    YsHelpTip("按上面的档案生成，结果先给你过目，确认后才会用到直播里")
+                }
                 YsSecondaryButton("生成知识库初稿", { vm.aiKnowledge() }, enabled = !busy && configured, modifier = Modifier.fillMaxWidth())
                 YsSecondaryButton("生成解读风格", { vm.aiStyles() }, enabled = !busy && configured, modifier = Modifier.fillMaxWidth())
                 YsSecondaryButton("一键编排节目方案", { vm.aiPlan() }, enabled = !busy && configured, modifier = Modifier.fillMaxWidth())

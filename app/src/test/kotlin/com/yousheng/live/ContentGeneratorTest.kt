@@ -9,6 +9,7 @@ import com.yousheng.live.core.model.ReviewStatus
 import com.yousheng.live.core.model.SoundScript
 import com.yousheng.live.core.model.SoundScriptSegment
 import com.yousheng.live.engine.ai.ContentGenerator
+import com.yousheng.live.engine.ai.ContentSpec
 import com.yousheng.live.engine.ai.HttpTransport
 import com.yousheng.live.engine.ai.LlmClient
 import com.yousheng.live.engine.ai.LlmConfig
@@ -52,7 +53,9 @@ class ContentGeneratorTest {
         assertTrue(system.contains("意境漫步"))
         assertTrue(system.contains("深夜"))
         assertTrue(system.contains("sourceTitle / sourceText"))
-        assertTrue(system.contains("180–450"))
+        // 篇幅按栏目内容规格：诗词解读 700–1200 字（用户 2026-12-20：解读不能太短）
+        assertTrue(system.contains(ContentSpec.rangeOf("poetry")))
+        assertTrue(system.contains("不要两三句就收尾"))
         val (plain, _) = gen.buildPrompt(req)
         assertFalse(plain.contains("解读式播讲"))
     }
@@ -79,6 +82,19 @@ class ContentGeneratorTest {
         val p1 = script.segments[1] as SoundScriptSegment.Pause
         assertEquals(1500, p1.durationMs)
         assertEquals(TextNormalizer.estimateSpeechMs(speechA), m.durationMs)
+    }
+
+    @Test fun parseToleratesSegmentContentKeyAndFactClaimObjects() {
+        // 真机 glm-5.3-flash 偶发：segments 漏 text 给 content、factClaims 写成对象，严格解析原本整批失败
+        val speechJson = Json.encodeToString(String.serializer(), speechA)
+        val raw = """{"schemaVersion":1,"items":[{"title":"葫芦不焦虑","speechText":$speechJson,"tags":["轻松"],"emotion":"俏皮","segments":[{"speaker":"主播","content":$speechJson,"pauseAfterMs":800}],"factClaims":[{"claim":"葫芦能装水"}],"sourceRefs":[]}]}"""
+        val r = gen.parse(req, raw, emptyList())
+        assertEquals(emptyList<Pair<String, String>>(), r.rejected)
+        assertEquals(1, r.items.size)
+        val segs = r.items[0].segmentsJson?.let { com.yousheng.live.core.data.PlanCodec.decodeMaterialSegments(it) }
+        assertEquals(speechA, segs?.firstOrNull()?.text)
+        assertEquals(800L, segs?.firstOrNull()?.pauseMs)
+        assertEquals("主播", segs?.firstOrNull()?.role)
     }
 
     @Test fun parseRejectsInvalidAndDuplicates() {

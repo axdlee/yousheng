@@ -7,7 +7,9 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.yousheng.live.core.data.AppGraph
 import com.yousheng.live.core.data.PlanRepository
+import com.yousheng.live.core.data.PlanCodec
 import com.yousheng.live.core.data.SettingsRepository
+import com.yousheng.live.core.model.AiCallLog
 import com.yousheng.live.core.model.ApplyMode
 import com.yousheng.live.core.model.CommandAction
 import com.yousheng.live.core.model.CommandSource
@@ -16,8 +18,11 @@ import com.yousheng.live.core.model.ProgramPlan
 import com.yousheng.live.core.model.ProgramSegment
 import com.yousheng.live.core.model.SegmentKind
 import com.yousheng.live.engine.command.Command
+import com.yousheng.live.engine.ai.LlmClient
+import com.yousheng.live.engine.ai.PlanGenerator
 import com.yousheng.live.engine.command.CommandResult
 import com.yousheng.live.feature.playback.PlaybackLink
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -189,6 +194,40 @@ class PlanViewModel(private val repo: PlanRepository, private val settings: Sett
 
     fun adjust(action: String, minutes: Int) {
         viewModelScope.launch { PlaybackLink.send(AppGraph.appCtx, Command(CommandAction.ADJUST_PLAN, CommandSource.UI, args = mapOf("action" to action, "minutes" to minutes.toString()))) }
+    }
+
+    // —— PRD 特色功能「一句话创建节目」：一句话 → 模型用现有栏目编排 → 试听 / 保存 ——
+    private val planGen = PlanGenerator(AppGraph.llmClient)
+    val planDraft = MutableStateFlow<PlanGenerator.Draft?>(null)
+    val composing = MutableStateFlow(false)
+    val toast = MutableSharedFlow<String>(extraBufferCapacity = 4)
+
+    fun compose(sentence: String) = viewModelScope.launch {
+        val s = sentence.trim()
+        if (s.isEmpty()) return@launch
+        val cfg = settings.llmConfig()
+        if (!cfg.isConfigured) { toast.emit("还没配置 AI：更多 → AI 设置"); return@launch }
+        composing.value = true
+        val logs = ArrayList<AiCallLog>()
+        val names = AppGraph.db.planDao().all().map { it.name }
+        val r = planGen.generate(cfg, s, "按这句话的意思安排今天的听感：想轻松就多故事少知识，想学东西就多手艺与方法；只用已有栏目", AppGraph.db.categoryDao().all(), names) { logs += it }
+        logs.forEach { AppGraph.db.aiCallLogDao().insert(it) }
+        r.onSuccess { planDraft.value = it; toast.emit("草案「" + it.name + "」共 " + it.segments.size + " 段：先试听，满意再保存") }
+            .onFailure { toast.emit("编排失败：" + LlmClient.redact(it.message)) }
+        composing.value = false
+    }
+
+    fun discardDraft() { planDraft.value = null }
+
+    /** 保存草案为新方案；preview=true 时顺便用它开始播讲（空闲）或在当前条结束后切换。 */
+    fun saveDraft(context: Context, preview: Boolean) = viewModelScope.launch {
+        val d = planDraft.value ?: return@launch
+        val id = "plan-" + java.util.UUID.randomUUID().toString().take(6)
+        val now = System.currentTimeMillis()
+        AppGraph.db.planDao().upsert(ProgramPlan(id = id, name = d.name, description = d.description, builtin = false, segmentsJson = PlanCodec.encodeSegments(d.segments), createdAt = now, updatedAt = now))
+        planDraft.value = null
+        toast.emit("方案「" + d.name + "」已保存")
+        if (preview) usePlan(context, id)
     }
 
     companion object {

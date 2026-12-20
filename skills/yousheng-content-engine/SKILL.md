@@ -39,3 +39,26 @@ description: 有声小筑的素材生成与内容引擎：Mac 端 chinese-poetry
 - 僵尸作业：进程被杀后 GENERATING 作业会在下次启动被 `failStaleJobs` 标成 FAILED「可点重试」，不要手工改库。
 - 「AI 生成后自动审核入库」开关在 AI 设置页与创作室页各有一个入口，同一个值；关着时产物停在「待审核」区，直播池只用 APPROVED。
 
+
+## 讲解篇幅规格与「简注不播」（2026-12-20，用户要求：诗词不能只读原文）
+- `engine/ai/ContentSpec.kt`：每个栏目有 `Spec(minChars, maxChars, playableMinChars)`。诗词 poetry / 典故 history / 文化 gourd-culture / 审美 aesthetics = 700–1200 字（直播最少 300）；手艺 gourd-craft、craft、感悟 thoughts、怀旧 nostalgia、晚安 warm、职场 work-story = 500–900（最少 250）；对话 dialogue 450–900（50）；笑话 150–350（40）；谜语 80–200（30）；其余 400–800（60）。`interpretive` = 需要讲解的栏目集合（上面前两类）。
+- **简注**：`ContentSpec.isSketch(m)` = `speechText.trim().length < playableMinChars`。简注不进直播候选池（PlaybackService 候选池过滤，`pinned` 的人工精选放行），库存目标也不靠它凑数；补货时发现该栏目还有「未讲解的简注」会触发讲解式改写。
+- **已讲解** 标记：源条目 tag 加「已讲解」，产物 tag 加「解读」；两者任一存在就不再出现在「待讲解」里。改写入口有两个：素材页 AI 卡「AI 写成节目稿」（范围 = 某栏目或全库讲解类栏目，条数 1/2/4，风格取主播知识库里已确认的解读风格，产物按「自动审核入库」开关进 APPROVED 或 UNREVIEWED）；编辑页 AI 行（单条起草，`ContentDirector.draftFrom` 不入库，保留 id/来源/审核状态，原文进显示原文、节目稿进正文，点保存才生效）。
+- 节目稿长度由 `ContentGenerator` 按 `rangeOf(categoryId)` 校验：normalize 后字数不在区间、含禁题、sha256 与已有重复、simhash 海明 ≤3 的近似稿都会被丢弃；只是偏短的会交给 `expandPrompt` 扩写一次。模型稿子偏短时先看日志里丢弃原因，不要放宽区间。
+- `ContentSpecTest` 固定了篇幅区间、简注判定、pinned 放行和「已讲解/解读 不再算待讲解」；改口径先改测试。
+
+## 无 Key 时跑真实生成链路：模拟 LLM（tools/testing/mock-llm.py）
+- Mac 上 `(nohup python3 tools/testing/mock-llm.py 8787 > /tmp/mock-llm.log 2>&1 &)`（Python 3.14 首次启动慢，等 1–2 s 再 curl），`adb -s emulator-5554 reverse tcp:8787 tcp:8787`；App 的 AI 设置填 Base URL `http://127.0.0.1:8787`、主模型 `mock-explain`、不填 Key。App 只对 127.0.0.1 / localhost 放行明文（network_security_config.xml），10.0.2.2 会被拦，所以必须 adb reverse。
+- 模拟服务实现 OpenAI `/v1/chat/completions`：从最后一条 user 消息里取 `{"request":{sourceTitle,sourceText,categoryId,count}}`，回 1–4 条合规 item（标题「原题·聊聊」、显示原文 = 原正文、正文按栏目篇幅 785–803 字 / 540 字、tags [解读]、factClaims、soundScript），字数保证过校验。它只能验证链路（提示词拼装 → 请求 → 解析 → 校验 → 入库 → 计数），稿子文案无意义，不代表真实模型质量。
+- 已跑通：编辑页单条（如梦令 → 785 字，保存后待讲解 58→57）与素材库批量（每个栏目 2 条 → 已写成 20 条，待讲解 57→37，产物在「未审核」）。模拟器素材库里留着这 20 条模拟稿，走查时不要当真实内容。
+- 模拟器当前 AI 配置指向 mock；要测真实模型改 Base URL / 模型 / Key 即可，不用时 `pkill -f mock-llm.py`。
+- 决策记录：`docs/decisions/0011-简注不播与栏目篇幅规格.md`；PRD 逐项状态见 `docs/testing/功能覆盖矩阵.md`。
+
+## 栏目规则（2026-12-20，ADR 0012）
+
+- PRD 第 130 行「每个分类可定义…」落在 `Category` 实体的 10 个字段：purpose / defaultLength / tone / pace / voiceHint / musicHint / originalRatio / factRule / forbidden / example（Room v7，`MIGRATION_6_7`）。**空串 = 沿用引擎按栏目类型的默认值**。
+- 入口：节目编排页头「栏目」→ `CategoryListScreen` / `CategoryEditScreen`（`feature/plan/`）。内置栏目可改规则不可删；自定义栏目下还有素材时不能删（先批量「改栏目」移走）。「AI 补全规则」= `CreativeAssistant.categoryRule`，只覆盖当前为空的字段，点保存才落库。
+- 读取方：`ContentDirector` 组 `GenerationRequest` 时 `lengthRange = rule.defaultLength`（空则 `ContentSpec.rangeOf(categoryId)`），`tone` 进 styles，`forbidden` 按顿号 / 逗号拆进 forbiddenTopics，其余并成「栏目规则（用户定义）」一条进 knowledgeFacts；`PlaybackService.prefetchBedMusic` 在方案段没写 musicHint 时回退栏目的 musicHint。
+- `defaultLength` 用「500-900」区间字串，与 `GenerationRequest.lengthRange` / `ContentSpec` 同格式；解析失败 `ContentGenerator` 回退 `ContentSpec`。
+- AI 建议新栏目（`CategoryDraft`）顺带给 purpose / tone / example / music，入库时写进新栏目；mock-llm 有 `category_rule` 分支（`请给出这个栏目的规则`）。
+

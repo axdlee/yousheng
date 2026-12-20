@@ -48,10 +48,11 @@ import com.yousheng.live.ui.components.YsScaffold
 import com.yousheng.live.ui.components.YsScrollColumn
 import com.yousheng.live.ui.components.YsSecondaryButton
 import com.yousheng.live.ui.components.YsSectionLabel
+import com.yousheng.live.engine.ai.LlmPreset
+import com.yousheng.live.engine.ai.LlmProtocol
+import com.yousheng.live.engine.ai.LlmProviders
 import com.yousheng.live.ui.components.YsShape
 import com.yousheng.live.ui.components.YsSwitchRow
-
-private data class LlmPreset(val label: String, val baseUrl: String, val path: String, val model: String, val lightModel: String, val signupUrl: String)
 
 /** F-12 自定义 Provider 设置：Base URL / 路径 / 请求头 / 模型 / Key（Keystore 加密）/ 温度 / 最大输出 / 超时 / 并发 / 每日 token 限制 / 连接测试 / 调用记录。 */
 @OptIn(ExperimentalLayoutApi::class)
@@ -66,6 +67,11 @@ fun AiSettingsScreen(onBack: () -> Unit, vm: AiSettingsViewModel = viewModel(fac
     LaunchedEffect(Unit) { vm.message.collect { snackbar.showSnackbar(it) } }
 
     var baseUrl by remember { mutableStateOf("") }
+    var protocol by remember { mutableStateOf(LlmProtocol.OPENAI) }
+    var pickTarget by remember { mutableStateOf<Int?>(null) }
+    val models by vm.models.collectAsState()
+    val fetching by vm.fetching.collectAsState()
+    val fetchMsg by vm.fetchMsg.collectAsState()
     var path by remember { mutableStateOf("") }
     var headers by remember { mutableStateOf("") }
     var model by remember { mutableStateOf("") }
@@ -82,7 +88,7 @@ fun AiSettingsScreen(onBack: () -> Unit, vm: AiSettingsViewModel = viewModel(fac
     LaunchedEffect(Unit) {
         val loaded = vm.current()
         if (!initialized) {
-            baseUrl = loaded.baseUrl; path = loaded.path; headers = loaded.headers.entries.joinToString("\n") { it.key + ": " + it.value }
+            protocol = loaded.protocol; baseUrl = loaded.baseUrl; path = loaded.path; headers = loaded.headers.entries.joinToString("\n") { it.key + ": " + it.value }
             model = loaded.model; lightModel = loaded.lightModel; fallbackModel = loaded.fallbackModel; apiKey = loaded.apiKey
             temperature = loaded.temperature.toString(); maxTokens = loaded.maxOutputTokens.toString(); timeout = loaded.timeoutSec.toString()
             concurrency = loaded.concurrency.toString(); dailyLimit = loaded.dailyTokenLimit.toString()
@@ -91,7 +97,8 @@ fun AiSettingsScreen(onBack: () -> Unit, vm: AiSettingsViewModel = viewModel(fac
     }
 
     fun build() = LlmConfig(
-        baseUrl = baseUrl.trim(), path = path.trim().ifBlank { "/v1/chat/completions" },
+        baseUrl = baseUrl.trim(), path = path.trim().ifBlank { protocol.defaultPath },
+        protocol = protocol, providerId = LlmProviders.match(protocol, baseUrl, path)?.id ?: LlmProviders.CUSTOM,
         headers = headers.lines().mapNotNull { l -> l.split(":", limit = 2).takeIf { it.size == 2 }?.let { it[0].trim() to it[1].trim() } }.toMap(),
         model = model.trim(), lightModel = lightModel.trim(), fallbackModel = fallbackModel.trim(),
         apiKey = apiKey, // 空串 = 保持原 Key（saveLlm 的约定）
@@ -101,40 +108,60 @@ fun AiSettingsScreen(onBack: () -> Unit, vm: AiSettingsViewModel = viewModel(fac
     val cs = MaterialTheme.colorScheme
     val context = LocalContext.current
 
-    // 服务商预设：技术小白只填 Key；端点与模型名已用真实 Key 验证（GLM）或为服务商公开文档值（DeepSeek）
-    val presets = listOf(
-        // 用户 2026-12-19 定口径：主力用 glm-5.3-flash（glm-5.4 思考慢，长生成 60 s+ 且易把 max_tokens 用光）
-        LlmPreset("智谱 GLM（推荐）", "https://open.bigmodel.cn/api/paas/v4", "/chat/completions", "glm-5.3-flash", "glm-5.3-flash", "https://open.bigmodel.cn"),
-        LlmPreset("智谱 GLM 编码套餐", "https://open.bigmodel.cn/api/coding/paas/v4", "/chat/completions", "glm-5.3-flash", "glm-5.3-flash", "https://open.bigmodel.cn"),
-        LlmPreset("DeepSeek", "https://api.deepseek.com/v1", "/chat/completions", "deepseek-chat", "deepseek-chat", "https://platform.deepseek.com"),
-    )
-    val activePreset = presets.firstOrNull { it.baseUrl == baseUrl.trim().trimEnd('/') }
+    // 服务商预设只是帮用户填好地址与默认模型（用户 2026-12-20：OpenAI / Anthropic 格式的任何服务商都要能用，不绑死智谱）
+    val presets = LlmProviders.all
+    val activePreset = LlmProviders.match(protocol, baseUrl, path)
+    fun applyPreset(p: LlmPreset) { protocol = p.protocol; baseUrl = p.baseUrl; path = p.path; model = p.model; lightModel = p.lightModel }
 
     YsScaffold(title = "AI 设置", onBack = onBack, snackbarHost = { SnackbarHost(snackbar) }) { padding ->
         YsScrollColumn(padding) {
-            YsSectionLabel("OpenAI 兼容接口（自定义 Provider）")
+            YsSectionLabel("云端 AI 接口", help = "OpenAI 或 Anthropic 格式的任何服务商都行：选预设只帮你填地址和默认模型，模型名可以改、也可以拉取列表后选；Key 经 Keystore 加密，只存在这台手机上")
             YsCard {
-                Lab("服务商预设（点一下自动填好地址和模型，只需再粘贴 Key）")
+                Lab("服务商预设")
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     presets.forEach { p ->
-                        YsPill(text = p.label, selected = p == activePreset, onClick = {
-                            baseUrl = p.baseUrl; path = p.path; model = p.model; lightModel = p.lightModel
+                        YsPill(text = p.label, selected = p.id == activePreset?.id, onClick = { applyPreset(p) })
+                    }
+                }
+                activePreset?.let { TextAction("没有 Key？去注册 " + it.label.substringBefore(" · "), { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(it.signupUrl))) }) }
+                Lab("接口格式")
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    LlmProtocol.entries.forEach { pr ->
+                        YsPill(text = pr.label, selected = protocol == pr, onClick = {
+                            protocol = pr
+                            if (path.isBlank() || LlmProtocol.entries.any { it.defaultPath == path.trim() }) path = pr.defaultPath
                         })
                     }
                 }
-                activePreset?.let { TextAction("没有 Key？去注册 " + it.label.substringBefore("（") , { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(it.signupUrl))) }) }
+                if (activePreset == null) Text("自定义服务商 · " + protocol.label + "（地址不在预设里也能用）", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                 Lab("Base URL（如 https://api.example.com）")
                 YsField(value = baseUrl, onValueChange = { baseUrl = it }, placeholder = "")
-                Lab("路径（默认 /v1/chat/completions）")
+                Lab("路径（" + protocol.defaultPath + "）")
                 YsField(value = path, onValueChange = { path = it }, placeholder = "")
                 Lab("额外请求头（每行 Key: Value）")
                 TextArea(value = headers, onValueChange = { headers = it }, placeholder = "X-Title: YouSheng")
                 Lab("主模型（原创生成）")
-                YsField(value = model, onValueChange = { model = it }, placeholder = "")
+                YsField(value = model, onValueChange = { model = it }, placeholder = "", trailing = if (models.isEmpty()) null else ({ TextAction("选") { pickTarget = 0 } }))
                 Lab("轻量模型（标签/纠音/复杂指令，可空=用主模型）")
-                YsField(value = lightModel, onValueChange = { lightModel = it }, placeholder = "")
+                YsField(value = lightModel, onValueChange = { lightModel = it }, placeholder = "", trailing = if (models.isEmpty()) null else ({ TextAction("选") { pickTarget = 1 } }))
                 Lab("备用模型（429/5xx 后切换，可空）")
-                YsField(value = fallbackModel, onValueChange = { fallbackModel = it }, placeholder = "")
+                YsField(value = fallbackModel, onValueChange = { fallbackModel = it }, placeholder = "", trailing = if (models.isEmpty()) null else ({ TextAction("选") { pickTarget = 2 } }))
+                // 用户 2026-12-20：服务商支持拉模型列表的就不让用户手写模型名；结果缓存，下次进来直接选
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    YsSecondaryButton(if (fetching) "拉取中…" else "拉取模型列表", onClick = { vm.fetchModels(build()) }, enabled = !fetching && baseUrl.isNotBlank())
+                    fetchMsg?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = when { it.startsWith("已拉取") -> cs.primary; it.startsWith("拉取中") -> cs.onSurfaceVariant; else -> cs.error }, modifier = Modifier.weight(1f))
+                    }
+                }
+                pickTarget?.let { t ->
+                    ModelPickerSheet(
+                        models = models,
+                        title = when (t) { 0 -> "选主模型"; 1 -> "选轻量模型"; else -> "选备用模型" },
+                        current = when (t) { 0 -> model; 1 -> lightModel; else -> fallbackModel },
+                        onPick = { m -> when (t) { 0 -> model = m; 1 -> lightModel = m; else -> fallbackModel = m }; pickTarget = null },
+                        onDismiss = { pickTarget = null },
+                    )
+                }
                 Lab("API Key（Keystore 加密保存；留空保持不变）")
                 // YsField 不支持掩码输入，Key 保留 OutlinedTextField 并对齐胶囊字段样式
                 OutlinedTextField(
@@ -165,7 +192,7 @@ fun AiSettingsScreen(onBack: () -> Unit, vm: AiSettingsViewModel = viewModel(fac
                     Text(it, style = MaterialTheme.typography.bodyMedium, color = when { it.startsWith("成功") -> cs.primary; it.startsWith("测试中") -> cs.onSurfaceVariant; else -> cs.error })
                 }
             }
-            YsCard { YsSwitchRow("AI 生成后自动审核入库", "关闭则进「AI 创作室」待审列表", checked = autoReview, onChange = { vm.setAutoReview(it) }) }
+            YsCard { YsSwitchRow("AI 生成后自动审核入库", help = "关闭则进「AI 创作室」待审列表", checked = autoReview, onChange = { vm.setAutoReview(it) }) }
             YsSectionLabel("最近调用")
             YsCard {
                 if (callLog.isEmpty()) Text("还没有调用记录", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)

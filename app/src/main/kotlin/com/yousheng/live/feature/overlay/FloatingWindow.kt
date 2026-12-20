@@ -54,15 +54,19 @@ object FloatingWindow {
     private var subText: TextView? = null
     private var livePill: TextView? = null
     private var msgText: TextView? = null
-    private var pttButton: TextView? = null
+    private var pttLabel: LinearLayout? = null
+    private var pttIcon: ImageView? = null
+    private var pttText: TextView? = null
     private var pttBox: FrameLayout? = null
     private var wave: WaveView? = null
     /** 最近 2.8 s 的录音电平（28 根 × 100 ms），面板重建也不丢。 */
     private val waveHist = FloatArray(WAVE_BARS)
+    /** 设置页「按住说话」开关：关闭时说话条隐藏、浮球长按不录音（之前这个开关存了但没生效）。 */
+    @Volatile private var pttOn = true
     private var transport: ImageView? = null
     private var ballParams: WindowManager.LayoutParams? = null
     private var panelParams: WindowManager.LayoutParams? = null
-    private var job: Job? = null
+    private val jobs = mutableListOf<Job>()
     private var expanded = false
     private var planIndex = 0
     private var planIds: List<Pair<String, String>> = emptyList()
@@ -100,22 +104,24 @@ object FloatingWindow {
         scope.launch {
             planIds = AppGraph.plans.observePlans().first().map { it.id to it.name }
         }
-        job = scope.launch {
+        jobs += scope.launch {
             PlaybackLink.state.collect { snap = it; render() }
         }
-        job = scope.launch { PttController.phase.collect { render() } }
-        job = scope.launch { PttController.message.collect { render() } }
-        job = scope.launch { PttController.level.collect { l -> if (PttController.phase.value == PttPhase.RECORDING) { System.arraycopy(waveHist, 1, waveHist, 0, waveHist.size - 1); waveHist[waveHist.size - 1] = l; wave?.invalidate() } } }
-        job = scope.launch { PlaybackLink.results.collect { r -> lastResult = r.message; msgText?.text = r.message; Log.i(TAG, "命令结果 " + r.status + " " + r.message) } }
+        jobs += scope.launch { PttController.phase.collect { render() } }
+        jobs += scope.launch { PttController.message.collect { render() } }
+        jobs += scope.launch { PttController.silenced.collect { render() } }
+        jobs += scope.launch { AppGraph.settings.pttSettings.collect { pttOn = it.enabled; render() } }
+        jobs += scope.launch { PttController.level.collect { l -> if (PttController.phase.value == PttPhase.RECORDING) { System.arraycopy(waveHist, 1, waveHist, 0, waveHist.size - 1); waveHist[waveHist.size - 1] = l; wave?.invalidate() } } }
+        jobs += scope.launch { PlaybackLink.results.collect { r -> lastResult = r.message; msgText?.text = r.message; Log.i(TAG, "命令结果 " + r.status + " " + r.message) } }
         Log.i(TAG, "浮窗已显示")
     }
 
     fun hide(context: Context) {
         ball?.let { runCatching { wm?.removeView(it) } }
         panel?.let { runCatching { wm?.removeView(it) } }
-        ball = null; ballCore = null; panel = null; titleText = null; subText = null; livePill = null; msgText = null; pttButton = null; pttBox = null; wave = null; transport = null
+        ball = null; ballCore = null; panel = null; titleText = null; subText = null; livePill = null; msgText = null; pttLabel = null; pttIcon = null; pttText = null; pttBox = null; wave = null; transport = null
         expanded = false
-        job?.cancel(); job = null
+        jobs.forEach { it.cancel() }; jobs.clear()
         _shown.value = false
         Log.i(TAG, "浮窗已隐藏")
     }
@@ -166,7 +172,7 @@ object FloatingWindow {
         var downX = 0f; var downY = 0f; var startX = 0; var startY = 0; var moved = false; var ptt = false
         val slop = dp(8)
         val longPress = Runnable {
-            if (!moved) {
+            if (!moved && pttOn) {
                 // 不阻塞等录音就绪：先按「已按下」处理，颜色/文字由 render() 跟随 PttController.phase；启动失败时 release() 为空操作
                 PttController.press(context); ptt = true; render()
             }
@@ -212,20 +218,23 @@ object FloatingWindow {
         if (serif) typeface = ResourcesCompat.getFont(context, R.font.ys_serif) ?: Typeface.SERIF
     }
 
-    /** 胶囊按钮：图标（金线稿）+ 文字，44dp / 小号 40dp */
-    private fun pillBtn(context: Context, label: String, iconRes: Int, small: Boolean = false, onClick: () -> Unit) = TextView(context).apply {
-        text = label; gravity = Gravity.CENTER
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, if (small) 12f else 13f); setTextColor(TEXT)
-        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        val ic = context.getDrawable(iconRes)?.mutate()?.also { it.setTint(GOLD) }
-        val s = dp(if (small) 14 else 18)
-        ic?.setBounds(0, 0, s, s)
-        setCompoundDrawablesRelative(ic, null, null, null)
-        compoundDrawablePadding = dp(if (small) 4 else 6)
+    /** 胶囊按钮：图标（金线稿）+ 文字整体居中，44dp / 小号 40dp。TextView 的 compound drawable 会贴左边缘而文字单独居中，图标和文字会分家，所以用 LinearLayout。 */
+    private fun pillBtn(context: Context, label: String, iconRes: Int, small: Boolean = false, onClick: () -> Unit) = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER
         background = rounded(SURFACE_2, if (small) 20 else 22, LINE)
-        minHeight = dp(if (small) 40 else 44); minimumHeight = minHeight
-        setPadding(dp(if (small) 6 else 10), 0, dp(if (small) 6 else 10), 0)
-        isSingleLine = true; ellipsize = android.text.TextUtils.TruncateAt.END
+        minimumHeight = dp(if (small) 40 else 44)
+        setPadding(dp(if (small) 7 else 14), 0, dp(if (small) 7 else 14), 0)
+        isClickable = true; isFocusable = true
+        val s = dp(if (small) 13 else 18)
+        addView(ImageView(context).apply {
+            setImageResource(iconRes); imageTintList = ColorStateList.valueOf(GOLD)
+            layoutParams = LinearLayout.LayoutParams(s, s).apply { marginEnd = dp(if (small) 4 else 7) }
+        })
+        addView(TextView(context).apply {
+            text = label; setTextColor(TEXT); setTextSize(TypedValue.COMPLEX_UNIT_SP, if (small) 11.5f else 13f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+        })
         layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(if (small) 5 else 6) }
         setOnClickListener { onClick() }
     }
@@ -302,17 +311,22 @@ object FloatingWindow {
             layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(22)).apply { gravity = Gravity.CENTER; marginStart = dp(56); marginEnd = dp(16) }
         }
         pttBox!!.addView(wave)
-        pttButton = TextView(context).apply {
-            text = "按住说话 · 上滑取消"; gravity = Gravity.CENTER; setTextColor(GOLD); setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            context.getDrawable(R.drawable.ys_ic_mic)?.mutate()?.also { it.setTint(GOLD); it.setBounds(0, 0, dp(20), dp(20)); setCompoundDrawablesRelative(it, null, null, null) }
-            compoundDrawablePadding = dp(8)
-            setPadding(0, 0, 0, 0); minHeight = dp(48); minimumHeight = dp(48)
-            layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
+        // 标签组（麦克风 + 文字）整体居中；录音时让位给波形
+        pttLabel = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+        pttIcon = ImageView(context).apply {
+            setImageResource(R.drawable.ys_ic_mic); imageTintList = ColorStateList.valueOf(GOLD)
+            layoutParams = LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(8) }
         }
-        pttBox!!.addView(pttButton)
+        pttText = TextView(context).apply {
+            text = "按住说话 · 上滑取消"; setTextColor(GOLD); setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL); maxLines = 1
+        }
+        pttLabel!!.addView(pttIcon); pttLabel!!.addView(pttText)
+        pttLabel!!.layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
+        pttBox!!.addView(pttLabel)
+        pttBox!!.minimumHeight = dp(48)
         var pttDownY = 0f
-        pttButton!!.setOnTouchListener { v, ev ->
+        pttBox!!.setOnTouchListener { v, ev ->
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> { pttDownY = ev.rawY; v.alpha = 0.7f; PttController.press(context); true }
                 MotionEvent.ACTION_MOVE -> { if (ev.rawY < pttDownY - dp(120)) PttController.requestCancel(context); true }
@@ -338,7 +352,7 @@ object FloatingWindow {
 
     private fun collapse() {
         panel?.let { runCatching { wm?.removeView(it) } }
-        panel = null; titleText = null; subText = null; livePill = null; msgText = null; pttButton = null; pttBox = null; wave = null; transport = null
+        panel = null; titleText = null; subText = null; livePill = null; msgText = null; pttLabel = null; pttIcon = null; pttText = null; pttBox = null; wave = null; transport = null
         ball?.visibility = View.VISIBLE
         expanded = false
     }
@@ -378,19 +392,25 @@ object FloatingWindow {
         livePill?.background = rounded(if (playing) GOLD_SOFT else SURFACE_2, 12)
         transport?.setImageResource(if (playing) R.drawable.ys_ic_pause else R.drawable.ys_ic_play)
         transport?.contentDescription = if (playing) "暂停" else "继续"
-        pttButton?.let { b ->
-            val idle = phase == PttPhase.IDLE
-            b.alpha = if (idle) 1f else 0.85f
-            // 录音中：文字让位给波形，只留左侧麦克风图标；无障碍用 contentDescription 说明状态
+        pttBox?.let { box ->
+            if (!pttOn) { box.visibility = View.GONE; return@let }
+            box.visibility = View.VISIBLE
+            // 录音中：文字让位给波形，只留波形；无障碍用 contentDescription 说明状态
             val recording = phase == PttPhase.RECORDING
-            b.text = when { recording -> ""; phase == PttPhase.RECOGNIZING -> "识别中…"; else -> "按住说话 · 上滑取消" }
-            b.gravity = if (recording) Gravity.START or Gravity.CENTER_VERTICAL else Gravity.CENTER
-            b.setPaddingRelative(if (recording) dp(16) else 0, 0, 0, 0)
-            b.contentDescription = if (recording) "录音中，上滑取消" else b.text
             val rec = phase != PttPhase.IDLE
-            b.setTextColor(if (rec) TEXT else GOLD)
-            pttBox?.background = rounded(if (rec) 0x38D9635B else GOLD_SOFT, 24, if (rec) DANGER else GOLD)
-            b.setCompoundDrawableTintList(ColorStateList.valueOf(if (rec) TEXT else GOLD))
+            val silenced = !rec && PttController.silenced.value
+            pttLabel?.visibility = if (recording) View.GONE else View.VISIBLE
+            pttIcon?.alpha = if (phase == PttPhase.RECOGNIZING) 0.5f else 1f
+            pttText?.text = when {
+                phase == PttPhase.RECOGNIZING -> "识别中…"
+                silenced -> "直播占麦中 · 按住重试"
+                else -> "按住说话 · 上滑取消"
+            }
+            val fg = when { rec -> TEXT; silenced -> MUTED; else -> GOLD }
+            pttText?.setTextColor(fg); pttIcon?.imageTintList = ColorStateList.valueOf(fg)
+            box.background = rounded(if (rec) 0x38D9635B else if (silenced) SURFACE_2 else GOLD_SOFT, 24, if (rec) DANGER else LINE)
+            box.alpha = if (phase == PttPhase.IDLE) 1f else 0.85f
+            box.contentDescription = if (recording) "录音中，上滑取消" else pttText?.text
             wave?.visibility = if (recording) View.VISIBLE else View.GONE
             if (phase != PttPhase.RECORDING) waveHist.fill(0f)
         }

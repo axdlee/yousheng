@@ -38,7 +38,26 @@ class MusicViewModel(private val db: YouShengDatabase, private val ctx: Context)
                 val ext = ctx.contentResolver.getType(uri)?.substringAfterLast('/')?.let { if (it == "mpeg") "mp3" else it } ?: "mp3"
                 val dir = File(ctx.filesDir, "music").apply { mkdirs() }
                 val file = File(dir, name + "." + ext)
-                ctx.contentResolver.openInputStream(uri)?.use { ins -> file.outputStream().use { ins.copyTo(it) } } ?: error("无法读取所选文件")
+                ctx.contentResolver.openInputStream(uri)?.use { ins ->
+                    // 先看文档提供者报的大小，再在拷贝时硬性截断：两条路都卡 50 MB
+                    val declared = runCatching {
+                        ctx.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.SIZE), null, null, null)?.use { c ->
+                            if (c.moveToFirst()) (c.getLong(0) ?: -1L) else -1L
+                        }
+                    }.getOrDefault(-1L) ?: -1L
+                    if (declared > MAX_IMPORT_BYTES) throw IllegalStateException("文件 " + mb(declared) + " MB，超过 50 MB 上限，换一个更小的文件或先压缩")
+                    file.outputStream().use { out ->
+                        val buf = ByteArray(64 * 1024)
+                        var total = 0L
+                        while (true) {
+                            val n = ins.read(buf); if (n < 0) break
+                            total += n
+                            if (total > MAX_IMPORT_BYTES) { throw IllegalStateException("文件超过 50 MB 上限，换一个更小的文件或先压缩") }
+                            out.write(buf, 0, n)
+                        }
+                    }
+                } ?: error("无法读取所选文件")
+
                 val dur = runCatching { MediaMetadataRetriever().let { r -> r.setDataSource(file.absolutePath); r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L } }.getOrDefault(0L)
                 db.musicAssetDao().upsert(MusicAsset(id = "music-" + UUID.randomUUID().toString().take(8), title = title.ifBlank { name }, category = category, path = file.absolutePath, durationMs = dur, builtin = false))
             }
@@ -53,6 +72,9 @@ class MusicViewModel(private val db: YouShengDatabase, private val ctx: Context)
 
     companion object {
         val CATEGORIES = listOf("轻音乐", "古风", "环境", "欢快", "钢琴", "其他")
+        /** 单个导入文件上限（用户 12-20 定：50 MB） */
+        const val MAX_IMPORT_BYTES = 50L * 1024 * 1024
+        fun mb(bytes: Long) = String.format(java.util.Locale.US, "%.1f", bytes / 1024.0 / 1024.0)
         fun factory(ctx: Context) = viewModelFactory { initializer { MusicViewModel(AppGraph.db, ctx.applicationContext) } }
     }
 }

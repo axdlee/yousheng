@@ -67,8 +67,7 @@ fun PreferenceScreen(onBack: () -> Unit) {
 
     YsScaffold(title = "智能偏好", onBack = onBack) { padding ->
         YsScrollColumn(padding) {
-            Text("只记录收藏、屏蔽、跳过与最近主题，用于让跳过率高的栏目让位、连续被跳过的素材不再出现；不建立观众画像。", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
-            YsSectionLabel("栏目跳过率（≥" + (DEPRIORITIZE_SKIP_RATE * 100).toInt() + "% 让位，样本 ≥3 条才计）")
+            YsSectionLabel("栏目跳过率", help = "跳过率 ≥" + (DEPRIORITIZE_SKIP_RATE * 100).toInt() + "% 的栏目让位，样本 ≥3 条才计。只记录收藏、屏蔽、跳过与最近主题，不建立观众画像")
             val stats = st?.stats?.sortedByDescending { PreferenceMath.skipRate(it.skips, it.total) }
             YsCard {
                 if (stats.isNullOrEmpty()) YsEmpty("暂无播放记录")
@@ -89,7 +88,7 @@ fun PreferenceScreen(onBack: () -> Unit) {
                     }
                 }
             }
-            YsSectionLabel("连续被跳过的素材（已不再出现）")
+            YsSectionLabel("连续被跳过的素材", help = "连续被跳过 2 次的素材已不再出现")
             YsCard {
                 st?.disliked?.forEach { m ->
                     Text(buildAnnotatedString { withStyle(SpanStyle(color = GoldPrimary)) { append("· ") }; append(m.title) }, style = MaterialTheme.typography.bodyMedium, color = cs.onSurface)

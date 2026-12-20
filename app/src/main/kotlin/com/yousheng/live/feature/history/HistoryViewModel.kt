@@ -31,7 +31,8 @@ class HistoryViewModel(private val db: YouShengDatabase) : ViewModel() {
     private val _selected = MutableStateFlow<String?>(null)
     val selected: StateFlow<String?> = _selected
 
-    data class Summary(val played: Int, val skipped: Int, val favorites: Int, val takeovers: Int, val durationMs: Long)
+    /** repeated = 这场里播完 ≥2 次的素材数（PRD「重复」：看节目是否在原地打转） */
+    data class Summary(val played: Int, val skipped: Int, val favorites: Int, val takeovers: Int, val durationMs: Long, val repeated: Int = 0)
     data class Detail(val session: Session?, val events: List<PlayEvent>, val titles: Map<String, String>, val metrics: List<PlatformMetric>, val summary: Summary)
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -43,14 +44,7 @@ class HistoryViewModel(private val db: YouShengDatabase) : ViewModel() {
 
     private fun build(ev: List<PlayEvent>, met: List<PlatformMetric>, mats: List<Material>): Detail {
         val titles = mats.associate { it.id to it.title }
-        val s = Summary(
-            played = ev.count { it.type == PlayEventType.COMPLETE },
-            skipped = ev.count { it.type == PlayEventType.SKIP },
-            favorites = ev.count { it.type == PlayEventType.FAVORITE },
-            takeovers = ev.count { it.type == PlayEventType.TAKEOVER_BEGIN },
-            durationMs = 0,
-        )
-        return Detail(null, ev, titles, met, s)
+        return Detail(null, ev, titles, met, summarizePlayEvents(ev))
     }
 
     fun select(id: String?) { _selected.value = id }
@@ -65,3 +59,13 @@ class HistoryViewModel(private val db: YouShengDatabase) : ViewModel() {
         fun factory() = viewModelFactory { initializer { HistoryViewModel(AppGraph.db) } }
     }
 }
+
+/** 一场播放的统计口径（纯函数，便于单测）：重复 = 这场里播完 ≥2 次的素材数 */
+internal fun summarizePlayEvents(ev: List<PlayEvent>): HistoryViewModel.Summary = HistoryViewModel.Summary(
+    played = ev.count { it.type == PlayEventType.COMPLETE },
+    skipped = ev.count { it.type == PlayEventType.SKIP },
+    favorites = ev.count { it.type == PlayEventType.FAVORITE },
+    takeovers = ev.count { it.type == PlayEventType.TAKEOVER_BEGIN },
+    durationMs = 0,
+    repeated = ev.filter { it.type == PlayEventType.COMPLETE && it.materialId != null }.groupBy { it.materialId }.count { it.value.size >= 2 },
+)

@@ -34,6 +34,27 @@ class AiSettingsViewModel(private val settings: SettingsRepository, private val 
     val testResult = MutableStateFlow<String?>(null)
     val testing = MutableStateFlow(false)
 
+    /** 最近拉取到的模型列表（持久化缓存，换服务商后重新拉取覆盖） */
+    val models = settings.llmModelCache.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val fetching = MutableStateFlow(false)
+    val fetchMsg = MutableStateFlow<String?>(null)
+
+    /** 表单里 Key 留空 = 沿用已保存的 Key */
+    private suspend fun withSavedKey(c: LlmConfig): LlmConfig = if (c.apiKey.isNotBlank()) c else c.copy(apiKey = settings.llmConfig().apiKey)
+
+    /** 用户 2026-12-20：服务商支持拉模型列表的就不让用户手写模型名 */
+    fun fetchModels(c: LlmConfig) = viewModelScope.launch {
+        fetching.value = true
+        fetchMsg.value = "拉取中…"
+        try {
+            val list = client.listModels(withSavedKey(c).copy(timeoutSec = 20))
+            settings.saveLlmModelCache(list)
+            fetchMsg.value = "已拉取 " + list.size + " 个模型，点模型框右侧「选」"
+        } catch (e: LlmException) {
+            fetchMsg.value = e.message ?: "拉取失败"
+        } finally { fetching.value = false }
+    }
+
     /** 读一次真实持久化配置（stateIn 的初始值是默认值，不能拿来填表单）。 */
     suspend fun current(): LlmConfig = settings.llmConfig()
     fun save(c: LlmConfig) = viewModelScope.launch { settings.saveLlm(c); _message.emit("已保存") }
@@ -46,7 +67,7 @@ class AiSettingsViewModel(private val settings: SettingsRepository, private val 
         testResult.value = "测试中…"
         val t0 = System.currentTimeMillis()
         try {
-            val r = client.chat(c.copy(timeoutSec = 20, dailyTokenLimit = Long.MAX_VALUE), listOf("user" to "只回复两个字：收到"), purpose = "connection_test")
+            val r = client.chat(withSavedKey(c).copy(timeoutSec = 20, dailyTokenLimit = Long.MAX_VALUE), listOf("user" to "只回复两个字：收到"), purpose = "connection_test")
             testResult.value = "成功：" + r.content.trim().take(40) + "（" + (System.currentTimeMillis() - t0) + " ms，模型 " + r.model + "）"
         } catch (e: LlmException) {
             testResult.value = "失败：" + e.message

@@ -37,12 +37,19 @@ interface CategoryDao {
     @Query("SELECT * FROM categories ORDER BY sortOrder, id") fun observeAll(): Flow<List<Category>>
     @Query("SELECT * FROM categories ORDER BY sortOrder, id") suspend fun all(): List<Category>
     @Query("SELECT COUNT(*) FROM categories") suspend fun count(): Int
+    @Query("SELECT * FROM categories WHERE id = :id") suspend fun byId(id: String): Category?
+    @Update suspend fun update(item: Category)
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun upsert(item: Category)
+    /** 只允许删除自定义栏目；内置栏目保留 */
+    @Query("DELETE FROM categories WHERE id = :id AND builtin = 0") suspend fun deleteCustom(id: String)
 }
+
 
 @Dao
 interface MaterialDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun insertAll(items: List<Material>): List<Long>
     @Update suspend fun update(item: Material)
+    @Query("UPDATE materials SET categoryId = :categoryId WHERE id = :id") suspend fun setCategory(id: String, categoryId: String)
 
     @Query("SELECT * FROM materials WHERE categoryId = :categoryId AND deletedAt IS NULL AND reviewStatus = 'APPROVED' ORDER BY createdAt, id")
     suspend fun byCategory(categoryId: String): List<Material>
@@ -302,6 +309,7 @@ interface PlatformMetricDao {
 interface KnowledgeDao {
     @Query("SELECT * FROM knowledge_items ORDER BY updatedAt DESC") fun observeAll(): Flow<List<KnowledgeItem>>
     @Query("SELECT * FROM knowledge_items WHERE confirmed = 1 ORDER BY updatedAt DESC") suspend fun confirmed(): List<KnowledgeItem>
+    @Query("SELECT title FROM knowledge_items") suspend fun allTitles(): List<String>
     @Query("SELECT * FROM knowledge_items WHERE id = :id") suspend fun byId(id: String): KnowledgeItem?
     @Upsert suspend fun upsert(item: KnowledgeItem)
     @Query("DELETE FROM knowledge_items WHERE id IN (:ids)") suspend fun delete(ids: List<String>)

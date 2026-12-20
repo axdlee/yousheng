@@ -1,0 +1,17 @@
+launch
+tap=更多
+tap=播放历史
+assert=还没有播放记录
+shot=empty-history
+back
+tap=AI 创作室
+scroll
+assert=还没有生成任务
+shot=empty-studio
+back
+back
+tap=素材
+tap=收藏
+assert=没有匹配的素材
+shot=empty-materials-fav
+back

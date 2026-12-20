@@ -1,6 +1,7 @@
 package com.yousheng.live.feature.plan
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.Row
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
@@ -8,6 +9,13 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.runtime.LaunchedEffect
+import com.yousheng.live.core.model.SegmentKind
+import com.yousheng.live.core.model.SegmentUnit
+import com.yousheng.live.ui.components.YsField
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -27,6 +35,7 @@ import com.yousheng.live.feature.playback.PlaybackLink
 import com.yousheng.live.ui.components.YsBrandHeader
 import com.yousheng.live.ui.components.YsCard
 import com.yousheng.live.ui.components.YsCardTitleStyle
+import com.yousheng.live.ui.components.YsHelpTip
 import com.yousheng.live.ui.components.YsIconButton
 import com.yousheng.live.ui.components.YsPrimaryButton
 import com.yousheng.live.ui.components.YsScaffold
@@ -40,7 +49,7 @@ import java.util.Date
 
 /** F-08 方案库（根页）：品牌页头 + 说明段 + 每方案一张卡（标题行 / 状态胶囊 / 摘要 / 缺库存 / 版本 / 播放与编辑）；无库存栏目给修复入口；使用 = 记住并播放/条目结束后切换。 */
 @Composable
-fun PlanScreen(vm: PlanViewModel = viewModel(factory = PlanViewModel.factory()), onEdit: (String?) -> Unit, onOpenMaterials: () -> Unit, bottomBar: @Composable () -> Unit = {}) {
+fun PlanScreen(vm: PlanViewModel = viewModel(factory = PlanViewModel.factory()), onEdit: (String?) -> Unit, onOpenMaterials: () -> Unit, onOpenCategories: () -> Unit = {}, bottomBar: @Composable () -> Unit = {}) {
     val context = LocalContext.current
     val rows by vm.rows.collectAsState()
     val playback by PlaybackLink.state.collectAsState()
@@ -48,16 +57,26 @@ fun PlanScreen(vm: PlanViewModel = viewModel(factory = PlanViewModel.factory()),
     val active = playback.phase != SessionState.IDLE && playback.phase != SessionState.STOPPED
     val playing = if (active) rows.firstOrNull { it.plan.id == playback.planId } else null
     val idle = !active
+    val categoryNames by vm.categoryNames.collectAsState()
+    val snackbar = remember { SnackbarHostState() }
+    LaunchedEffect(Unit) { vm.toast.collect { snackbar.showSnackbar(it) } }
 
     YsScaffold(
         title = "节目编排",
         bottomBar = bottomBar,
         showTopBar = false,
+        snackbarHost = { SnackbarHost(snackbar) },
         floatingActionButton = { YsPrimaryButton("新建方案", onClick = { onEdit(null) }, icon = Icons.Outlined.Add, fill = false) },
     ) { padding ->
         YsScrollColumn(padding) {
-            YsBrandHeader("节目编排", rows.size.toString() + " 个方案" + (playing?.let { " · 正在播放「" + it.plan.name + "」" } ?: ""))
-            Text("每个方案是一组栏目顺序；播放时按方案逐段选材，库存不足自动放宽并说明原因。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            YsBrandHeader(
+                "节目编排", rows.size.toString() + " 个方案" + (playing?.let { " · 正在播放「" + it.plan.name + "」" } ?: ""),
+                actions = {
+                    TextAction("栏目", onClick = onOpenCategories)
+                    YsHelpTip("每个方案是一组栏目顺序；播放时按方案逐段选材，库存不足自动放宽并说明原因。栏目规则在「栏目」里改。")
+                },
+            )
+            ComposeCard(vm, categoryNames)
             rows.forEach { row ->
                 val current = active && playback.planId == row.plan.id
                 YsCard {
@@ -99,5 +118,36 @@ fun PlanScreen(vm: PlanViewModel = viewModel(factory = PlanViewModel.factory()),
             confirmButton = { TextAction("删除", { vm.delete(row.plan.id); deleteTarget = null }, danger = true) },
             dismissButton = { TextAction("取消", { deleteTarget = null }) },
         )
+    }
+}
+
+/** PRD 特色功能「一句话创建节目」：一句话 → AI 用现有栏目编排 → 试听 / 保存 / 丢弃。 */
+@Composable
+private fun ComposeCard(vm: PlanViewModel, categoryNames: Map<String, String>) {
+    var sentence by remember { mutableStateOf("") }
+    val draft by vm.planDraft.collectAsState()
+    val composing by vm.composing.collectAsState()
+    val context = LocalContext.current
+    YsCard {
+        Text("一句话创建节目", style = YsCardTitleStyle())
+        Text("说一句今天想怎么听，比如「今天想轻松一点，多讲点故事」。模型只用已有栏目排一张方案，先试听再决定存不存。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        YsField(value = sentence, onValueChange = { sentence = it }, placeholder = "今天想轻松一点，多讲点故事", enabled = draft == null && !composing, singleLine = false, maxLines = 2)
+        if (draft == null) {
+            YsPrimaryButton(if (composing) "编排中…" else "用这句话编排", { vm.compose(sentence) }, enabled = sentence.isNotBlank() && !composing, icon = Icons.Outlined.AutoAwesome, fill = false)
+        } else {
+            val d = draft!!
+            Text(d.name, style = YsCardTitleStyle())
+            if (d.description.isNotBlank()) Text(d.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            d.segments.forEachIndexed { i, seg ->
+                val cat = if (seg.kind == SegmentKind.SPEECH) (categoryNames[seg.categoryId] ?: seg.categoryId) + " " else ""
+                val amount = if (seg.kind == SegmentKind.MUSIC) "音乐 " + seg.value + " 分钟" else if (seg.kind == SegmentKind.SILENCE) "留白 " + seg.value + " 分钟" else if (seg.unit == SegmentUnit.MINUTES) seg.value.toString() + " 分钟" else seg.value.toString() + " 条"
+                Text((i + 1).toString() + "  " + cat + amount, style = MaterialTheme.typography.bodyMedium)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                YsSecondaryButton("试听", { vm.saveDraft(context, preview = true) }, icon = Icons.Outlined.PlayArrow, modifier = Modifier.weight(1f), fill = true)
+                YsSecondaryButton("保存", { vm.saveDraft(context, preview = false) }, modifier = Modifier.weight(1f), fill = true)
+                TextAction("丢弃", { vm.discardDraft() }, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
     }
 }

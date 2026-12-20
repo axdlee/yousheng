@@ -52,18 +52,21 @@ import com.yousheng.live.core.model.SegmentUnit
 import com.yousheng.live.feature.plan.DropdownField
 import com.yousheng.live.feature.plan.InField
 import com.yousheng.live.feature.plan.TextAction
+import com.yousheng.live.engine.ai.CreativeAssistant
 import com.yousheng.live.ui.components.LineSubtle
 import com.yousheng.live.ui.components.YsCard
 import com.yousheng.live.ui.components.YsCardTitleStyle
 import com.yousheng.live.ui.components.YsEmpty
 import com.yousheng.live.ui.components.YsEmptyGuide
 import com.yousheng.live.ui.components.YsField
+import com.yousheng.live.ui.components.YsHelpTip
 import com.yousheng.live.ui.components.YsIconButton
 import com.yousheng.live.ui.components.YsPill
 import com.yousheng.live.ui.components.YsPrimaryButton
 import com.yousheng.live.ui.components.YsRows
 import com.yousheng.live.ui.components.YsScaffold
 import com.yousheng.live.ui.components.YsSecondaryButton
+import com.yousheng.live.ui.theme.YsSerif
 import com.yousheng.live.ui.components.YsSectionLabel
 import com.yousheng.live.ui.components.YsSwitchRow
 import com.yousheng.live.ui.components.clickableNoRipple
@@ -89,6 +92,7 @@ fun StudioScreen(onBack: () -> Unit, onOpenSettings: () -> Unit, vm: StudioViewM
     val draft by vm.planDraft.collectAsStateWithLifecycle()
     val catDrafts by vm.categoryDrafts.collectAsStateWithLifecycle()
     val story by vm.workStory.collectAsStateWithLifecycle()
+    val today by vm.todayTheme.collectAsStateWithLifecycle()
     val styles by vm.styles.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(Unit) { vm.message.collect { snackbar.showSnackbar(it) } }
@@ -122,7 +126,17 @@ fun StudioScreen(onBack: () -> Unit, onOpenSettings: () -> Unit, vm: StudioViewM
                         else Text("今日 " + todayTokens + " tokens", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     ModePills(mode) { mode = it }
+                    TodayThemeBlock(
+                        dateLine = vm.todayLine, today = today, busy = busy,
+                        onPropose = { vm.proposeTodayTheme() },
+                        onUse = { t ->
+                            mode = GenerationMode.THEME.name; theme = t.theme; goal = t.goal
+                            vm.generate(StudioViewModel.Form(GenerationMode.THEME, categoryId, t.theme, t.goal, count.toIntOrNull()?.coerceIn(1, 20) ?: 3, style))
+                        },
+                        onDiscard = { vm.discardTodayTheme() },
+                    )
                     DropdownField(
+
                         label = "栏目", selected = categoryId.ifBlank { null }, options = categories.map { it.id to it.name },
                         onSelect = { categoryId = it ?: "" }, placeholder = "选择栏目",
                     )
@@ -141,12 +155,8 @@ fun StudioScreen(onBack: () -> Unit, onOpenSettings: () -> Unit, vm: StudioViewM
                 YsCard {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("解读式改写", style = YsCardTitleStyle(), modifier = Modifier.weight(1f))
-                        Text("用上方栏目与风格", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        YsHelpTip("沿用上方栏目与风格，把还没解读过的素材逐条写成解读式播讲稿（开场拉人、联系生活、关键句嵌入、情感与断句标注）；产物为新素材，审核后进素材池，原作保留。")
                     }
-                    Text(
-                        "把栏目里还没解读过的素材逐条写成解读式播讲稿（开场拉人、联系生活、关键句嵌入、情感与断句标注）；产物为新素材，审核后进素材池，原作保留。",
-                        style = MaterialTheme.typography.bodySmall.copy(lineHeight = 22.sp), color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                     if (styles.isNotEmpty()) {
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             styles.take(4).forEach { s -> YsPill(s, style == s, { style = if (style == s) "" else s }) }
@@ -162,7 +172,7 @@ fun StudioScreen(onBack: () -> Unit, onOpenSettings: () -> Unit, vm: StudioViewM
                 YsCard {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("生成方案", style = YsCardTitleStyle(), modifier = Modifier.weight(1f))
-                        Text("用上方主题 / 目标编排栏目", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        YsHelpTip("按上方的主题 / 目标编排一组栏目，生成草案；保存后才进方案库")
                     }
                     YsPrimaryButton("生成方案草案", { vm.generatePlan(theme, goal) }, enabled = !busy && configured)
                     draft?.let { d ->
@@ -188,8 +198,10 @@ fun StudioScreen(onBack: () -> Unit, onOpenSettings: () -> Unit, vm: StudioViewM
             item {
                 // 风格扩展：AI 建议新栏目，主播确认后加入栏目库
                 YsCard {
-                    Text("风格扩展 · AI 建议新栏目", style = YsCardTitleStyle())
-                    Text("参考已有栏目与主题，建议 3 个新栏目；确认后加入，不自动生成内容", style = MaterialTheme.typography.bodySmall.copy(lineHeight = 22.sp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("风格扩展", style = YsCardTitleStyle(), modifier = Modifier.weight(1f))
+                        YsHelpTip("AI 参考已有栏目与主题建议 3 个新栏目；确认后才加入栏目库，不会自动生成内容")
+                    }
                     YsPrimaryButton("建议新栏目", { vm.suggestCategories(theme) }, enabled = !busy && configured)
                     catDrafts.forEach { d ->
                         Row(Modifier.fillMaxWidth().startBar(LineSubtle).padding(start = 14.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.Bottom) {
@@ -290,12 +302,34 @@ private fun segmentSummary(seg: ProgramSegment): String =
 
 @Composable
 private fun ModePills(mode: String, onPick: (String) -> Unit) {
+
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         for ((m, label) in MODE_LABELS) YsPill(label, mode == m.name, { onPick(m.name) })
     }
 }
 
+/** 今日主题（PRD 特色功能）：按日期 / 档案 / 最近讲过的内容定选题；确认后用「换个主题」模式生成到未审核。 */
+@Composable
+private fun TodayThemeBlock(dateLine: String, today: CreativeAssistant.TodayTheme?, busy: Boolean, onPropose: () -> Unit, onUse: (CreativeAssistant.TodayTheme) -> Unit, onDiscard: () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("今日主题 · " + dateLine, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+            TextAction(if (busy) "选题中…" else if (today == null) "AI 选题" else "换一个", onPropose)
+        }
+        if (today != null) {
+            Text(today.theme, style = MaterialTheme.typography.titleMedium, fontFamily = YsSerif)
+            if (today.reason.isNotBlank()) Text(today.reason, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (today.goal.isNotBlank()) Text("想让大家：" + today.goal, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                YsSecondaryButton("按这个主题生成", { onUse(today) }, enabled = !busy)
+                TextAction("不用了", onDiscard)
+            }
+        }
+    }
+}
+
 /** 设计稿 .row.job：标题行（模式 · 状态 · 进度，按状态着色）+ 详情/时间 + 取消 / 重试。 */
+
 @Composable
 private fun JobRow(j: GenerationJob, onCancel: () -> Unit, onRetry: () -> Unit) {
     val statusColor = when (j.status) {

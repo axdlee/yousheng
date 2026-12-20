@@ -233,7 +233,6 @@ object SeedData {
         ),
     )
 
-    val music: List<com.yousheng.live.core.model.MusicAsset> = listOf(
-        com.yousheng.live.core.model.MusicAsset(id = "music-bed-probe", title = "小筑底乐", category = "轻音乐", path = "asset:///probe/music_bed.mp3", durationMs = 60_000L, builtin = true),
-    )
+    /** 内置底乐库（Kevin MacLeod，CC BY 4.0）：曲目与署名见 BuiltinMusic */
+    val music: List<com.yousheng.live.core.model.MusicAsset> = BuiltinMusic.tracks.map { it.toAsset() }
 }

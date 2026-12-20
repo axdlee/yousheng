@@ -72,8 +72,8 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
     val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     val outputs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).mapNotNull { d -> when (d.type) { AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "扬声器"; AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_USB_HEADSET -> "有线耳机"; AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLE_HEADSET -> "蓝牙"; AudioDeviceInfo.TYPE_USB_DEVICE -> "USB"; else -> null } }.distinct()
     val recordings = am.activeRecordingConfigurations
-    // 模拟器等读不到 cpufreq 时为 0/空，显示「—」而不是误导性的 0 MHz
-    val cpuFreq = runCatching { (0 until 8).mapNotNull { File("/sys/devices/system/cpu/cpu" + it + "/cpufreq/scaling_cur_freq").takeIf { f -> f.exists() }?.readText()?.trim()?.toIntOrNull() } }.getOrDefault(emptyList()).filter { it > 0 }
+    // 模拟器等读不到 cpufreq 时为 0/空/1（goldfish 恒返回 1 kHz），低于 10 MHz 一律视为读不到，显示「—」而不是误导性的 0 MHz
+    val cpuFreq = runCatching { (0 until 8).mapNotNull { File("/sys/devices/system/cpu/cpu" + it + "/cpufreq/scaling_cur_freq").takeIf { f -> f.exists() }?.readText()?.trim()?.toIntOrNull() } }.getOrDefault(emptyList()).filter { it >= 10_000 }
     val pss = Debug.getPss() / 1024
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { refresh++ }
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
@@ -104,7 +104,7 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
                     YsSecondaryButton("导出诊断", onClick = { exportLauncher.launch("yousheng-diag.txt") }, modifier = Modifier.weight(1f), fill = true)
                 }
             }
-            YsSectionLabel("运行日志（最近 200 行，已脱敏）")
+            YsSectionLabel("运行日志", help = "最近 200 行；导出诊断已脱敏，不含 Key")
             YsCard {
                 // 设计稿 .logs：行距 6
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) { lines.forEach { LogLine(it) } }

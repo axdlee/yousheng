@@ -27,6 +27,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /** AI 创作室：手动生成 / 批量生成、作业列表与取消、未审核产物的审核入库、今日 token 用量。 */
 class StudioViewModel(
@@ -118,6 +120,28 @@ class StudioViewModel(
     val categoryDrafts = MutableStateFlow<List<CreativeAssistant.CategoryDraft>>(emptyList())
     val workStory = MutableStateFlow<CreativeAssistant.WorkStory?>(null)
 
+    // —— 今日主题（PRD 特色功能）：按日期 / 档案 / 最近讲过的内容定选题，再用「换个主题」模式生成 ——
+    val todayTheme = MutableStateFlow<CreativeAssistant.TodayTheme?>(null)
+    val todayLine: String = run {
+        val cal = java.util.Calendar.getInstance().apply { timeInMillis = clock() }
+        val season = when (cal.get(java.util.Calendar.MONTH) + 1) { 12, 1, 2 -> "冬"; 3, 4, 5 -> "春"; 6, 7, 8 -> "夏"; else -> "秋" }
+        java.text.SimpleDateFormat("M月d日 EEEE", java.util.Locale.CHINA).format(java.util.Date(cal.timeInMillis)) + "，" + season + "季"
+    }
+
+    fun proposeTodayTheme() = viewModelScope.launch {
+        if (!configured.value) { _message.emit("尚未配置 AI 服务，请先到 AI 设置填写"); return@launch }
+        _busy.value = true
+        val logs = ArrayList<AiCallLog>()
+        val recent = withContext(Dispatchers.IO) { materials.allLive().sortedByDescending { it.createdAt }.take(30).map { it.title } }
+        assistant.todayTheme(settings.llmConfig(), todayLine, recent) { logs += it }
+            .onSuccess { todayTheme.value = it }
+            .onFailure { _message.emit("今日主题失败：" + LlmClient.redact(it.message)) }
+        logs.forEach { calls.insert(it) }
+        _busy.value = false
+    }
+
+    fun discardTodayTheme() { todayTheme.value = null }
+
     fun suggestCategories(theme: String) = viewModelScope.launch {
         if (!configured.value) { _message.emit("尚未配置 AI 服务，请先到 AI 设置填写"); return@launch }
         _busy.value = true
@@ -132,7 +156,7 @@ class StudioViewModel(
 
     /** 主播确认后加入栏目库：builtin=false，排序靠后；加入后不会自动生成素材。 */
     fun addCategory(d: CreativeAssistant.CategoryDraft) = viewModelScope.launch {
-        AppGraph.db.categoryDao().insertAll(listOf(Category(id = "cat-" + java.util.UUID.randomUUID().toString().take(8), name = d.name, description = d.description, sortOrder = 90, builtin = false)))
+        AppGraph.db.categoryDao().insertAll(listOf(Category(id = "cat-" + java.util.UUID.randomUUID().toString().take(8), name = d.name, description = d.description, sortOrder = 90, builtin = false, purpose = d.purpose, tone = d.tone, example = d.example, musicHint = d.music)))
         categoryDrafts.value = categoryDrafts.value - d
         _message.emit("已加入栏目「" + d.name + "」，可在编排里使用；素材需先生成")
     }

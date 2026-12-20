@@ -9,8 +9,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -25,12 +29,14 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.yousheng.live.core.data.AppGraph
 import com.yousheng.live.core.model.MaterialOrigin
+import com.yousheng.live.engine.ai.ContentSpec
 import com.yousheng.live.feature.plan.DropdownField
 import com.yousheng.live.feature.plan.InField
 import com.yousheng.live.feature.plan.TextAction
 import com.yousheng.live.ui.components.YsCard
 import com.yousheng.live.ui.components.YsField
 import com.yousheng.live.ui.components.YsPill
+import com.yousheng.live.ui.components.YsRow
 import com.yousheng.live.ui.components.YsScaffold
 import com.yousheng.live.ui.components.YsScrollColumn
 import com.yousheng.live.ui.theme.GoldPrimary
@@ -43,9 +49,14 @@ private val ORIGIN_PICK = listOf(MaterialOrigin.USER to "我的", MaterialOrigin
 fun MaterialEditorScreen(materialId: String?, onBack: () -> Unit, vm: MaterialViewModel = viewModel(factory = MaterialViewModel.factory())) {
     LaunchedEffect(materialId) { vm.openEditor(materialId) }
     val st by vm.editor.collectAsState()
-    val message by vm.message.collectAsState(initial = null)
+    // VM 的提示走顶栏下的 snackbar：表单很长，放在页尾的消息用户看不到
+    val snackbar = remember { SnackbarHostState() }
+    LaunchedEffect(Unit) { vm.message.collect { snackbar.showSnackbar(it) } }
     val categories by remember { AppGraph.db.categoryDao().observeAll().map { list -> list.map { it.id to it.name } } }.collectAsState(initial = emptyList())
     var confirmBack by remember { mutableStateOf(false) }
+    var showAi by remember { mutableStateOf(false) }
+    val aiBusy by vm.aiBusy.collectAsState()
+    val styles by vm.styles.collectAsState()
     val m = st.material
     val dirty = m != null && (m.title.isNotBlank() || m.speechText.isNotBlank() || m.tags.isNotBlank())
 
@@ -53,6 +64,7 @@ fun MaterialEditorScreen(materialId: String?, onBack: () -> Unit, vm: MaterialVi
         title = if (materialId == null) "新建素材" else "编辑素材",
         onBack = { if (dirty) confirmBack = true else onBack() },
         actions = { TextAction("保存", { m?.let { vm.save(it, onBack) } }, enabled = m != null && m.title.isNotBlank() && !st.saving) },
+        snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
         if (m == null) { Box(Modifier.fillMaxSize().padding(padding)); return@YsScaffold }
         YsScrollColumn(padding) {
@@ -63,6 +75,20 @@ fun MaterialEditorScreen(materialId: String?, onBack: () -> Unit, vm: MaterialVi
                 }
                 InField("播讲正文（TTS 朗读内容，空则同显示原文）") {
                     YsField(value = m.speechText, onValueChange = { vm.patch(m.copy(speechText = it)) }, placeholder = "", singleLine = false, maxLines = 14)
+                }
+                // 就地 AI：种子诗词/简注只有原文，一键写成节目稿，回填到上面两个框再由用户改
+                if (m.categoryId in ContentSpec.interpretive) {
+                    val sketch = ContentSpec.isSketch(m)
+                    YsRow(
+                        title = if (sketch) "AI 写成节目稿" else "AI 按这段重写", icon = Icons.Outlined.AutoAwesome,
+                        subtitle = if (aiBusy) "正在写…" else if (sketch) "这条只有 " + m.speechText.trim().length + " 字，直接播太单薄；本栏目节目稿 " + ContentSpec.rangeOf(m.categoryId) + " 字" else "保留立意，按栏目篇幅重写（" + ContentSpec.rangeOf(m.categoryId) + " 字）",
+                        onClick = { vm.loadStyles(); showAi = true }, enabled = !aiBusy && m.speechText.isNotBlank(),
+                        help = "以当前正文为底稿、按主播档案和风格写成一段讲得透的节目稿；原文进「显示原文」，写完可再改，保存才生效。",
+                    )
+                    if (showAi) AiTalkSheet(
+                        title = if (sketch) "AI 写成节目稿" else "AI 按这段重写", scope = "以当前正文为底稿", styles = styles, autoReview = true, busy = aiBusy, showCount = false,
+                        onDismiss = { showAi = false }, onStart = { _, st -> showAi = false; vm.aiDraft(st) },
+                    )
                 }
                 DropdownField(
                     label = "栏目", selected = m.categoryId.let { id -> categories.firstOrNull { it.first == id }?.second ?: id },
@@ -83,7 +109,6 @@ fun MaterialEditorScreen(materialId: String?, onBack: () -> Unit, vm: MaterialVi
                     style = MaterialTheme.typography.bodySmall, color = GoldPrimary, textAlign = TextAlign.End, modifier = Modifier.fillMaxWidth(),
                 )
             }
-            message?.let { Text(it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall) }
         }
     }
     if (confirmBack) {

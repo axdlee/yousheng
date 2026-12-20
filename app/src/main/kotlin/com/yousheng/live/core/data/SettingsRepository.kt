@@ -5,6 +5,7 @@ import com.yousheng.live.core.model.BroadcasterProfile
 import com.yousheng.live.core.model.CraftStage
 import com.yousheng.live.engine.ai.KeystoreSecretStore
 import com.yousheng.live.engine.ai.LlmConfig
+import com.yousheng.live.engine.ai.LlmProtocol
 import com.yousheng.live.engine.ai.SecretStore
 import com.yousheng.live.engine.tts.CloudTtsConfig
 import kotlinx.serialization.json.Json
@@ -51,10 +52,12 @@ data class Settings(
     val pauseScale: Int = 100,
     /** 主播档案：主题/背景/特长/语气/观众/禁忌/直播阶段，云端 LLM 的上下文来源 */
     val profile: BroadcasterProfile = BroadcasterProfile.DEFAULT,
+    /** 首次引导是否已完成（含「先逛逛」）；false 时启动进引导页 */
+    val onboarded: Boolean = false,
 )
 
 /** 语音控制（F-20）：PTT 默认关闭，直到 POC-02 真机确认与直播麦克风不冲突；单次录音默认 30 秒（V1.2）。 */
-data class PttSettings(val enabled: Boolean = false, val maxSeconds: Int = 30, val keepAsrLoaded: Boolean = false)
+data class PttSettings(val enabled: Boolean = true, val maxSeconds: Int = 30, val keepAsrLoaded: Boolean = false)
 
 /** AI 编导偏好（F-12）：自动审核开启时 AI 原创经模型二次审核通过后直接入库可播，否则进「未审核」。 */
 data class AiSettings(val autoReview: Boolean = false)
@@ -79,8 +82,12 @@ class SettingsRepository(private val context: Context, private val secrets: Secr
         val remoteTokens = stringSetPreferencesKey("remote_tokens")
         val craftStage = stringPreferencesKey("craft_stage")
         val profile = stringPreferencesKey("broadcaster_profile")
+        val onboarded = booleanPreferencesKey("onboarded")
         val llmBaseUrl = stringPreferencesKey("llm_base_url")
         val llmPath = stringPreferencesKey("llm_path")
+        val llmProtocol = stringPreferencesKey("llm_protocol")
+        val llmProvider = stringPreferencesKey("llm_provider_id")
+        val llmModelCache = stringPreferencesKey("llm_model_cache")
         val llmHeaders = stringPreferencesKey("llm_headers")
         val llmModel = stringPreferencesKey("llm_model")
         val llmLightModel = stringPreferencesKey("llm_light_model")
@@ -115,6 +122,7 @@ class SettingsRepository(private val context: Context, private val secrets: Secr
             remoteTokens = p[K.remoteTokens] ?: emptySet(),
             craftStage = p[K.craftStage] ?: CraftStage.SELECT.key,
             profile = BroadcasterProfile.decode(p[K.profile]),
+            onboarded = p[K.onboarded] ?: false,
         )
     }
 
@@ -147,6 +155,7 @@ class SettingsRepository(private val context: Context, private val secrets: Secr
     }
     suspend fun clearCloudTtsKey() = context.dataStore.edit { it.remove(K.cloudKey) }
     suspend fun setProfile(p: BroadcasterProfile) = context.dataStore.edit { it[K.profile] = BroadcasterProfile.encode(p) }
+    suspend fun setOnboarded(on: Boolean) = context.dataStore.edit { it[K.onboarded] = on }
     /** 原创比例 0–1（F-20「原创多一点/少一点」）。 */
     suspend fun setAiRatio(v: Float) = context.dataStore.edit { it[K.aiRatio] = v.coerceIn(0f, 1f) }
     suspend fun setDuoVoiceId(id: String) = context.dataStore.edit { it[K.duoVoiceId] = id }
@@ -163,7 +172,7 @@ class SettingsRepository(private val context: Context, private val secrets: Secr
     val aiSettings: Flow<AiSettings> = context.dataStore.data.map { AiSettings(autoReview = it[K.aiAutoReview] ?: false) }
     suspend fun setAutoReview(on: Boolean) = context.dataStore.edit { it[K.aiAutoReview] = on }
 
-val pttSettings: Flow<PttSettings> = context.dataStore.data.map { PttSettings(it[K.pttEnabled] ?: false, it[K.pttMaxSeconds] ?: 30, it[K.pttKeepAsr] ?: false) }
+val pttSettings: Flow<PttSettings> = context.dataStore.data.map { PttSettings(it[K.pttEnabled] ?: true, it[K.pttMaxSeconds] ?: 30, it[K.pttKeepAsr] ?: false) }
 suspend fun setPttEnabled(on: Boolean) = context.dataStore.edit { it[K.pttEnabled] = on }
 suspend fun setPttMaxSeconds(n: Int) = context.dataStore.edit { it[K.pttMaxSeconds] = n.coerceIn(5, 60) }
 suspend fun setPttKeepAsr(on: Boolean) = context.dataStore.edit { it[K.pttKeepAsr] = on }
@@ -177,7 +186,9 @@ suspend fun setPttKeepAsr(on: Boolean) = context.dataStore.edit { it[K.pttKeepAs
     val llm: Flow<LlmConfig> = context.dataStore.data.map { p ->
         LlmConfig(
             baseUrl = p[K.llmBaseUrl] ?: "",
-            path = p[K.llmPath]?.takeIf { it.isNotBlank() } ?: "/v1/chat/completions",
+            protocol = p[K.llmProtocol]?.let { s -> LlmProtocol.entries.firstOrNull { it.name == s } } ?: LlmProtocol.OPENAI,
+            providerId = p[K.llmProvider] ?: "",
+            path = p[K.llmPath]?.takeIf { it.isNotBlank() } ?: (p[K.llmProtocol]?.let { s -> LlmProtocol.entries.firstOrNull { it.name == s } } ?: LlmProtocol.OPENAI).defaultPath,
             headers = decodeHeaders(p[K.llmHeaders]),
             model = p[K.llmModel] ?: "",
             lightModel = p[K.llmLightModel] ?: "",
@@ -192,9 +203,15 @@ suspend fun setPttKeepAsr(on: Boolean) = context.dataStore.edit { it[K.pttKeepAs
     }
     suspend fun llmConfig(): LlmConfig = llm.first()
 
+    /** 最近一次拉取到的服务商模型列表（换服务商后重新拉取会覆盖），供模型选择面板离线回显 */
+    val llmModelCache: Flow<List<String>> = context.dataStore.data.map { p -> p[K.llmModelCache]?.split('\n')?.filter { it.isNotBlank() } ?: emptyList() }
+    suspend fun saveLlmModelCache(models: List<String>) = context.dataStore.edit { p -> p[K.llmModelCache] = models.take(500).joinToString("\n") }
+
     /** 保存 Provider 配置；apiKey 为空串表示保持原 Key 不变。 */
     suspend fun saveLlm(c: LlmConfig) = context.dataStore.edit { p ->
         p[K.llmBaseUrl] = c.baseUrl.trim()
+        p[K.llmProtocol] = c.protocol.name
+        p[K.llmProvider] = c.providerId
         p[K.llmPath] = c.path.trim()
         p[K.llmHeaders] = buildJsonObject { c.headers.forEach { (k, v) -> put(k, v) } }.toString()
         p[K.llmModel] = c.model.trim()

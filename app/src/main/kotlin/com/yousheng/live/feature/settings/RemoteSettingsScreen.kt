@@ -28,6 +28,7 @@ import com.yousheng.live.feature.plan.TextAction
 import com.yousheng.live.engine.remote.RemoteControlServer
 import com.yousheng.live.feature.remote.RemoteControl
 import com.yousheng.live.ui.components.YsCard
+import com.yousheng.live.ui.components.YsHelpTip
 import com.yousheng.live.ui.components.YsScaffold
 import com.yousheng.live.ui.components.YsScrollColumn
 import com.yousheng.live.ui.components.YsSecondaryButton
@@ -52,7 +53,7 @@ fun RemoteSettingsScreen(onBack: () -> Unit) {
     YsScaffold(title = "遥控配对", onBack = onBack) { padding ->
         YsScrollColumn(padding) {
             YsCard {
-                YsSwitchRow("副机遥控", "同一 Wi-Fi 下，用另一台手机浏览器打开地址即可遥控（F-19）", checked = enabled, onChange = { enabled = it; RemoteControl.setEnabled(it) })
+                YsSwitchRow("副机遥控", help = "同一 Wi-Fi 下，用另一台手机浏览器打开地址即可遥控；打开开关后在本页生成配对码", checked = enabled, onChange = { enabled = it; RemoteControl.setEnabled(it) })
                 err?.let { Text("错误：" + it, style = MaterialTheme.typography.bodyMedium, color = cs.error) }
             }
             if (running) {
@@ -67,7 +68,10 @@ fun RemoteSettingsScreen(onBack: () -> Unit) {
                 }
                 pairing?.let { p ->
                     YsCard {
-                        Text("配对码（" + fmt.format(Date(p.expiresAt)) + " 前有效，输错 3 次作废）", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("配对码 · " + fmt.format(Date(p.expiresAt)) + " 前有效", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                            YsHelpTip("输错 3 次作废，过期后重新生成")
+                        }
                         Text(
                             p.code,
                             style = MaterialTheme.typography.displaySmall.copy(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Medium, letterSpacing = 10.sp),
@@ -78,12 +82,10 @@ fun RemoteSettingsScreen(onBack: () -> Unit) {
                 YsCard {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("已配对设备：" + paired, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium), modifier = Modifier.weight(1f))
+                        YsHelpTip("只接受已配对令牌与白名单命令；重复 commandId 忽略；300ms 内限速；默认不传语音，只上传转写文本")
                         TextAction("全部解除", { RemoteControl.revokeAll() }, danger = true)
                     }
-                    Text("只接受已配对令牌与白名单命令；重复 commandId 忽略；300ms 内限速；默认不传语音，只上传转写文本。", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
                 }
-            } else {
-                Text("打开开关后在本页生成配对码。", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
             }
         }
     }

@@ -34,12 +34,22 @@ data class BroadcasterProfile(
     fun personaBlock(): String = buildList {
         add("主播名：" + name.ifBlank { "小筑" })
         add("直播主题/产品：" + topicLine())
-        if (background.isNotBlank()) add("背景介绍：" + background)
+        if (factualBackground().isNotBlank()) add("背景介绍：" + factualBackground())
         if (specialties.any { it.isNotBlank() }) add("特长：" + specialties.filter { it.isNotBlank() }.joinToString("、"))
         if (tone.isNotBlank()) add("语气与风格：" + tone)
         if (audience.isNotBlank()) add("观众：" + audience)
         if (avoid.any { it.isNotBlank() }) add("不要提到：" + avoid.filter { it.isNotBlank() }.joinToString("、"))
     }.joinToString("\n")
+
+    /** 只保留陈述事实的背景句：AI 整理档案时常夹带「待补充」「做这行几年了？」这类追问，不能原样送进提示词 */
+    fun factualBackground(): String =
+        Regex("[^。！？!?]+[。！？!?]?").findAll(background).map { it.value.trim() }
+            .filter { it.isNotBlank() && !it.endsWith("？") && !it.endsWith("?") }
+            // 占位词通常和事实写在同一句里（「我是小筑…，待补充。」），按子句剔除而不是整句丢掉
+            .map { s ->
+                val end = s.lastOrNull()?.takeIf { it == '。' || it == '！' || it == '!' } ?: '。'
+                s.dropLast(1).split('，', ',', '、').map { it.trim() }.filter { it.isNotBlank() && !it.contains("待补充") }.joinToString("，") + end
+            }.filter { it != "。" && it != "！" }.joinToString("")
 
     companion object {
         private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }

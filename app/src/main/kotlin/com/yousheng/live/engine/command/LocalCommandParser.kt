@@ -60,25 +60,32 @@ class LocalCommandParser(val lexicon: Lexicon = Lexicon.builtin()) {
         val confidence: Float = 0f,
     )
 
-    private val clauseSplit = Regex("[，,。；;、]|然后|再加上|加上|再来|再|(?<=.)换(?=.)")
+    private val clauseSplit = Regex("[，,。；;、]|然后|接着|再加上|加上|再来|再|(?<=.)换(?=.)")
     /** 可组合进 PLAN_PATCH 的动作；其余控制类命令整句优先。 */
+    /** 无分隔符多句切分时，右半允许的开头字 */
+    private val RIGHT_STARTERS = "讲说来做播插加换多少音人暂继下跳收再在然关闭停要不切进第静安开"
+
+    /** 「换成 X」里 X 是这些泛词时不是音色名 */
+    private val GENERIC_WORDS = listOf("方案", "风格", "话题", "内容", "节目", "电台", "模式", "阶段", "栏目", "声音", "音色")
+
+    private val RESUME_PHRASES = setOf("继续", "接着说", "接着播", "接着讲", "恢复播放", "恢复", "播放", "继续播放", "继续讲", "接着讲下去")
+
     private val composable = setOf(CommandAction.INSERT_SEGMENT, CommandAction.ADJUST_PLAN, CommandAction.SET_VOICE, CommandAction.SET_PRESET)
 
     fun parse(text: String, source: CommandSource = CommandSource.VOICE): Outcome {
         val s = normalize(text)
         if (s.isEmpty()) return Outcome(emptyList(), message = "没有听到内容")
-        val whole = single(s, source)
-        val composableWhole = whole?.commands?.size == 1 && whole.commands[0].action in composable
-        if (!composableWhole) {
-            // 整句是控制类命令（如「换话题」），但若说了多句（「换话题，音乐小一点」），每句都能解析就按顺序立即执行
-            val clauses = s.split(clauseSplit).map { it.trim() }.filter { it.isNotEmpty() }
-            if (clauses.size >= 2 && whole != null) {
-                val subs = clauses.mapNotNull { c -> single(c, source).let { o -> if (o == null || o.needsConfirm) null else o } }
-                if (subs.size == clauses.size) return Outcome(subs.flatMap { it.commands }, message = "按顺序执行：" + subs.joinToString("；") { it.message }, confidence = 0.85f)
-            }
-            whole?.let { return it }
-        }
         val parts = s.split(clauseSplit).map { it.trim() }.filter { it.isNotEmpty() }
+        if (parts.size >= 2) {
+            // 整句是控制类命令（如「换话题」），但若说了多句（「换话题，音乐小一点」），每句都能解析就按顺序立即执行
+            val now = parts.map { single(it, source) }
+            if (now.all { it != null && !it.needsConfirm }) {
+                val cmds = now.flatMap { it!!.commands }
+                if (cmds.any { it.action !in composable }) return Outcome(cmds, message = "按顺序执行：" + now.joinToString("；") { it!!.message }, confidence = 0.85f)
+            }
+        }
+        val whole = single(s, source)
+        if (whole?.needsConfirm == true) return whole
         if (parts.size >= 2) {
             val subs = ArrayList<Command>()
             for (p in parts) {
@@ -90,7 +97,34 @@ class LocalCommandParser(val lexicon: Lexicon = Lexicon.builtin()) {
             return Outcome(listOf(Command(CommandAction.PLAN_PATCH, source, ApplyMode.AFTER_ITEM, mapOf("commands" to json))),
                 message = "当前条结束后：" + subs.joinToString("；") { describe(it) }, confidence = 0.85f)
         }
+        // 没有分隔符的多句（ASR 丢了标点：「换话题音乐小一点」「少讲一点诗词多讲一些葫芦知识」）：找一个切点让两半都能解析
+        val split = splitAtBoundary(s, source, whole)
+        if (split != null) return split
         return whole ?: Outcome(emptyList(), message = "没听懂，可以试试「暂停」「下一条」「音乐小一点」", confidence = 0f)
+    }
+
+    /** 两半都能解析且无需确认才算；整句已是多条（PLAN_PATCH）时不试。返回 null 表示找不到。 */
+    private fun splitAtBoundary(s: String, source: CommandSource, whole: Outcome?): Outcome? {
+        if (s.length < 6 || whole?.commands?.size?.let { it > 1 } == true) return null
+        for (i in 3..s.length - 2) {
+            // 左半至少 3 字：裸「音乐」「安静」两字太弱，不该把「音乐音量小一点」切成两条
+            val l = single(s.substring(0, i), source) ?: continue
+            if (l.needsConfirm || l.commands.any { it.action == CommandAction.PLAN_PATCH }) continue
+            // 右半必须以一个指令开头词起头（「音乐小一点」「多讲一些…」「来两条谜语」），避免把「换成温柔的女声」切成两条音色命令
+            val right = s.substring(i)
+            if (right.first() !in RIGHT_STARTERS) continue
+            val r = single(right, source) ?: continue
+            if (r.needsConfirm || r.commands.any { it.action == CommandAction.PLAN_PATCH }) continue
+            val cmds = l.commands + r.commands
+            return if (cmds.all { it.action in composable }) patchOutcome(cmds, source, "当前条结束后：" + cmds.joinToString("；") { describe(it) })
+            else Outcome(cmds, message = "按顺序执行：" + l.message + "；" + r.message, confidence = 0.8f)
+        }
+        return null
+    }
+
+    private fun patchOutcome(cmds: List<Command>, source: CommandSource, msg: String): Outcome {
+        val json = cmds.joinToString(",", "[", "]") { c -> commandJson(c) }
+        return Outcome(listOf(Command(CommandAction.PLAN_PATCH, source, ApplyMode.AFTER_ITEM, mapOf("commands" to json))), message = "当前条结束后：" + msg, confidence = 0.8f)
     }
 
     /** 单分句：null 表示这条完全不匹配任何规则。 */
@@ -112,14 +146,15 @@ class LocalCommandParser(val lexicon: Lexicon = Lexicon.builtin()) {
 
         // —— 播放控制 ——
         if (Regex("(我|让我)(来说|讲|说)(2句|几句|一下|话)?").containsMatchIn(s) || Regex("(我来说|让我说|我讲两句|我说)").containsMatchIn(s)) return ok(CommandAction.HUMAN_TAKEOVER, "好，你来说，我先把音乐压低")
-        if (Regex("^(暂停|停1下|停会儿|停下|停下来|停$|歇1下|歇会儿|暂停1下|休息1下|休息会儿)").containsMatchIn(s)) return ok(CommandAction.PAUSE, "已暂停")
+        if (Regex("^(暂停|停1下|停会儿|停下|停下来|停$|歇1下|歇会儿|暂停1下|休息1下|休息会儿)").containsMatchIn(s) || Regex("^(听1下|听会儿|听下)(吧|呢|啊|呀)?$").matches(s)) return ok(CommandAction.PAUSE, "已暂停", conf = if (s.startsWith("听")) 0.7f else 0.95f)
         if (Regex("(停止陪伴|别播了|不播了|停止播放|关闭陪伴|今天到这|关掉陪伴)").containsMatchIn(s)) return ok(CommandAction.STOP, "好的，今天就到这里")
-        if (Regex("^(继续|接着说|接着播|接着讲|恢复播放|恢复|播放)").containsMatchIn(s)) return ok(CommandAction.RESUME, "继续播放")
+        // 「接着讲」只在后面没有别的内容时才算继续播放；「接着讲三条冷笑话」是「然后再讲三条」
+        if (s.replace(Regex("(下去|吧|呢|啊|呀|哈)+$"), "") in RESUME_PHRASES) return ok(CommandAction.RESUME, "继续播放")
         if (listOf("声音", "音色").none { s.contains(it) } && Regex("(下1条|下1个|下1首|换1条|换1个|换1首|换1个话题|换话题|换个话题|跳过)").containsMatchIn(s)) return ok(CommandAction.SKIP_ITEM, "好的，换下一条")
         if (Regex("^(收藏|把这个收藏|收藏这1条|收藏一下|喜欢这条|点赞)").containsMatchIn(s)) return ok(CommandAction.FAVORITE_CURRENT, "已收藏这条")
 
         // —— 时长类 ——
-        if (Regex("(只|就)?(放|听)?音乐(\\d+分钟)?").matches(s) || s.contains("只放音乐") || s.contains("只听音乐")) {
+        if (Regex("(只|就)?(放|听|播)?音乐(\\d+分钟)?").matches(s) || s.contains("只放音乐") || s.contains("只听音乐")) {
             val minutes = minutesOf(s) ?: 5
             return if (minutes !in 1..180) confirm("只听音乐 $minutes 分钟超出范围（1–180）") else ok(CommandAction.MUSIC_ONLY, "只听音乐 $minutes 分钟", "minutes" to minutes.toString())
         }
@@ -171,13 +206,17 @@ class LocalCommandParser(val lexicon: Lexicon = Lexicon.builtin()) {
             val name = Regex("(换成|换个|切换到|切换|要|来)(1个|一个)?(.+)").find(s)?.groupValues?.get(3)?.trim()
             if (name != null && name.length in 2..12) {
                 // 「换成小雅」：不是方案名，就当音色名交给服务按名字找（找不到时服务会列出可选项）
-                if (Regex("^(换成|换个|切换到|切换)").containsMatchIn(s)) return ok(CommandAction.SET_VOICE, "好的，下一条换成「$name」", "query" to name, conf = 0.5f)
+                if (Regex("^(换成|换个|切换到|切换)").containsMatchIn(s)) {
+                    // 「切换方案」「换成深夜电台」：说的是方案/风格，不是某个音色 → 需确认，不执行
+                    if (GENERIC_WORDS.any { name.contains(it) }) return confirm("没有找到方案「$name」，要打开方案列表吗？", 0.4f)
+                    return ok(CommandAction.SET_VOICE, "好的，下一条换成「$name」", "query" to name, conf = 0.5f)
+                }
                 return confirm("没有找到方案「$name」，要打开方案列表吗？", 0.4f)
             }
         }
 
         // —— 音色 ——
-        if (listOf("女声", "男声", "音色", "温柔", "甜", "磁性", "沉稳").any { s.contains(it) } || (s.contains("声音") && listOf("换", "改", "调").any { s.contains(it) })) {
+        if (listOf("女声", "男声", "音色", "温柔", "甜", "磁性", "沉稳").any { s.contains(it) } || (s.contains("声音") && listOf("换", "改", "调").any { s.contains(it) }) || (listOf("女", "男").any { s.contains(it) } && listOf("换", "改", "调", "切").any { s.contains(it) })) {
             matchTerm(s, lexicon.voices)?.let { t -> return ok(CommandAction.SET_VOICE, "好的，下一条换成「" + t.label + "」", "id" to t.id) }
             val gender = when { s.contains("女") -> "female"; s.contains("男") -> "male"; else -> null }
             val tag = listOf("温柔", "甜", "磁性", "沉稳", "活泼", "开心", "欢快", "清亮", "年轻", "成熟", "沙哑").firstOrNull { s.contains(it) }
@@ -204,7 +243,7 @@ class LocalCommandParser(val lexicon: Lexicon = Lexicon.builtin()) {
             return Outcome(listOf(Command(CommandAction.ADJUST_PLAN, source, mode, mapOf("action" to "weights", "categoryId" to cat.id, "delta" to delta))),
                 message = "好的，" + (if (more) "多讲一些" else "少一点") + cat.label, confidence = 0.85f)
         }
-        val m = Regex("^(接下来|等这条讲完|待会儿|先)?(讲|说|来|播|插播|加|插|安排)?(\\d+)(个|条|段|分钟)?(的)?(.+)").find(s) ?: return null
+        val m = Regex("^(接下来|等这条讲完|待会儿|先|接着|然后|再|在)?(讲|说|来|播|插播|加|插|安排)?(\\d+)(个|条|段|分钟)?(的)?(.+)").find(s) ?: return null
         // 插播总是当前条结束后生效，可撤销
         val mode = ApplyMode.AFTER_ITEM
         val n = m.groupValues[3].toInt()
@@ -294,6 +333,12 @@ class LocalCommandParser(val lexicon: Lexicon = Lexicon.builtin()) {
             return total + cur
         }
 
+        /** 同音纠错表（只收真机实测出现过的误听，不做泛化猜测）。 */
+        private val ASR_FIX = listOf(
+            "别插不" to "别插播", "憋簸了" to "别播了", "知放" to "只放", "置放" to "只放", "支放" to "只放", "知听" to "只听", "置听" to "只听",
+            "就场" to "救场", "捕货" to "补货", "改称" to "改成", "男生" to "男声", "女生" to "女声",
+        )
+
         /** 去空白、全角数字转半角、中文数字转阿拉伯数字（「三分钟」→「3分钟」），标点保留给分句切分。 */
         fun normalize(text: String): String {
             val t = text.filterNot { it.isWhitespace() }.map { c -> if (c in '０'..'９') '0' + (c - '０') else c }.joinToString("")
@@ -312,7 +357,13 @@ class LocalCommandParser(val lexicon: Lexicon = Lexicon.builtin()) {
                     i = j
                 } else { sb.append(c); i++ }
             }
-            return sb.toString()
+            // ASR 常在句尾带「。」（SenseVoice 每句都加），整句 matches 规则会因此失配；只去首尾标点，句中标点留给分句
+            var r = sb.toString().trim { it in "。！？!?．.,，、；;:：" }
+            // 真机 POC-08（Paraformer 135 条）里的高频同音误听：纠错后规则才能命中
+            for ((bad, good) in ASR_FIX) r = r.replace(bad, good)
+            r = Regex("(?<=[0-9])调").replace(r, "条") // 「三条」被听成「三调」
+            r = Regex("人生(?=小|大|调|掉|轻|响|低|高|音量|声音)").replace(r, "人声")
+            return r
         }
     }
 }

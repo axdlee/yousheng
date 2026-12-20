@@ -40,6 +40,9 @@ object PttController {
     private val _level = MutableStateFlow(0f)
     /** 录音电平 0..1（仅 RECORDING 期间更新，其他相位为 0）。 */
     val level: StateFlow<Float> = _level
+    private val _silenced = MutableStateFlow(false)
+    /** 上一次按住说话是否被系统静音（直播 App 占麦时 Android 静音第二个录音方）：浮窗据此把说话条换成「直播占麦中」的灰色态。 */
+    val silenced: StateFlow<Boolean> = _silenced
     @Volatile private var cancelRequested = false
     @Volatile private var pressing = false
     @Volatile private var releaseRequested = false
@@ -63,6 +66,7 @@ object PttController {
         if (_phase.value != PttPhase.IDLE || pressing) return
         if (!hasMicPermission(context)) { _message.value = "需要麦克风权限（语音设置）"; return }
         pressing = true
+        _silenced.value = false
         releaseRequested = false
         scope.launch {
             try {
@@ -121,7 +125,8 @@ object PttController {
             } else if (result.durationMs < 300 || result.rmsDb < -55.0) {
                 // 无声或被系统静音：恢复原状态，不做推测性执行（F-20）
                 restore = true
-                _message.value = if (result.silenced) "没有收到声音（麦克风被其他应用静音），已恢复" else "没有听到声音，已恢复"
+                _silenced.value = result.silenced
+                _message.value = if (result.silenced) "麦克风被直播 App 占用，语音不可用；请用浮窗按钮。已恢复播讲" else "没有听到声音，已恢复"
                 Log.i(TAG, "无声 durationMs=" + result.durationMs + " rmsDb=" + result.rmsDb + " silenced=" + result.silenced)
             } else {
                 val t0 = System.nanoTime()

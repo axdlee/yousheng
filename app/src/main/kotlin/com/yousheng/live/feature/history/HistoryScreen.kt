@@ -49,6 +49,7 @@ import com.yousheng.live.ui.components.YsCardTitleStyle
 import com.yousheng.live.ui.components.YsEmpty
 import com.yousheng.live.ui.components.YsEmptyGuide
 import com.yousheng.live.ui.components.YsField
+import com.yousheng.live.ui.components.YsHelpTip
 import com.yousheng.live.ui.components.YsRows
 import com.yousheng.live.ui.components.YsScaffold
 import com.yousheng.live.ui.components.YsSectionLabel
@@ -74,11 +75,10 @@ fun HistoryScreen(onBack: () -> Unit, onOpenHome: () -> Unit = {}, vm: HistoryVi
     YsScaffold(
         title = if (selected == null) "播放历史 / 复盘" else "会话复盘",
         onBack = { if (selected == null) onBack() else vm.select(null) },
-        actions = { if (selected != null) TextAction("列表", { vm.select(null) }) },
+        actions = { if (selected != null) TextAction("列表", { vm.select(null) }) else YsHelpTip("本地自动记录每次开始/结束、跳过、收藏与接管；平台数据需手工录入，没有观众数据时只展示播放质量") },
     ) { padding ->
         if (selected == null) {
             LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = ListPadding, verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                item { Text("本地记录每次开始/结束、跳过、收藏与接管；平台数据需手工录入，没有观众数据时只展示播放质量。", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant) }
                 if (sessions.isEmpty()) item {
                     YsEmptyGuide("还没有播放记录", "在首页点「开始」播一次，这里就会记下每次开始/结束、跳过、收藏与人工接管；复盘时按方案看时长和跳过率。", icon = Icons.Outlined.HistoryEdu, primary = "去首页" to onOpenHome)
                 }
@@ -111,6 +111,7 @@ fun HistoryScreen(onBack: () -> Unit, onOpenHome: () -> Unit = {}, vm: HistoryVi
                             Stat("跳过", s?.skipped ?: 0, Modifier.weight(1f))
                             Stat("收藏", s?.favorites ?: 0, Modifier.weight(1f))
                             Stat("接管", s?.takeovers ?: 0, Modifier.weight(1f))
+                            Stat("重复", s?.repeated ?: 0, Modifier.weight(1f))
                         }
                     }
                 }
@@ -118,7 +119,8 @@ fun HistoryScreen(onBack: () -> Unit, onOpenHome: () -> Unit = {}, vm: HistoryVi
                     var show by remember { mutableStateOf(false) }
                     YsCard {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("平台数据（手工录入）", style = YsCardTitleStyle(), modifier = Modifier.weight(1f))
+                            Text("平台数据", style = YsCardTitleStyle(), modifier = Modifier.weight(1f))
+                            YsHelpTip("平台在线/点赞/评论需手工录入；没有观众数据时只展示播放质量")
                             TextAction("录入一条", { show = true })
                         }
                     }

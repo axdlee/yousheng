@@ -91,7 +91,16 @@ class MaterialRepository(private val db: YouShengDatabase) {
 
     suspend fun setPinned(id: String, pinned: Boolean) { db.materialDao().byId(id)?.let { db.materialDao().upsert(it.copy(pinned = pinned)) } }
 
+    /** 批量改栏目（PRD 素材库「批量编辑」）：逐条改 categoryId 并同步全文索引行。 */
+    suspend fun setCategory(ids: List<String>, categoryId: String) {
+        for (m in byIds(ids)) {
+            db.materialDao().setCategory(m.id, categoryId)
+            db.materialFtsDao().insertAll(listOf(toFts(m.copy(categoryId = categoryId))))
+        }
+    }
+
     suspend fun setTags(ids: List<String>, add: List<String>, remove: List<String>) {
+
         for (m in byIds(ids)) {
             val tags = (m.tagList + add).filter { it !in remove }.distinct().joinToString(",")
             db.materialDao().setTags(m.id, tags)

@@ -30,6 +30,8 @@ import com.yousheng.live.feature.plan.TextAction
 import com.yousheng.live.core.data.AppGraph
 import com.yousheng.live.core.data.BackupManager
 import com.yousheng.live.ui.components.YsCard
+import com.yousheng.live.ui.components.YsCardTitleStyle
+import com.yousheng.live.ui.components.YsHelpTip
 import com.yousheng.live.ui.components.YsScaffold
 import com.yousheng.live.ui.components.YsScrollColumn
 import com.yousheng.live.ui.components.YsSecondaryButton
@@ -58,7 +60,11 @@ fun DataScreen(onBack: () -> Unit) {
     YsScaffold(title = "数据管理", onBack = onBack) { padding ->
         YsScrollColumn(padding) {
             YsCard {
-                Text("备份包含素材、方案、知识库、播放历史与非敏感偏好；不含 API Key 与遥控配对。恢复会覆盖当前数据。", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("备份与恢复", style = YsCardTitleStyle())
+                    Spacer(Modifier.width(6.dp))
+                    YsHelpTip("备份包含素材、方案、知识库、播放历史与非敏感偏好；不含 API Key 与遥控配对。恢复会覆盖当前数据")
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     YsSecondaryButton("备份到文件", onClick = { exportLauncher.launch("yousheng-backup.zip") }, icon = Icons.Outlined.Upload, modifier = Modifier.weight(1f), fill = true)
                     YsSecondaryButton("从文件恢复", onClick = { confirm = "恢复会覆盖当前数据，继续？" }, icon = Icons.Outlined.Download, modifier = Modifier.weight(1f), fill = true)
@@ -68,7 +74,7 @@ fun DataScreen(onBack: () -> Unit) {
             YsCard {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("缓存空间：" + cache / 1024 / 1024 + " MB", style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium), modifier = Modifier.alignByBaseline())
-                    Text("（已合成音频与临时文件；不含模型）", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, modifier = Modifier.alignByBaseline())
+                    YsHelpTip("已合成音频与临时文件；不含模型", modifier = Modifier.alignByBaseline())
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     YsSecondaryButton("清理缓存", onClick = { confirm = "清理缓存" }, modifier = Modifier.weight(1f), fill = true)

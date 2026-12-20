@@ -60,6 +60,7 @@ import com.yousheng.live.core.model.SegmentUnit
 import com.yousheng.live.core.model.VoiceProfile
 import com.yousheng.live.ui.components.LineSubtle
 import com.yousheng.live.ui.components.YsField
+import com.yousheng.live.ui.components.YsHelpTip
 import com.yousheng.live.ui.components.YsPill
 import com.yousheng.live.ui.components.YsShape
 import com.yousheng.live.ui.components.clickableNoRipple
@@ -187,7 +188,6 @@ fun SegmentEditorDialog(
                     Text("条间间隔 " + seg.gapSeconds + " 秒", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     YsStyledSlider(value = seg.gapSeconds.toFloat(), onValueChange = { seg = seg.copy(gapSeconds = it.roundToInt()) }, valueRange = 0f..15f, steps = 14)
                 } else {
-                    Text(if (seg.kind == SegmentKind.MUSIC) "背景音乐段，按分钟计" else "静音留白，按分钟计", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     YsStyledSlider(value = seg.value.toFloat(), onValueChange = { seg = seg.copy(value = it.roundToInt()) }, valueRange = 1f..60f, steps = 58)
                     Text(seg.value.toString() + " 分钟", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.align(Alignment.End))
                 }
@@ -229,7 +229,10 @@ fun SegmentEditorDialog(
                         Text(if (seg.allowedEndMinutes == null) "未限制（终点 " + clock2(end) + "）" else "终点 " + clock2(end), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         YsStyledSlider(value = end.toFloat(), onValueChange = { seg = seg.copy(allowedEndMinutes = it.roundToInt(), allowedStartMinutes = start) }, valueRange = 0f..1439f)
                         if (materials.isNotEmpty()) {
-                            Text("必播 / 排除（点标题切换：普通 → 必播 → 排除 → 普通）", style = MaterialTheme.typography.labelLarge)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("必播 / 排除", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+                                YsHelpTip("左勾选框 = 必播，右勾选框 = 排除；排除的素材不会被选中")
+                            }
                             LazyColumn(Modifier.height(200.dp)) {
                                 items(materials, key = { it.id }) { m ->
                                     val pinned = m.id in seg.pinnedMaterialIds
@@ -245,7 +248,6 @@ fun SegmentEditorDialog(
                                     }
                                 }
                             }
-                            Text("左：必播  右：排除", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
                         }
                     }
                 }

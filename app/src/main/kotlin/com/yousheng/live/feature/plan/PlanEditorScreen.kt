@@ -58,6 +58,7 @@ import com.yousheng.live.core.model.SegmentUnit
 import com.yousheng.live.ui.components.LineSubtle
 import com.yousheng.live.ui.components.YsCard
 import com.yousheng.live.ui.components.YsField
+import com.yousheng.live.ui.components.YsHelpTip
 import com.yousheng.live.ui.components.YsIconButton
 import com.yousheng.live.ui.components.YsRow
 import com.yousheng.live.ui.components.YsRows
@@ -122,7 +123,9 @@ fun PlanEditorScreen(
             YsCard {
                 // 高级项折叠：整行可点，chevron 随展开切换
                 Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("高级（默认 AI 比例 / 新鲜度）", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                    Text("高级", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                    YsHelpTip("设置本方案默认的 AI 比例与新鲜度，不填则跟随全局默认")
+                    Spacer(Modifier.width(8.dp))
                     YsIconButton(if (showAdvanced) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, contentDescription = "展开高级", onClick = { showAdvanced = !showAdvanced }, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (showAdvanced) {
@@ -138,10 +141,7 @@ fun PlanEditorScreen(
                     YsStyledSlider(value = (st.defaultFreshness ?: 70).toFloat(), onValueChange = { vm.setDefaultFreshness(it.roundToInt()) }, valueRange = 0f..100f)
                 }
             }
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                YsSectionLabel("栏目顺序", modifier = Modifier.weight(1f))
-                Text("长按手柄拖动排序", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
+            YsSectionLabel("栏目顺序", help = "长按栏目左侧手柄拖动，可调整播放顺序")
             val segments = st.segments
             reorderableList(items = segments, onMove = vm::moveSegment) { index, seg ->
                 YsCard(contentPadding = 10.dp) {

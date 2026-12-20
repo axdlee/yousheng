@@ -32,3 +32,21 @@ description: 有声小筑的 Android 音频实现事实：Media3 MediaSessionSer
 ## 实测数据（2026-12-18）
 - 样本 `sample_voice_1.wav` 14.16 s，底乐 `music_bed.mp3` 60 s；蓝牙 FreeBuds 5i 路由下 `ROUTE` 输出设备 isSink=true。
 - 媒体音量曾为 0（`media volume --stream 3 --set 2` 恢复），排查无声先看音量。
+
+
+## 同机直播实测结论（POC-01，2026-12-19 真机）
+- 抖音视频直播 + 本应用后台播讲（云端 CosyVoice2）：直播间能听清播讲，无中断、无变小声 → 声音路径 A（直播 App 用麦克风采集外放）可行并已选定为最终路径。
+- 音频焦点：抖音直播期间不申请焦点；本应用在条目边界 abandon→request 一次（1–2 s 间隔），直播不受影响。开屏短视频会申请焦点（AUDIOFOCUS_GAIN），本应用按既有策略暂时让出后 15 s 内夺回。
+- 待测 POC-01b：抖音「录屏直播」能否内录设备音频（若可，则无需外放采集，音质更好）；非直播的短视频录制场景先开本应用麦是否两路都收音。
+- 本地 ZipVoice 补货合成温控：Thermal Status ≥ 3（SEVERE）且本地引擎优先时才暂停，云端补货与 LLM 文字补货不受影响（Ace 3 亮屏空闲就在 1–2，MODERATE 就停太保守）。
+
+## 底乐自动搭配（2026-12-20）
+- 方案段 / 素材的 `musicHint`（如「古风」）由 `feature/playback/BedMusicPicker.pick(assets, hint)` 映射到音乐库曲子：分类或标题含提示词的曲子里收藏优先、同级随机；没写提示或没匹配则不限分类；库空返回 null（回落探针资产）。
+- `PlaybackService.prefetchBedMusic()` 在会话建立 / 恢复 / 方案热切换 / `SegmentChanged` 时重选；提示没变不换曲（换曲会断一下），换曲后若底乐正在放则 prepare+play 并按播讲状态恢复音量。媒体卡片标题 = 曲名。
+- 单测 `BedMusicPickerTest` 6 条；内置曲现有 7 首（见「内置底乐库」），匹配路径可在模拟器实测。
+
+## 内置底乐库（2026-12-20，用户决定不做 AI 配乐）
+- 7 首 Kevin MacLeod（CC BY 4.0）在 `app/src/main/assets/music/`（31 MB，mp3 128k，loudnorm -18 LUFS），`core/data/BuiltinMusic.kt` 定义并在 `AppGraph.ensureSeeded` 同步进 `music_assets`（id `music-builtin-01..07`，不可删）；默认垫场底乐 = 静思（Deliberate Thought）。
+- 雅名/原曲名：夜琴 Meditation Impromptu 02 · 静思 Deliberate Thought · 流光 Fluidscape · 暖日 Wholesome · 午后 Lobby Time · 筝城 Guzheng City · 川火 River Fire。音乐中心底部「署名」卡可展开，许可证要求署名，不能删。
+- `BedMusicPicker` 对内置曲同样按分类/标题匹配（钢琴、轻音乐、环境、欢快、古风），收藏优先；模拟器走查时现在有 7 首可测，不再只有一首。
+- 音乐中心导入上限 `MusicViewModel.MAX_IMPORT_BYTES` = 50 MB，超限在拷贝阶段抛中文提示。

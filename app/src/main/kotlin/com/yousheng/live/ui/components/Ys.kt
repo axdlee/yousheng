@@ -25,10 +25,13 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -37,6 +40,8 @@ import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -56,11 +61,23 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
@@ -70,11 +87,15 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.yousheng.live.engine.ai.AiActivity
 import androidx.compose.ui.unit.sp
 import com.yousheng.live.ui.theme.GoldInk
 import com.yousheng.live.ui.theme.GoldPrimary
@@ -164,13 +185,14 @@ private fun YsTopBar(title: String, onBack: (() -> Unit)?, actions: @Composable 
 
 /** 品牌页头（根页用）：宋体金字名 + 问候 + 右侧印章形灯图标 */
 @Composable
-fun YsBrandHeader(name: String, greeting: String, modifier: Modifier = Modifier) {
+fun YsBrandHeader(name: String, greeting: String, modifier: Modifier = Modifier, actions: @Composable RowScope.() -> Unit = {}) {
     Row(modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.Bottom) {
         Column(Modifier.weight(1f)) {
             Text(name, style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp, letterSpacing = 6.sp, fontWeight = FontWeight.Medium), color = GoldPrimary)
             Spacer(Modifier.height(8.dp))
             Text(greeting, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+        actions()
         Spacer(Modifier.width(12.dp))
         Box(
             Modifier.size(34.dp).clip(RoundedCornerShape(9.dp))
@@ -219,15 +241,41 @@ fun YsCard(modifier: Modifier = Modifier, contentPadding: Dp = 18.dp, content: @
 
 /** 小节标签：3×12dp 金竖条 + 12sp 字距 2sp 的灰字；[more] 可带右侧金色动作 */
 @Composable
-fun YsSectionLabel(text: String, modifier: Modifier = Modifier, more: String? = null, onMore: (() -> Unit)? = null) {
+fun YsSectionLabel(text: String, modifier: Modifier = Modifier, more: String? = null, onMore: (() -> Unit)? = null, help: String? = null) {
     Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.width(3.dp).height(12.dp).clip(RoundedCornerShape(2.dp)).background(GoldPrimary))
         Spacer(Modifier.width(8.dp))
         Text(text, style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 1.7.sp, fontSize = 12.sp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (help != null) { Spacer(Modifier.width(6.dp)); YsHelpTip(help) }
         if (more != null && onMore != null) {
             Spacer(Modifier.weight(1f))
             Text(more, style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.2.sp, fontSize = 12.sp), color = GoldPrimary,
                 modifier = Modifier.clip(YsShape.Pill).clickableNoRipple(onMore).padding(horizontal = 6.dp, vertical = 4.dp))
+        }
+    }
+}
+
+/**
+ * 说明按需展开：标题旁一枚 18dp「?」，点开才显示一段说明；页面默认不堆解释文字。
+ * 用 M3 下拉菜单承载（有遮罩、点外面收起），不占版面也不挤布局。
+ */
+@Composable
+fun YsHelpTip(text: String, modifier: Modifier = Modifier) {
+    val cs = MaterialTheme.colorScheme
+    var open by remember { mutableStateOf(false) }
+    Box(modifier) {
+        Box(
+            Modifier.size(18.dp).clip(CircleShape).border(1.dp, cs.onSurfaceVariant.copy(alpha = 0.55f), CircleShape)
+                .clickableNoRipple { open = true }.semantics { role = Role.Image; contentDescription = "说明" },
+            contentAlignment = Alignment.Center,
+        ) {
+            Text("?", style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium), color = cs.onSurfaceVariant)
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }, shape = YsShape.Tile) {
+            DropdownMenuItem(
+                text = { Text(text, style = MaterialTheme.typography.bodySmall.copy(lineHeight = 19.sp), color = cs.onSurface, modifier = Modifier.widthIn(max = 264.dp)) },
+                onClick = { open = false },
+            )
         }
     }
 }
@@ -326,6 +374,7 @@ fun YsRow(
     enabled: Boolean = true,
     showChevron: Boolean = onClick != null,
     trailing: (@Composable () -> Unit)? = null,
+    help: String? = null,
 ) {
     val cs = MaterialTheme.colorScheme
     Row(
@@ -341,7 +390,12 @@ fun YsRow(
             Spacer(Modifier.width(14.dp))
         }
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium, lineHeight = 22.sp), color = cs.onSurface.copy(alpha = if (enabled) 1f else 0.5f))
+            if (help != null) Row(verticalAlignment = Alignment.Top) {
+                Text(title, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium, lineHeight = 22.sp), color = cs.onSurface.copy(alpha = if (enabled) 1f else 0.5f), modifier = Modifier.weight(1f, fill = false))
+                Spacer(Modifier.width(6.dp))
+                YsHelpTip(help, Modifier.offset(y = 2.dp))
+            } else
+                Text(title, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium, lineHeight = 22.sp), color = cs.onSurface.copy(alpha = if (enabled) 1f else 0.5f))
             if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.sp), color = cs.onSurfaceVariant)
         }
         if (value != null) { Spacer(Modifier.width(8.dp)); Text(value, style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant) }
@@ -410,11 +464,16 @@ fun YsSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit, enabled: Bool
 
 /** 开关行：左标题 + 说明，右开关（开 = 金色） */
 @Composable
-fun YsSwitchRow(title: String, subtitle: String? = null, checked: Boolean, onChange: (Boolean) -> Unit, enabled: Boolean = true, modifier: Modifier = Modifier) {
+fun YsSwitchRow(title: String, subtitle: String? = null, checked: Boolean, onChange: (Boolean) -> Unit, enabled: Boolean = true, modifier: Modifier = Modifier, help: String? = null) {
     val cs = MaterialTheme.colorScheme
     Row(modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium), color = cs.onSurface.copy(alpha = if (enabled) 1f else 0.5f))
+            if (help != null) Row(verticalAlignment = Alignment.Top) {
+                Text(title, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium), color = cs.onSurface.copy(alpha = if (enabled) 1f else 0.5f), modifier = Modifier.weight(1f, fill = false))
+                Spacer(Modifier.width(6.dp))
+                YsHelpTip(help, Modifier.offset(y = 3.dp))
+            } else
+                Text(title, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium), color = cs.onSurface.copy(alpha = if (enabled) 1f else 0.5f))
             if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
         }
         Spacer(Modifier.width(12.dp))
@@ -454,7 +513,7 @@ fun YsSliderRow(icon: ImageVector?, label: String, value: Float, onChange: (Floa
 
 /** 胶囊输入框：48dp、夜色底、发丝线，聚焦时金色描边 */
 @Composable
-fun YsField(value: String, onValueChange: (String) -> Unit, placeholder: String, modifier: Modifier = Modifier, enabled: Boolean = true, singleLine: Boolean = true, maxLines: Int = 1, trailing: (@Composable () -> Unit)? = null, label: String? = null) {
+fun YsField(value: String, onValueChange: (String) -> Unit, placeholder: String, modifier: Modifier = Modifier, enabled: Boolean = true, singleLine: Boolean = true, maxLines: Int = 1, trailing: (@Composable () -> Unit)? = null, label: String? = null, password: Boolean = false) {
     val cs = MaterialTheme.colorScheme
     val shape = if (singleLine) YsShape.Pill else YsShape.Card
     Column(modifier.fillMaxWidth()) {
@@ -466,6 +525,8 @@ fun YsField(value: String, onValueChange: (String) -> Unit, placeholder: String,
         value = value, onValueChange = onValueChange, enabled = enabled, singleLine = singleLine, maxLines = maxLines,
         textStyle = MaterialTheme.typography.bodyLarge.copy(color = cs.onSurface),
         cursorBrush = SolidColor(GoldPrimary),
+        visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
+        keyboardOptions = KeyboardOptions(keyboardType = if (password) KeyboardType.Password else KeyboardType.Text),
         // modifier 已交给外层 Column（调用方的 weight 生效在这里）；输入框自己只填满，否则 weight 在 Column 里第二次生效把输入框压成 0 高
         modifier = Modifier.fillMaxWidth(),
         decorationBox = { inner ->
@@ -540,7 +601,7 @@ fun YsNavigationBar(selected: RootTab, onSelect: (RootTab) -> Unit) {
     val haptic = LocalHapticFeedback.current
     val pick: (RootTab) -> Unit = { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onSelect(it) }
     NavigationBar(
-        containerColor = cs.surface.copy(alpha = 0.96f), tonalElevation = 0.dp,
+        containerColor = cs.surface, tonalElevation = 0.dp,
         modifier = Modifier.drawBehind { drawLine(LineSubtle, Offset(0f, 0f), Offset(size.width, 0f), 1.dp.toPx()) },
     ) {
         NavigationBarItem(selected == RootTab.Home, { pick(RootTab.Home) }, icon = { Icon(LampIcon, null, modifier = Modifier.size(24.dp)) }, label = { Text(RootTab.Home.label, style = MaterialTheme.typography.labelSmall) }, colors = navItemColors())
@@ -558,3 +619,34 @@ private fun navItemColors() = NavigationBarItemDefaults.colors(
     unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
     unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
 )
+
+/** 云端模型统一等待态：只要有调用在进行就显示「AI 正在…」，让用户知道 App 没有卡死；点一下展开说明 */
+@Composable
+fun YsAiWorking(modifier: Modifier = Modifier, horizontalPadding: Dp = 28.dp) {
+    val ops by AiActivity.ops.collectAsState()
+    if (ops.isEmpty()) return
+    val cs = MaterialTheme.colorScheme
+    var tick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) { while (true) { delay(350); tick++ } }
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(ops.size) { while (true) { now = System.currentTimeMillis(); delay(1000) } }
+    var expanded by remember { mutableStateOf(false) }
+    val sec = ((now - ops.minOf { it.startedAt }) / 1000).coerceAtLeast(0)
+    val text = if (ops.size == 1) "AI 正在" + AiActivity.label(ops.first().purpose) + " · " + sec + " 秒" else "AI 正在处理 " + ops.size + " 项任务 · " + sec + " 秒"
+    Surface(
+        modifier.fillMaxWidth().padding(horizontal = horizontalPadding).clickableNoRipple { expanded = !expanded },
+        shape = YsShape.Pill, color = cs.surface, border = BorderStroke(1.dp, GoldPrimary.copy(alpha = 0.5f)), shadowElevation = 10.dp,
+    ) {
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                for (i in 0 until 3) {
+                    Box(Modifier.size(5.dp).background(GoldPrimary.copy(alpha = if ((tick + i) % 3 == 0) 1f else 0.3f), CircleShape))
+                    if (i < 2) Spacer(Modifier.width(4.dp))
+                }
+                Spacer(Modifier.width(10.dp))
+                Text(text, style = MaterialTheme.typography.titleSmall, color = cs.onSurface, maxLines = 1)
+            }
+            if (expanded) Text("云端模型通常需要 20–90 秒，可以先去做别的；完成或失败都会提示。", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+        }
+    }
+}

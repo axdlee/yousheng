@@ -36,4 +36,25 @@ class CreativeAssistantTest {
         assertEquals("听雨", w.names[0].name)
         assertEquals("一只葫芦，三道工序。", w.story)
     }
+
+    @Test fun todayTheme_parsesAndRejectsEmpty() = runBlocking {
+        val ok = CreativeAssistant(LlmClient(Fixed("""{"theme":"年末收尾：把今年没做完的那件事聊开","reason":"临近年末","goal":"让观众放下一点焦虑"}""")))
+            .todayTheme(cfg, "12月20日 星期六，冬季", listOf("旧标题")).getOrThrow()
+        assertEquals("年末收尾：把今年没做完的那件事聊开", ok.theme)
+        assertEquals("临近年末", ok.reason)
+        val bad = CreativeAssistant(LlmClient(Fixed("""{"theme":"  ","reason":"r","goal":"g"}"""))).todayTheme(cfg, "今天", emptyList())
+        assertTrue(bad.isFailure)
+    }
+
+    @Test fun categoryRule_parsesTenFields() = runBlocking {
+        val r = CreativeAssistant(LlmClient(Fixed("""{"purpose":"让观众学会一个打磨小常识","defaultLength":"500-900","tone":"像老朋友聊天","pace":"中速","voiceHint":"偏暖的中音","musicHint":"轻音乐","originalRatio":"八成原创","factRule":"讲不清的不讲","forbidden":"医疗建议","example":"今天这个事…","extra":1}""")))
+            .categoryRule(cfg, "手作知识", "小常识").getOrThrow()
+        assertEquals("500-900", r.defaultLength)
+        assertEquals("中速", r.pace)
+        assertEquals("轻音乐", r.musicHint)
+        assertEquals("医疗建议", r.forbidden)
+        assertEquals("今天这个事…", r.example)
+    }
 }
+
+

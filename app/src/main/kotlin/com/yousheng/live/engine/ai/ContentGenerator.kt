@@ -16,6 +16,7 @@ import com.yousheng.live.core.model.SoundScript
 import com.yousheng.live.core.model.SoundScriptSegment
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -91,24 +92,52 @@ class ContentGenerator(
         onCall: (AiCallLog) -> Unit = {},
     ): Result {
         val (system, user) = buildPrompt(req, recentTitles)
-        // 解读式播讲稿一次要写 3 条 150–600 字，glm-5.4 实测常超过 60 s（模拟器 2026-12-19 三次 60 s 超时）；后台补货不怕慢，只怕白白重试
+        // 讲解类一条 700–1200 字，segments/soundScript 还会把正文再带一遍：每条按 3600 token 预算（上限 16000）；flash 写长稿常超 60 s，超时下限 240 s
         val genCfg = config.copy(timeoutSec = maxOf(config.timeoutSec, 240))
-        val root = client.chatJson(genCfg, system, user, "generate:" + req.categoryId, config.model, maxOutputTokens = maxOf(config.maxOutputTokens, 600 + 2600 * req.count), onCall = onCall)
-        return parse(req, root.toString(), existing)
+        val root = client.chatJson(genCfg, system, user, "generate:" + req.categoryId, config.model, maxOutputTokens = maxOf(config.maxOutputTokens, 800 + 3600 * req.count).coerceAtMost(16_000), onCall = onCall)
+        val short = ArrayList<GeneratedItem>()
+        val first = parse(req, root.toString(), existing) { short += it }
+        if (short.isEmpty()) return first
+        // 过短不直接丢：给模型一次扩写机会（保持标题与立意，补背景、细节、例子，不重复已写内容）
+        val spec = ContentSpec.of(req.categoryId)
+        val accepted = ArrayList(first.items)
+        val rejected = ArrayList(first.rejected)
+        for (item in short) {
+            val name = item.title.ifBlank { item.speechText.take(16) }
+            val (sys, usr) = expandPrompt(req, json.encodeToString(GeneratedItem.serializer(), item), spec)
+            val out = runCatching { client.chatJson(genCfg, sys, usr, "expand:" + req.categoryId, config.model, maxOutputTokens = 4_000, onCall = onCall) }
+                .getOrElse { e -> rejected += name to ("过短且扩写失败：" + LlmClient.redact(e.message ?: e.javaClass.simpleName)); null } ?: continue
+            val again = parse(req.copy(count = 1), out.toString(), existing + accepted)
+            if (again.items.isNotEmpty()) { accepted += again.items; rejected.removeAll { it.first == name } }
+            else rejected += again.rejected.map { it.first + "（扩写后）" to it.second }
+        }
+        return Result(accepted, rejected)
+    }
+
+    /** 扩写提示：只在条目低于篇幅下限时使用；要求沿用原立意与风格把稿子写满，而不是另起一篇。 */
+    internal fun expandPrompt(req: GenerationRequest, itemJson: String, spec: ContentSpec.Spec): Pair<String, String> {
+        val system = "你是家庭直播间的「AI 主播」编剧。下面这条口播稿写得太短（不足 " + spec.minChars + " 字），请把它扩写成 " + spec.range + " 字的完整节目稿。\n" +
+            "要求：\n" +
+            "1. 沿用原标题、立意与语气，不另起一篇；已写的句子可以保留，但要补足背景、来龙去脉、细节、画面、例子或与当下生活的联系，把每个点讲透，不要用空话凑字。\n" +
+            "2. 只输出一个 JSON 对象，字段与输入相同：title, displayText, speechText, tags[], emotion, estimatedSeconds, segments[], factClaims[], soundScript{}；segments 按语义一句一段并给 pauseAfterMs，soundScript 给每句 emotion/emphasis。\n" +
+            "3. speechText 是朗读原文，不要 Markdown 或舞台提示。"
+        return system to ("{\"item\":" + itemJson + "}")
     }
 
     fun buildPrompt(req: GenerationRequest, recentTitles: List<String> = emptyList()): Pair<String, String> {
         val d = CategoryDirections.of(req.categoryId)
         val constraint = CategoryDirections.constraints[d.constraintGroup] ?: ""
+        // 篇幅按栏目内容规格（ContentSpec）：诗词/典故 700–1200 字，感悟/手艺 500–900 字，笑话/谜语短
+        val range = req.lengthRange.ifBlank { ContentSpec.rangeOf(req.categoryId) }
         val system = """你是家庭直播间的「AI 主播」编剧兼语音导演，为栏目「${d.label}」创作可直接朗读的中文口播内容，并同时给出声音剧本（SoundScript）。
 硬性要求：
-1. 只输出一个 JSON 对象：{"schemaVersion":1,"items":[...]}，items 必须恰好 ${req.count} 条、每条 speechText 150–600 字，不要因为篇幅只写一条或把几首诗合成一条。每条 item 字段：title, displayText, speechText, tags[], emotion, estimatedSeconds, segments[], factClaims[], soundScript{}。
+1. 只输出一个 JSON 对象：{"schemaVersion":1,"items":[...]}，items 必须恰好 ${req.count} 条、每条 speechText ${range} 字，不要因为篇幅只写一条或把几首诗合成一条。每条 item 字段：title, displayText, speechText, tags[], emotion, estimatedSeconds, segments[], factClaims[], soundScript{}。
 2. speechText 是朗读原文：口语化、有温度、不输出冗长 AI 腔；不要 Markdown、括号说明或舞台提示写进正文，情绪、重读、停顿只放在 segments 与 soundScript 里。
 3. 区分三类内容：可信事实（factClaims 只写确有其事的内容，来源不足就不写）、参考风格（referenceExamples 只借鉴语气与节奏，禁止复制或近似改写）、待生成内容。
 4. 禁止：冒名引文、虚假商品承诺、低俗/歧视、内容重复、假装读取观众评论。
 5. 本栏目表演策略：情绪「${d.delivery.emotion}」，节奏${d.delivery.style}，技巧：${d.technique}。
 6. 本栏目生成约束：$constraint
-7. 长度 ${req.lengthRange.ifBlank { if (req.interpret) "180–450 字" else "80–250 字" }}；语言 ${req.language}。
+7. 长度 ${range}（按 speechText 中文正文计，不含 segments 与 soundScript）；宁少讲一个点也要讲透，但不要两三句就收尾；语言 ${req.language}。
 8. 不要把内容切得过碎，保持情绪连贯与音色一致；停顿用 segments[].pauseAfterMs（毫秒）表示，由音频引擎精确插入。
 9. knowledgeFacts 是主播亲自确认过的事实（手艺经历、工艺、商品参数与价格、观众常问），可以放心引用；不在其中的商品参数、价格、经历一律不得编造。
 ${if (req.persona.isNotBlank()) "10. persona 是主播自己写的人设与语言风格，所有内容都用这个口吻与称呼，不得与之矛盾。" else ""}
@@ -142,13 +171,14 @@ doubleSpeaker 栏目（双人对话）必须在 segments 里给 speaker（如「
         val sb = StringBuilder(
             "11. 本条是「解读式播讲」，不是朗读：像一个有自己理解的专业解读主播在跟成年观众聊天。\n" +
             "- 开场 1–2 句先把人拉进来：一个画面、一个反差或一个问题；严禁「先读全文、再逐句解释」的模板，也不要报幕式地说「今天给大家讲…」。\n" +
+            "- 篇幅要撑得起一段节目：围绕作品讲出层次——作者与处境、写作缘起或典故（有据可考才讲，拿不准就不编）、关键句逐联品读、意象与美、再落到今天的我们（工作、家庭、中年心境）；每个点讲透再往下走，不要两三句就收尾。\n" +
             "- 用自己的理解把作品和现实生活连起来：工作、家庭、中年心境、手上的活、直播间里的人；接地气、有画面、让人感同身受；可以浅白也可以深一点，但不说教、不故作高深、不堆术语。\n" +
             (req.topicsLine()) + "\n" +
             anchorLine(req) + "\n" +
             "- 诗词类：原作只挑最打动人的关键句嵌入讲解，不全文背诵；面向成年人，重意境、感悟与美；不要挑妇孺皆知的篇目来凑数。\n" +
             "- 全程有情绪起伏与语气：segments 按语义切句（一句一段）；soundScript.segments 给每句 emotion（中性/高兴/悲伤/愤怒/恐惧/厌恶/惊讶）、emphasis（要重读的词）、paralinguistic（sigh / breath / laughter，少用）、pause；语气词（啊、呢、吧、你猜、说真的）自然出现，不刻意。\n" +
             "- 开头、中段、结尾各放一句「拉住观众」的话：提问、共情或邀请留言（如「你有没有过这种时候」），不假装看到评论。\n" +
-            "- 宁少而真，不凑字；禁止空话套话与 AI 腔。"
+            "- 宁少讲一个点也要讲透，禁止空话套话与 AI 腔；字数不够就用更细的品读和更真的例子去填，不要用感叹和重复凑字。"
         )
         if (req.styles.isNotEmpty()) sb.append("\n- 解读风格从以下几种里选一种最适合本条素材与时段的，整条保持一致，并把风格名写进 soundScript.delivery.style：\n").append(req.styles.joinToString("\n") { "  · " + it })
         if (req.timeOfDay.isNotBlank()) sb.append("\n- 当前时段：").append(req.timeOfDay).append("。深夜更轻更慢，早上更明快。")
@@ -157,7 +187,8 @@ doubleSpeaker 栏目（双人对话）必须在 segments 里给 speaker（如「
     }
 
     /** 逐条校验并转成素材草稿；哈希与指纹按 MaterialRepository.save 同一口径先算好，便于批内去重。 */
-    fun parse(req: GenerationRequest, raw: String, existing: List<Material>): Result {
+    fun parse(req: GenerationRequest, raw: String, existing: List<Material>, onShort: ((GeneratedItem) -> Unit)? = null): Result {
+        val raw = normalize(raw)
         val resp = try { json.decodeFromString(GenerationResponse.serializer(), raw) } catch (e: Exception) {
             // 严格反序列化失败（常见：模型把 factClaims/tags 的字符串写成对象、数字写成字符串）→ 逐条宽松解析，不让一条坏字段拖垮整批
             val items = try { json.parseToJsonElement(raw).jsonObject["items"]?.jsonArray } catch (e2: Exception) { null }
@@ -168,7 +199,8 @@ doubleSpeaker 栏目（双人对话）必须在 segments 里给 speaker（如「
             GenerationResponse(schemaVersion = 1, items = lenient)
         }
         val d = CategoryDirections.of(req.categoryId)
-        val range = Regex("(\\d+)\\s*[-–~]\\s*(\\d+)").find(req.lengthRange)?.let { m -> m.groupValues[1].toInt() to m.groupValues[2].toInt() }
+        // 没给长度时按栏目篇幅规格校验（与提示词同一口径），过短的交给扩写而不是直接丢
+        val range = Regex("(\\d+)\\s*[-–~]\\s*(\\d+)").find(req.lengthRange.ifBlank { ContentSpec.rangeOf(req.categoryId) })?.let { m -> m.groupValues[1].toInt() to m.groupValues[2].toInt() }
         val exclude = req.excludeFingerprints.toHashSet()
         val accepted = ArrayList<Material>()
         val rejected = ArrayList<Pair<String, String>>()
@@ -177,7 +209,12 @@ doubleSpeaker 栏目（双人对话）必须在 segments 里给 speaker（如「
         for (m in existing) { m.normalizedHash.let { seenHashes += it }; m.similaritySignature?.toLongOrNull()?.let { seenSigs += it } }
         for (item in resp.items) {
             val reason = validate(item, req, range, seenHashes, seenSigs)
-            if (reason != null) { rejected += (item.title.ifBlank { item.speechText.take(16) }) to reason; continue }
+            if (reason != null) {
+                val name = item.title.ifBlank { item.speechText.take(16) }
+                // 只是篇幅不足、其余校验都过的条目交给 generate() 扩写一次，不在这里直接丢
+                if (onShort != null && range != null && reason.startsWith("长度") && TextNormalizer.normalize(item.speechText).length < range.first && validate(item, req, null, seenHashes, seenSigs) == null) onShort(item)
+                rejected += name to reason; continue
+            }
             val mat = toMaterial(item, req, d)
             seenHashes += mat.normalizedHash
             mat.similaritySignature?.toLongOrNull()?.let { seenSigs += it }
@@ -187,6 +224,38 @@ doubleSpeaker 栏目（双人对话）必须在 segments 里给 speaker（如「
     }
 
     /** 宽松取字段：字符串数组里的对象取 claim/text/content/fact/value 之一；标量一律转字符串；不合规的字段跳过而不是报错。 */
+    /**
+     * 严格解析前就地修正模型偶发的结构偏差（真机 glm-5.3-flash 复现）：segments 漏写 text 却给了 content/speech；
+     * factClaims/tags/sourceRefs 的元素写成对象。修不了的原样保留，交给后面的宽松路径。
+     */
+    fun normalize(raw: String): String {
+        val root = runCatching { json.parseToJsonElement(raw) }.getOrNull() as? JsonObject ?: return raw
+        val items = root["items"] as? JsonArray ?: return raw
+        fun textOf(el: JsonElement): String? = when (el) {
+            is JsonPrimitive -> el.contentOrNull
+            is JsonObject -> listOf("text", "content", "claim", "fact", "value", "name").firstNotNullOfOrNull { k -> (el[k] as? JsonPrimitive)?.contentOrNull }
+            else -> null
+        }
+        val fixed = JsonArray(items.map { el ->
+            val o = el as? JsonObject ?: return@map el
+            val b = o.toMutableMap()
+            (o["segments"] as? JsonArray)?.let { segs ->
+                b["segments"] = JsonArray(segs.map { s ->
+                    val so = s as? JsonObject ?: return@map s
+                    if (!(so["text"] as? JsonPrimitive)?.contentOrNull.isNullOrBlank()) return@map so
+                    val alt = listOf("content", "speech", "line", "say").firstNotNullOfOrNull { k -> (so[k] as? JsonPrimitive)?.contentOrNull }
+                    if (alt.isNullOrBlank()) so else JsonObject(so + ("text" to JsonPrimitive(alt)))
+                })
+            }
+            for (k in listOf("factClaims", "tags", "sourceRefs")) {
+                val arr = o[k] as? JsonArray ?: continue
+                if (arr.any { it is JsonObject }) b[k] = JsonArray(arr.mapNotNull { textOf(it)?.let(::JsonPrimitive) })
+            }
+            JsonObject(b)
+        })
+        return JsonObject(root + ("items" to fixed)).toString()
+    }
+
     private fun lenientItem(o: JsonObject): GeneratedItem {
         fun str(k: String): String = o[k]?.let { c -> (c as? JsonPrimitive)?.contentOrNull ?: c.toString() } ?: ""
         fun strs(k: String): List<String> = (o[k] as? JsonArray)?.mapNotNull { el ->

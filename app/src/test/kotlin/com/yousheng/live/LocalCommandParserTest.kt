@@ -26,6 +26,14 @@ class LocalCommandParserTest {
         assertEquals("来2条冷笑话", LocalCommandParser.normalize("来两条冷笑话"))
         assertEquals("60", LocalCommandParser.normalize("６０"))
         assertEquals("", LocalCommandParser.normalize("  "))
+        // ASR 句尾标点（SenseVoice 每句加「。」）不得影响整句匹配
+        assertEquals("不要暂停", LocalCommandParser.normalize("不要暂停。 "))
+    }
+
+    @Test fun asrTrailingPunctuation_isIgnored() {
+        assertEquals(CommandAction.RESUME, one("别停。").commands.single().action)
+        assertEquals(CommandAction.BLOCK_CURRENT, one("这条别再讲了。").commands.single().action)
+        assertEquals(CommandAction.SET_AUTOGEN, one("关闭自动生成。").commands.single().action)
     }
 
     @Test fun playbackControls() {
@@ -61,11 +69,46 @@ class LocalCommandParserTest {
         assertEquals("female", voice.args["gender"])
         assertEquals("温柔", voice.args["tag"])
         assertEquals("male", one("改成男声").commands.single().args["gender"])
-        // 未知名字的「换成 X」交给服务按音色名找（找不到时服务列出可选项），不再弹「要打开方案列表吗」
-        val unknown = one("换成深夜电台").commands.single()
-        assertEquals(CommandAction.SET_VOICE, unknown.action)
-        assertEquals("深夜电台", unknown.args["query"])
+        // 「换成深夜电台」「切换方案」说的是风格/方案而不是某个音色：需确认，不执行（POC-08 真机 c091/c092）
+        val unknown = one("换成深夜电台")
+        assertTrue(unknown.needsConfirm && unknown.commands.isEmpty())
+        assertTrue(one("切换方案").needsConfirm)
+        // 未知音色名交给服务按名字找（找不到时服务列出可选项）
         assertEquals("小雅", one("换成小雅").commands.single().args["query"])
+        assertEquals("male", one("改成男生").commands.single().args["gender"])
+    }
+
+    /** POC-08 真机（Paraformer）暴露的解析缺口：ASR 丢标点的多句、同音误听、「接着讲 N 条」被当成继续播放。 */
+    @Test fun asrGapsFromDevice_poc08() {
+        fun one(t: String) = LocalCommandParser().parse(t)
+        // 无分隔符多句：控制类 + 其他 → 立即按顺序执行
+        assertEquals(listOf(CommandAction.SKIP_ITEM, CommandAction.SET_VOLUME), one("换话题音乐小一点").commands.map { it.action })
+        // 全部可组合 → 当前条结束后的 PLAN_PATCH
+        val patch = one("少讲一点诗词多讲一些葫芦知识").commands.single()
+        assertEquals(CommandAction.PLAN_PATCH, patch.action)
+        assertTrue(patch.args["commands"]!!.contains("\"delta\":\"-1\"") && patch.args["commands"]!!.contains("\"delta\":\"+1\""))
+        assertEquals(CommandAction.PLAN_PATCH, one("换成开心茶馆接着讲三条冷笑话").commands.single().action)
+        assertEquals(CommandAction.PLAN_PATCH, one("三分钟诗词在两条笑话").commands.single().action)
+        // 「接着讲三条冷笑话」是「然后再讲三条」，不是继续播放
+        val jokes = one("接着讲三条冷笑话").commands.single()
+        assertEquals(CommandAction.INSERT_SEGMENT, jokes.action)
+        assertEquals("3", jokes.args["count"])
+        assertEquals(CommandAction.RESUME, one("接着讲吧").commands.single().action)
+        // 同音误听（真机识别文本原样）
+        assertEquals(CommandAction.SET_VOLUME, one("人生大一点").commands.single().action)
+        assertEquals(CommandAction.SET_VOLUME, one("人生掉到六十").commands.single().action)
+        assertEquals(CommandAction.MUSIC_ONLY, one("知放音乐").commands.single().action)
+        assertEquals(CommandAction.MUSIC_ONLY, one("置放音乐五分钟").commands.single().action)
+        assertEquals(CommandAction.INSERT_SEGMENT, one("就场一下").commands.single().action)
+        assertEquals(CommandAction.SET_AUTOGEN, one("停止捕货").commands.single().action)
+        assertEquals(CommandAction.PAUSE, one("听一下").commands.single().action)
+        assertEquals(CommandAction.STOP, one("憋簸了").commands.single().action)
+        assertTrue(one("别插不").needsConfirm)
+        // 整句仍优先：不被边界切分误伤
+        assertEquals(CommandAction.SET_VOLUME, one("音乐音量小一点").commands.single().action)
+        val v = one("换成温柔的女声").commands.single()
+        assertEquals(CommandAction.SET_VOICE, v.action)
+        assertEquals("female", v.args["gender"])
     }
 
     @Test fun insertSegment() {

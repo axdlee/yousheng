@@ -25,6 +25,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.LibraryAdd
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Difference
 import androidx.compose.material.icons.outlined.FileDownload
@@ -43,6 +44,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -66,12 +70,16 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.yousheng.live.core.data.AppGraph
 import com.yousheng.live.core.data.ImportRow
+import com.yousheng.live.engine.ai.ContentSpec
 import com.yousheng.live.core.model.Material
 import com.yousheng.live.core.model.MaterialOrigin
 import com.yousheng.live.core.model.ReviewStatus
 import com.yousheng.live.feature.plan.TextAction
+import com.yousheng.live.feature.plan.DropdownField
 import com.yousheng.live.ui.components.LineSubtle
 import com.yousheng.live.ui.components.YsBrandHeader
+import com.yousheng.live.ui.components.YsCardTitleStyle
+import com.yousheng.live.ui.components.YsRow
 import com.yousheng.live.ui.components.YsCard
 import com.yousheng.live.ui.components.YsEmpty
 import com.yousheng.live.ui.components.YsEmptyGuide
@@ -109,9 +117,11 @@ fun MaterialScreen(vm: MaterialViewModel = viewModel(factory = MaterialViewModel
     var menuOpen by remember { mutableStateOf(false) }
     var showFilters by remember { mutableStateOf(true) } // 设计稿默认展开筛选面板
     var tagDialog by remember { mutableStateOf(false) }
+    var moveDialog by remember { mutableStateOf(false) }
     var blockTarget by remember { mutableStateOf<Material?>(null) }
     var deleteTarget by remember { mutableStateOf<Material?>(null) }
     var dedupeGroups by remember { mutableStateOf<List<List<Material>>?>(null) }
+    var showAi by remember { mutableStateOf(false) }
     var exportItems by remember { mutableStateOf<List<Material>>(emptyList()) }
 
     fun exportScope(): List<Material> = if (sel.isNotEmpty()) state.items.filter { it.id in sel } else state.items.filter { it.deletedAt == null }
@@ -150,6 +160,7 @@ fun MaterialScreen(vm: MaterialViewModel = viewModel(factory = MaterialViewModel
                 if (sel.isNotEmpty()) BatchBar(
                     count = sel.size, trash = f.trash,
                     onTags = { tagDialog = true },
+                    onMove = { moveDialog = true },
                     onDelete = { vm.deleteSelected() },
                     onRestore = { vm.restore(sel.toList()) },
                     onCancel = { vm.clearSelection() },
@@ -187,6 +198,31 @@ fun MaterialScreen(vm: MaterialViewModel = viewModel(factory = MaterialViewModel
                 }
             }
             if (!f.trash) {
+                // 就地 AI：只有原文、没有讲解的条目（简注不播），在这里直接交给 AI 写成节目稿
+                item {
+                    val aiBusy by vm.aiBusy.collectAsState()
+                    val aiMsg by vm.aiMsg.collectAsState()
+                    val styles by vm.styles.collectAsState()
+                    val autoReview by vm.autoReview.collectAsState()
+                    val pendingHere = remember(all, f.categoryId) {
+                        all.filter { it.deletedAt == null && (f.categoryId == null || it.categoryId == f.categoryId) && ContentSpec.isSketch(it) && "已讲解" !in it.tagList }
+                    }
+                    val scope = (f.categoryId?.let { id -> "「" + (state.categories[id] ?: id) + "」" } ?: "全库") + " " + pendingHere.size + " 条待讲解"
+                    YsCard {
+                        YsRow(
+                            title = "AI 写成节目稿", icon = Icons.Outlined.AutoAwesome,
+                            subtitle = if (aiBusy) "正在写，每条约一分钟…" else scope,
+                            value = if (aiBusy) "…" else null,
+                            onClick = { vm.loadStyles(); showAi = true }, enabled = !aiBusy,
+                            help = "诗词、历史这类条目库里的种子只有原文和一句话，直接播太单薄。AI 按主播档案写成一段讲得透的节目稿，原条目标「已讲解」。",
+                        )
+                        if (aiMsg != null) Text(aiMsg!!, style = MaterialTheme.typography.bodySmall, color = if (aiMsg!!.startsWith("已写成")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (showAi) AiTalkSheet(
+                        title = "AI 写成节目稿", scope = scope, styles = styles, autoReview = autoReview, busy = aiBusy,
+                        onDismiss = { showAi = false }, onStart = { n, st -> showAi = false; vm.aiExplain(f.categoryId, n, st) },
+                    )
+                }
                 item {
                     YsCard {
                         YsField(value = f.query, onValueChange = { vm.setQuery(it) }, placeholder = "搜索（字符三元组）")
@@ -200,7 +236,8 @@ fun MaterialScreen(vm: MaterialViewModel = viewModel(factory = MaterialViewModel
                 }
                 item {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        item { YsPill("全部", f.categoryId == null, { vm.setFilter { it.copy(categoryId = null) } }) }
+                        item { YsPill("全部", f.categoryId == null && !f.sketchOnly, { vm.setFilter { it.copy(categoryId = null, sketchOnly = false) } }) }
+                        if (state.sketchTotal > 0) item { YsPill("待讲解 " + state.sketchTotal, f.sketchOnly, { vm.setFilter { it.copy(sketchOnly = !it.sketchOnly) } }, icon = Icons.Outlined.AutoAwesome, soft = true) }
                         items(state.categories.entries.filter { it.value.isNotEmpty() }.sortedBy { it.value }, key = { it.key }) { (id, name) ->
                             YsPill(name, f.categoryId == id, { vm.setFilter { it.copy(categoryId = if (it.categoryId == id) null else id) } })
                         }
@@ -215,7 +252,7 @@ fun MaterialScreen(vm: MaterialViewModel = viewModel(factory = MaterialViewModel
                 }
             }
             if (!state.loading && state.items.isEmpty()) item {
-                val noFilter = f.query.isBlank() && f.categoryId == null && f.tags.isEmpty() && f.origins.isEmpty() && !f.favoriteOnly && !f.pinnedOnly && !f.unreviewedOnly
+                val noFilter = f.query.isBlank() && f.categoryId == null && f.tags.isEmpty() && f.origins.isEmpty() && !f.favoriteOnly && !f.pinnedOnly && !f.unreviewedOnly && !f.sketchOnly
                 when {
                     f.trash -> YsEmpty("回收站是空的")
                     // 库本身是空的：给「导入」和「AI 起草」两条路，而不是一句「没有匹配」
@@ -250,6 +287,8 @@ fun MaterialScreen(vm: MaterialViewModel = viewModel(factory = MaterialViewModel
     }
 
     if (tagDialog) TagDialog(onDismiss = { tagDialog = false }, onApply = { add, remove -> vm.batchTags(add, remove); tagDialog = false })
+    if (moveDialog) MoveDialog(categories = state.categories.entries.sortedBy { it.value }.map { it.key to it.value }, onDismiss = { moveDialog = false }, onApply = { id -> vm.batchMove(id); moveDialog = false })
+
     blockTarget?.let { m ->
         var reason by remember(m.id) { mutableStateOf("") }
         AlertDialog(
@@ -406,12 +445,13 @@ private fun MaterialRow(
 
 /** 设计稿 .batch：底栏之上的批量操作条。 */
 @Composable
-private fun BatchBar(count: Int, trash: Boolean, onTags: () -> Unit, onDelete: () -> Unit, onRestore: () -> Unit, onCancel: () -> Unit) {
+private fun BatchBar(count: Int, trash: Boolean, onTags: () -> Unit, onMove: () -> Unit, onDelete: () -> Unit, onRestore: () -> Unit, onCancel: () -> Unit) {
     Surface(color = MaterialTheme.colorScheme.surface) {
         Column {
             HorizontalDivider(color = LineSubtle)
             Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("已选 " + count, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                if (!trash) TextAction("改栏目", onMove)
                 if (!trash) TextAction("标签", onTags)
                 if (trash) TextAction("恢复", onRestore)
                 TextAction(if (trash) "彻底删除所选" else "删除所选", onDelete, danger = true)
@@ -421,7 +461,21 @@ private fun BatchBar(count: Int, trash: Boolean, onTags: () -> Unit, onDelete: (
     }
 }
 
+/** 批量改栏目：选一个目标栏目，确认后所选素材整体移过去（PRD 素材库「批量编辑」）。 */
+@Composable
+private fun MoveDialog(categories: List<Pair<String, String>>, onDismiss: () -> Unit, onApply: (String) -> Unit) {
+    var picked by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("移到栏目") },
+        text = { DropdownField(label = "栏目", selected = picked, options = categories, onSelect = { picked = it }, placeholder = "选择栏目") },
+        confirmButton = { TextAction("移动", { picked?.let(onApply) }, enabled = picked != null) },
+        dismissButton = { TextAction("取消", onDismiss, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+    )
+}
+
 /** 批量标签：输入逗号分隔，"+" 开头为添加、"-" 开头为移除，无前缀为添加。 */
+
 @Composable
 private fun TagDialog(onDismiss: () -> Unit, onApply: (List<String>, List<String>) -> Unit) {
     var text by remember { mutableStateOf("") }
@@ -466,4 +520,35 @@ private fun ImportDialog(rows: List<ImportRow>, onCancel: () -> Unit, onCommit: 
         confirmButton = { TextAction("导入 " + (if (skipDup) rows.size - dup else rows.size) + " 条", { onCommit(skipDup) }) },
         dismissButton = { TextAction("取消", onCancel, color = MaterialTheme.colorScheme.onSurface) },
     )
+}
+
+/** 「AI 写成节目稿」参数面板：风格取主播知识库里已确认的解读风格；[showCount]=false 时只写一条（编辑器单条起草） */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+internal fun AiTalkSheet(
+    title: String, scope: String, styles: List<String>, autoReview: Boolean, busy: Boolean, showCount: Boolean = true,
+    onDismiss: () -> Unit, onStart: (count: Int, style: String?) -> Unit,
+) {
+    var style by remember { mutableStateOf<String?>(null) }
+    var count by remember { mutableStateOf(2) }
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Text(title, style = YsCardTitleStyle())
+            Text(scope, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (showCount) {
+                Text("每个栏目写几条", style = MaterialTheme.typography.titleSmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { listOf(1, 2, 4).forEach { n -> YsPill(n.toString() + " 条", count == n, { count = n }) } }
+            }
+            Text("风格", style = MaterialTheme.typography.titleSmall)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                YsPill("默认", style == null, { style = null })
+                styles.forEach { s -> YsPill(s, style == s, { style = if (style == s) null else s }) }
+            }
+            Text(if (autoReview) "写好的直接入库" else "写好的先进「未审核」，确认后才播", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                YsSecondaryButton("取消", onDismiss, modifier = Modifier.weight(1f), fill = true)
+                YsPrimaryButton(if (busy) "正在写…" else "开始", { onStart(if (showCount) count else 1, style) }, enabled = !busy, modifier = Modifier.weight(1f))
+            }
+        }
+    }
 }

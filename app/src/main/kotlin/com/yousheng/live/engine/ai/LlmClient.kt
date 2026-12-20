@@ -5,6 +5,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
@@ -27,6 +28,10 @@ object AiLog {
 data class LlmConfig(
     val baseUrl: String = "",
     val path: String = "/v1/chat/completions",
+    /** 接口格式：决定请求体与响应解析；预设只是帮用户填地址与模型名 */
+    val protocol: LlmProtocol = LlmProtocol.OPENAI,
+    /** 匹配到的服务商预设 id（LlmProviders.CUSTOM = 自定义），只用于 UI 回显 */
+    val providerId: String = "",
     val headers: Map<String, String> = emptyMap(),
     val model: String = "",
     val lightModel: String = "",
@@ -51,21 +56,26 @@ class LlmException(message: String, val httpCode: Int? = null, val retryable: Bo
 interface HttpTransport {
     data class Response(val code: Int, val body: String)
     fun post(url: String, headers: Map<String, String>, body: String, timeoutMs: Int): Response
+    /** 拉模型列表用；不需要的假实现可不覆写 */
+    fun get(url: String, headers: Map<String, String>, timeoutMs: Int): Response = throw UnsupportedOperationException("GET not supported")
 }
 
 class UrlHttpTransport : HttpTransport {
-    override fun post(url: String, headers: Map<String, String>, body: String, timeoutMs: Int): HttpTransport.Response {
+    override fun post(url: String, headers: Map<String, String>, body: String, timeoutMs: Int): HttpTransport.Response = send("POST", url, headers, body, timeoutMs)
+    override fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpTransport.Response = send("GET", url, headers, null, timeoutMs)
+
+    private fun send(method: String, url: String, headers: Map<String, String>, body: String?, timeoutMs: Int): HttpTransport.Response {
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
+            requestMethod = method
             connectTimeout = timeoutMs
             readTimeout = timeoutMs
-            doOutput = true
-            setRequestProperty("Content-Type", "application/json")
+            doOutput = body != null
+            if (body != null) setRequestProperty("Content-Type", "application/json")
             setRequestProperty("Accept", "application/json")
             headers.forEach { (k, v) -> setRequestProperty(k, v) }
         }
         try {
-            conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            if (body != null) conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val text = stream?.bufferedReader(Charsets.UTF_8)?.use { r -> r.readText() } ?: ""
@@ -85,6 +95,19 @@ class LlmClient(private val transport: HttpTransport = UrlHttpTransport(), priva
     private val json = Json { ignoreUnknownKeys = true }
 
     suspend fun chat(
+        config: LlmConfig,
+        messages: List<Pair<String, String>>,
+        purpose: String,
+        model: String? = null,
+        maxOutputTokens: Int? = null,
+        onCall: (AiCallLog) -> Unit = {},
+    ): LlmReply {
+        // 统一等待态：每次云端调用登记到 AiActivity，UI 据此显示「AI 正在工作」
+        val op = AiActivity.begin(purpose)
+        try { return chatRaw(config, messages, purpose, model, maxOutputTokens, onCall) } finally { AiActivity.end(op) }
+    }
+
+    private suspend fun chatRaw(
         config: LlmConfig,
         messages: List<Pair<String, String>>,
         purpose: String,
@@ -135,20 +158,26 @@ class LlmClient(private val transport: HttpTransport = UrlHttpTransport(), priva
         return parseJson(reply.content) ?: run { AiLog.log("$purpose 非法JSON: " + redact(reply.content.take(200))); throw LlmException("模型返回的不是有效 JSON：" + redact(reply.content.take(120)), retryable = false) }
     }
 
+    /** 两种格式的鉴权头：OpenAI 用 Bearer，Anthropic 用 x-api-key + 版本号 */
+    private fun authHeaders(config: LlmConfig): LinkedHashMap<String, String> {
+        val h = LinkedHashMap<String, String>()
+        when (config.protocol) {
+            LlmProtocol.OPENAI -> if (config.apiKey.isNotBlank()) h["Authorization"] = "Bearer " + config.apiKey
+            LlmProtocol.ANTHROPIC -> {
+                if (config.apiKey.isNotBlank()) h["x-api-key"] = config.apiKey
+                h["anthropic-version"] = "2023-06-01"
+            }
+        }
+        return h
+    }
+
     private fun request(config: LlmConfig, messages: List<Pair<String, String>>, model: String, t0: Long, maxTokens: Int): LlmReply {
-        val body = buildJsonObject {
-            put("model", model)
-            put("temperature", config.temperature.toDouble())
-            put("max_tokens", maxTokens)
-            // 智谱 GLM 默认带思考：长生成时 reasoning 会把 max_tokens 用光导致 content 为空（2026-12-19 模拟器复现 out=5400 正文空）；只对智谱域名关闭
-            if (config.endpoint().contains("bigmodel.cn") || config.endpoint().contains("z.ai")) put("thinking", buildJsonObject { put("type", "disabled") })
-            put("messages", buildJsonArray {
-                messages.forEach { (role, content) -> add(buildJsonObject { put("role", role); put("content", content) }) }
-            })
-        }.toString()
-        val headers = LinkedHashMap<String, String>()
-        if (config.apiKey.isNotBlank()) headers["Authorization"] = "Bearer " + config.apiKey
+        val headers = authHeaders(config)
         headers.putAll(config.headers)
+        val body = when (config.protocol) {
+            LlmProtocol.OPENAI -> openAiBody(config, messages, model, maxTokens)
+            LlmProtocol.ANTHROPIC -> anthropicBody(config, messages, model, maxTokens)
+        }
         val resp = try {
             transport.post(config.endpoint(), headers, body, config.timeoutSec * 1000)
         } catch (e: IOException) {
@@ -161,16 +190,94 @@ class LlmClient(private val transport: HttpTransport = UrlHttpTransport(), priva
         val root = try { json.parseToJsonElement(resp.body).jsonObject } catch (e: Exception) {
             throw LlmException("响应不是 JSON", resp.code, retryable = true)
         }
+        return when (config.protocol) {
+            LlmProtocol.OPENAI -> parseOpenAi(root, resp.code, model, t0, maxTokens)
+            LlmProtocol.ANTHROPIC -> parseAnthropic(root, resp.code, model, t0, maxTokens)
+        }
+    }
+
+    private fun openAiBody(config: LlmConfig, messages: List<Pair<String, String>>, model: String, maxTokens: Int): String = buildJsonObject {
+        put("model", model)
+        put("temperature", config.temperature.toDouble())
+        put("max_tokens", maxTokens)
+        // 智谱 GLM 默认带思考：长生成时 reasoning 会把 max_tokens 用光导致 content 为空（2026-12-19 模拟器复现 out=5400 正文空）；只对智谱域名关闭
+        if (config.endpoint().contains("bigmodel.cn") || config.endpoint().contains("z.ai")) put("thinking", buildJsonObject { put("type", "disabled") })
+        put("messages", buildJsonArray {
+            messages.forEach { (role, content) -> add(buildJsonObject { put("role", role); put("content", content) }) }
+        })
+    }.toString()
+
+    /** Anthropic Messages：system 提到顶层；只认 user/assistant，其他角色按 user，连续同角色合并成一条。 */
+    private fun anthropicBody(config: LlmConfig, messages: List<Pair<String, String>>, model: String, maxTokens: Int): String = buildJsonObject {
+        put("model", model)
+        put("max_tokens", maxTokens)
+        put("temperature", config.temperature.toDouble())
+        val system = messages.filter { it.first == "system" }.joinToString("\n\n") { it.second }
+        if (system.isNotBlank()) put("system", system)
+        val merged = ArrayList<Pair<String, StringBuilder>>()
+        messages.filter { it.first != "system" }.forEach { (role, content) ->
+            val r = if (role == "assistant") "assistant" else "user"
+            val last = merged.lastOrNull()
+            if (last != null && last.first == r) last.second.append("\n\n").append(content) else merged += r to StringBuilder(content)
+        }
+        put("messages", buildJsonArray { merged.forEach { (r, sb) -> add(buildJsonObject { put("role", r); put("content", sb.toString()) }) } })
+    }.toString()
+
+    /** 拉取服务商模型列表（用户 2026-12-20：能拉就别让用户手填模型名）。OpenAI 兼容：GET <base>/models；Anthropic：GET <base>/v1/models。 */
+    suspend fun listModels(config: LlmConfig): List<String> = withContext(Dispatchers.IO) {
+        val headers = authHeaders(config)
+        headers.putAll(config.headers)
+        val base = config.baseUrl.trim().trimEnd('/')
+        val url = when (config.protocol) {
+            LlmProtocol.OPENAI -> base + "/models"
+            LlmProtocol.ANTHROPIC -> base + "/v1/models?limit=1000"
+        }
+        val resp = try {
+            transport.get(url, headers, config.timeoutSec.coerceAtLeast(10) * 1000)
+        } catch (e: IOException) {
+            throw LlmException("网络错误：" + redact(e.message), retryable = true)
+        }
+        if (resp.code !in 200..299) {
+            throw LlmException("HTTP " + resp.code + " " + redact(resp.body.take(200)), resp.code, resp.code == 408 || resp.code == 429 || resp.code >= 500)
+        }
+        // OpenAI / Anthropic 都是 {"data":[{"id":...}]}；个别服务商直接回数组
+        val root = try { json.parseToJsonElement(resp.body) } catch (e: Exception) {
+            throw LlmException("响应不是 JSON", resp.code, retryable = true)
+        }
+        val arr = (root as? JsonObject)?.get("data") as? JsonArray ?: root as? JsonArray
+        val ids = arr.orEmpty().mapNotNull { el ->
+            (el as? JsonObject)?.get("id")?.let { runCatching { it.jsonPrimitive.content }.getOrNull() }?.takeIf { it.isNotBlank() }
+        }.distinct().sorted()
+        if (ids.isEmpty()) throw LlmException("服务商没有返回模型列表（可能不支持拉取，请手填模型名）", resp.code, retryable = false)
+        ids
+    }
+
+    private fun parseOpenAi(root: JsonObject, code: Int, model: String, t0: Long, maxTokens: Int): LlmReply {
         val choice = root["choices"]?.jsonArray?.getOrNull(0)?.let { runCatching { it.jsonObject }.getOrNull() }
         val content = choice?.get("message")?.let { runCatching { it.jsonObject }.getOrNull() }?.get("content")
             ?.let { runCatching { it.jsonPrimitive.content }.getOrNull() }
-            ?: throw LlmException("响应缺少 choices[0].message.content", resp.code, retryable = false)
+            ?: throw LlmException("响应缺少 choices[0].message.content", code, retryable = false)
         val finish = choice?.get("finish_reason")?.let { runCatching { it.jsonPrimitive.content }.getOrNull() } ?: ""
-        if (content.isBlank() && finish == "length") throw LlmException("输出被 max_tokens=$maxTokens 截断，模型没有写出正文（finish_reason=length）", resp.code, retryable = true, truncated = true)
+        if (content.isBlank() && finish == "length") throw LlmException("输出被 max_tokens=$maxTokens 截断，模型没有写出正文（finish_reason=length）", code, retryable = true, truncated = true)
         val usage = runCatching { root["usage"]?.jsonObject }.getOrNull()
         fun tok(k: String) = usage?.get(k)?.let { runCatching { it.jsonPrimitive.content.toIntOrNull() }.getOrNull() } ?: 0
         val got = root["model"]?.let { runCatching { it.jsonPrimitive.content }.getOrNull() } ?: model
         return LlmReply(content, got, tok("prompt_tokens"), tok("completion_tokens"), System.currentTimeMillis() - t0)
+    }
+
+    /** Anthropic Messages 响应：content[] 里的 text 块拼起来；stop_reason=max_tokens 且无正文 = 截断。 */
+    private fun parseAnthropic(root: JsonObject, code: Int, model: String, t0: Long, maxTokens: Int): LlmReply {
+        fun str(el: JsonElement?): String? = el?.let { runCatching { it.jsonPrimitive.content }.getOrNull() }
+        val content = root["content"]?.let { runCatching { it.jsonArray }.getOrNull() }.orEmpty()
+            .filter { (it as? JsonObject)?.get("type")?.let { t -> str(t) } == "text" }
+            .joinToString("") { (it as? JsonObject)?.get("text")?.let { t -> str(t) } ?: "" }
+        val stop = str(root["stop_reason"]) ?: ""
+        if (content.isBlank() && stop == "max_tokens") throw LlmException("输出被 max_tokens=$maxTokens 截断，模型没有写出正文（stop_reason=max_tokens）", code, retryable = true, truncated = true)
+        if (content.isBlank()) throw LlmException("响应缺少 content[].text", code, retryable = false)
+        val usage = runCatching { root["usage"]?.jsonObject }.getOrNull()
+        fun tok(k: String) = usage?.get(k)?.let { runCatching { it.jsonPrimitive.content.toIntOrNull() }.getOrNull() } ?: 0
+        val got = str(root["model"]) ?: model
+        return LlmReply(content, got, tok("input_tokens"), tok("output_tokens"), System.currentTimeMillis() - t0)
     }
 
     private fun parseJson(text: String): JsonElement? {

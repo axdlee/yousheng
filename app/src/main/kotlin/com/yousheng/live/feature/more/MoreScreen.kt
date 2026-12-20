@@ -48,6 +48,7 @@ fun MoreScreen(
     onOpenDiagnostics: () -> Unit,
     onOpenData: () -> Unit,
     onOpenProbe: () -> Unit,
+    onOpenOnboarding: () -> Unit = {},
     onTab: (RootTab) -> Unit = {},
 ) {
     YsScaffold(
@@ -80,6 +81,7 @@ fun MoreScreen(
                 Entry(Icons.Outlined.ManageAccounts, "运行诊断", onOpenDiagnostics),
                 Entry(Icons.Outlined.Storage, "数据管理", onOpenData),
                 Entry(Icons.Outlined.Science, "阶段 00 探针", onOpenProbe),
+                Entry(Icons.Outlined.AutoAwesome, "使用引导", onOpenOnboarding),
             ))
         }
     }
@@ -91,8 +93,8 @@ private fun TileGrid(entries: List<Entry>) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         entries.chunked(2).forEach { pair ->
             Row(Modifier, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                // 落单的最后一格占满整行，比留半行空位更整齐
                 pair.forEach { e -> YsEntryTile(e.icon, e.label, e.open, Modifier.weight(1f)) }
-                if (pair.size == 1) androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
             }
         }
     }

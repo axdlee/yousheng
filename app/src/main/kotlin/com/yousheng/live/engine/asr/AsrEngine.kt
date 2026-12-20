@@ -3,10 +3,11 @@ package com.yousheng.live.engine.asr
 import android.content.Context
 import android.util.Log
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
+import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
 import com.yousheng.live.probe.audio.WavIo
 import com.yousheng.live.probe.model.ModelStore
 
-/** 离线 ASR 抽象：按住说话是「松手后整句识别」，不需要流式；换模型只换实现类（POC-08 定稿）。 */
+/** 离线 ASR 抽象：按住说话是「松手后整句识别」，不需要流式；换模型只换配置工厂（POC-08 定稿 Paraformer-Small）。 */
 interface AsrEngine {
     val isLoaded: Boolean
     fun load(): Boolean
@@ -14,23 +15,28 @@ interface AsrEngine {
     fun release()
 }
 
-/** SenseVoiceSmall int8（sherpa-onnx）。POC-04 实测：6 条口令 CER 0、平均 RTF 0.062、加载 1.5 s、常驻约 230 MB（一加 Ace 3，2 线程）。 */
-class SenseVoiceAsrEngine(private val context: Context, var numThreads: Int = 2) : AsrEngine {
+/** sherpa-onnx 离线识别器封装：SenseVoice / Paraformer 共用，只差模型目录与配置。 */
+open class OfflineAsrEngine(
+    private val context: Context,
+    private val label: String,
+    private val config: (Context, Int) -> OfflineRecognizerConfig?,
+    var numThreads: Int = 2,
+) : AsrEngine {
     private var recognizer: OfflineRecognizer? = null
     override val isLoaded: Boolean get() = recognizer != null
 
     @Synchronized
     override fun load(): Boolean {
         if (recognizer != null) return true
-        val config = ModelStore.senseVoiceConfig(context, numThreads)
-            ?: run { Log.i(TAG, "模型文件缺失，请先 scripts/push-models.sh"); return false }
+        val cfg = config(context, numThreads)
+            ?: run { Log.i(TAG, "[$label] 模型文件缺失，请先 scripts/push-models.sh"); return false }
         return try {
             val t0 = System.nanoTime()
-            recognizer = OfflineRecognizer(null, config)
-            Log.i(TAG, "模型加载成功 threads=" + numThreads + " loadMs=" + (System.nanoTime() - t0) / 1_000_000)
+            recognizer = OfflineRecognizer(null, cfg)
+            Log.i(TAG, "[$label] 模型加载成功 threads=" + numThreads + " loadMs=" + (System.nanoTime() - t0) / 1_000_000)
             true
         } catch (e: Throwable) {
-            Log.e(TAG, "模型加载失败", e)
+            Log.e(TAG, "[$label] 模型加载失败", e)
             false
         }
     }
@@ -47,7 +53,7 @@ class SenseVoiceAsrEngine(private val context: Context, var numThreads: Int = 2)
             stream.release()
             text
         } catch (e: Throwable) {
-            Log.e(TAG, "识别失败", e)
+            Log.e(TAG, "[$label] 识别失败", e)
             ""
         }
     }
@@ -56,8 +62,16 @@ class SenseVoiceAsrEngine(private val context: Context, var numThreads: Int = 2)
     override fun release() {
         recognizer?.release()
         recognizer = null
-        Log.i(TAG, "模型已释放")
+        Log.i(TAG, "[$label] 模型已释放")
     }
 
     companion object { private const val TAG = "YS/ASR" }
 }
+
+/** Paraformer-Small int8（POC-08 真机定稿，一加 Ace 3，2 线程，135 条指令）：行为正确 114/135、文本精确 112/135、CER 0.037、单句 40 ms、RTF 0.03、常驻约 370 MB。 */
+class ParaformerAsrEngine(context: Context, numThreads: Int = 2) :
+    OfflineAsrEngine(context, "paraformer", { c, t -> ModelStore.paraformerConfig(c, t) }, numThreads)
+
+/** SenseVoice-Small int8（ADR 0005 原选型）：行为正确 114/135 但文本精确 104/135、CER 0.066、常驻约 540 MB，且每句带「。」；保留为缺 Paraformer 模型时的回退。 */
+class SenseVoiceAsrEngine(context: Context, numThreads: Int = 2) :
+    OfflineAsrEngine(context, "sensevoice", { c, t -> ModelStore.senseVoiceConfig(c, t) }, numThreads)

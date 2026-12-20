@@ -158,12 +158,15 @@ object ModelStore {
             numThreads = numThreads,
             debug = false,
             provider = "cpu",
+            // 热词编码需要建模单元；为空时 sherpa-onnx 在 native 层直接 exit(-1)（真机 22:55 实测）。中文按字切最稳。
+            modelingUnit = "cjkchar",
         )
         val hot = hotwordsFile?.takeIf { it.exists() && it.length() > 0 }
         return com.k2fsa.sherpa.onnx.OnlineRecognizerConfig(
             featConfig = com.k2fsa.sherpa.onnx.FeatureConfig(sampleRate = 16000, featureDim = 80),
             modelConfig = model,
-            decodingMethod = "greedy_search",
+            // 带热词时 sherpa-onnx 只接受 modified_beam_search（greedy_search 会拒绝创建识别器，真机 22:53 实测）
+            decodingMethod = if (hot != null) "modified_beam_search" else "greedy_search",
             hotwordsFile = hot?.absolutePath ?: "",
             hotwordsScore = if (hot != null) 1.5f else 0f,
         )

@@ -5,6 +5,9 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.yousheng.live.core.data.AppGraph
+import com.yousheng.live.engine.ai.ContentSpec
+import com.yousheng.live.engine.ai.LlmClient
+import com.yousheng.live.engine.ai.LlmConfig
 import com.yousheng.live.core.data.ImportRow
 import com.yousheng.live.core.data.MaterialRepository
 import com.yousheng.live.core.model.ApplyMode
@@ -26,6 +29,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -41,12 +45,14 @@ data class MaterialFilter(
     val favoriteOnly: Boolean = false,
     val pinnedOnly: Boolean = false,
     val unreviewedOnly: Boolean = false,
+    val sketchOnly: Boolean = false,
     val trash: Boolean = false,
 )
 
 data class MaterialListState(
     val items: List<Material> = emptyList(),
     val liveTotal: Int = 0,
+    val sketchTotal: Int = 0,
     val trashTotal: Int = 0,
     val allTags: List<String> = emptyList(),
     val categories: Map<String, String> = emptyMap(),
@@ -72,6 +78,9 @@ class MaterialViewModel(private val repo: MaterialRepository) : ViewModel() {
         .mapLatest { (all, blocked, f) -> buildState(all, blocked, f) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), MaterialListState())
 
+    /** 「待讲解」= 只有原文/简注、还没被写成节目稿的素材（简注不直接播，见 ContentSpec） */
+    private fun pendingTalk(m: Material): Boolean = ContentSpec.isSketch(m) && "已讲解" !in m.tagList
+
     private suspend fun buildState(all: List<Material>, blocked: List<BlockedMaterial>, f: MaterialFilter): MaterialListState {
         val live = all.filter { it.deletedAt == null }
         val hits = if (f.query.isBlank()) null else repo.search(f.query).toSet()
@@ -83,16 +92,64 @@ class MaterialViewModel(private val repo: MaterialRepository) : ViewModel() {
                 (f.origins.isEmpty() || m.origin in f.origins) &&
                 (f.tags.isEmpty() || m.tagList.any { it in f.tags }) &&
                 (!f.favoriteOnly || m.favorite) && (!f.pinnedOnly || m.pinned) &&
-                (!f.unreviewedOnly || m.reviewStatus != ReviewStatus.APPROVED)
+                (!f.unreviewedOnly || m.reviewStatus != ReviewStatus.APPROVED) &&
+                (!f.sketchOnly || pendingTalk(m))
         }.sortedWith(compareByDescending<Material> { it.pinned }.thenByDescending { it.createdAt })
         return MaterialListState(
-            items = items, liveTotal = live.size, trashTotal = all.size - live.size,
+            items = items, liveTotal = live.size, sketchTotal = live.count { pendingTalk(it) }, trashTotal = all.size - live.size,
             allTags = (live + pool).flatMap { it.tagList }.distinct().sorted(), categories = categories,
             blocked = blocked.associateBy { it.materialId }, loading = false,
         )
     }
 
     fun setFilter(transform: (MaterialFilter) -> MaterialFilter) { filter.value = transform(filter.value) }
+
+    // ---- 就地 AI：把简注写成节目稿（列表批量 / 编辑器单条），与创作室、服务补货走同一条 ContentDirector 链路 ----
+    private val _aiBusy = MutableStateFlow(false)
+    val aiBusy: StateFlow<Boolean> = _aiBusy.asStateFlow()
+    private val _aiMsg = MutableStateFlow<String?>(null)
+    val aiMsg: StateFlow<String?> = _aiMsg.asStateFlow()
+    private val _styles = MutableStateFlow<List<String>>(emptyList())
+    val styles: StateFlow<List<String>> = _styles.asStateFlow()
+    val autoReview: StateFlow<Boolean> = AppGraph.settings.settings.map { it.aiAutoReview }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+
+    fun loadStyles() = viewModelScope.launch { _styles.value = AppGraph.db.knowledgeDao().confirmed().filter { it.category == "style" }.map { it.title } }
+
+    private suspend fun aiConfig(): LlmConfig {
+        val cfg = AppGraph.settings.llmConfig()
+        if (!cfg.isConfigured) _message.emit("还没配置 AI：更多 → AI 设置")
+        return cfg
+    }
+
+    /** 批量：当前栏目（null = 全部讲解类栏目）各写 count 条；产物按「自动入库」设置进未审核或直接入库 */
+    fun aiExplain(categoryId: String?, count: Int, styleName: String?) = viewModelScope.launch {
+        if (_aiBusy.value) return@launch
+        val cfg = aiConfig(); if (!cfg.isConfigured) return@launch
+        val names = repo.categories().associate { it.id to it.name }
+        val cats = categoryId?.let { listOf(it) } ?: names.keys.filter { it in ContentSpec.interpretive }
+        _aiBusy.value = true; _aiMsg.value = "正在写成节目稿，每条约一分钟…"
+        var ok = 0
+        val failed = ArrayList<String>()
+        for (c in cats) {
+            val r = AppGraph.director.rewrite(categoryId = c, limit = count, config = cfg, autoReview = autoReview.value, styleName = styleName, onlySketches = true)
+            r.onSuccess { ok += it.items.size }.onFailure { if (it.message?.contains("没有需要讲解") != true) failed += names[c] + "：" + LlmClient.redact(it.message ?: "失败") }
+        }
+        _aiMsg.value = (if (ok > 0) "已写成 " + ok + " 条节目稿" + (if (autoReview.value) "，已入库" else "，在「未审核」里确认后开播") else "没有需要讲解的素材") +
+            (if (failed.isNotEmpty()) "；" + failed.joinToString("，") else "")
+        _aiBusy.value = false
+    }
+
+    /** 编辑器单条：以当前这条为底稿起草节目稿，只回填编辑器，保存与否由用户决定 */
+    fun aiDraft(styleName: String?) = viewModelScope.launch {
+        val src = _editor.value.material ?: return@launch
+        if (_aiBusy.value) return@launch
+        val cfg = aiConfig(); if (!cfg.isConfigured) return@launch
+        _aiBusy.value = true
+        runCatching { AppGraph.director.draftFrom(src, cfg, styleName) }
+            .onSuccess { d -> _editor.value = _editor.value.copy(material = d); _message.emit("已写成节目稿，改一改再保存") }
+            .onFailure { _message.emit("AI 没写出来：" + LlmClient.redact(it.message ?: "失败")) }
+        _aiBusy.value = false
+    }
     fun setQuery(q: String) = setFilter { it.copy(query = q) }
     fun toggleSelect(id: String) { selection.value = if (id in selection.value) selection.value - id else selection.value + id }
     fun selectAllVisible() { selection.value = list.value.items.map { it.id }.toSet() }
@@ -108,7 +165,15 @@ class MaterialViewModel(private val repo: MaterialRepository) : ViewModel() {
         _message.emit("已更新 " + ids.size + " 条素材的标签")
     }
 
+    fun batchMove(categoryId: String) = viewModelScope.launch {
+        val ids = selection.value.toList()
+        repo.setCategory(ids, categoryId)
+        selection.value = emptySet()
+        _message.emit("已把 " + ids.size + " 条素材移到新栏目")
+    }
+
     fun deleteSelected() = viewModelScope.launch {
+
         val n = selection.value.size
         repo.delete(selection.value.toList())
         selection.value = emptySet()

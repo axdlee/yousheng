@@ -1,0 +1,66 @@
+# 模拟器全页走查：python3 tools/testing/walk.py --serial emulator-5554 --out docs/testing/evidence/<日期>/emu-walk --script tools/testing/pages.walk
+# 依赖自动化定位文案（见 skills/yousheng-ui-design）；改文案时同步改这里
+launch
+shot=home
+tap=更多
+shot=more
+tap=AI 创作室
+shot=studio
+back
+tap=主播知识库
+shot=knowledge
+back
+tap=播放历史
+shot=history
+back
+tap=音乐中心
+shot=music
+back
+tap=主播设定
+shot=profile
+back
+tap=音色管理
+shot=voices
+tap=克隆
+shot=clone-sheet
+back
+back
+tap=语音控制
+shot=voice-settings
+scroll
+shot=voice-settings-lower
+back
+tap=智能偏好
+shot=preference
+back
+tap=遥控
+shot=remote
+back
+tap=AI 设置
+shot=ai-settings
+back
+tap=运行诊断
+shot=diagnostics
+back
+tap=数据管理
+shot=data
+back
+tap=阶段 00 探针
+shot=probe
+back
+back
+tap=方案
+shot=plans
+tap=编辑
+shot=plan-editor
+back
+back
+tap=素材
+shot=materials
+tap=随机抽取 3 条试听
+wait=2500
+shot=materials-preview
+back
+scroll
+shot=materials-lower
+back

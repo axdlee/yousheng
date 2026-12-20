@@ -1,0 +1,12 @@
+launch
+tap=更多
+tap=运行诊断
+assert=CPU —
+shot=diagnostics-v3
+back
+back
+tap=素材
+scroll
+scroll
+shot=materials-bottom-v3
+back

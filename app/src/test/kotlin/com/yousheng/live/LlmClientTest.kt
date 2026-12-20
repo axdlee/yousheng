@@ -5,6 +5,7 @@ import com.yousheng.live.engine.ai.HttpTransport
 import com.yousheng.live.engine.ai.LlmClient
 import com.yousheng.live.engine.ai.LlmConfig
 import com.yousheng.live.engine.ai.LlmException
+import com.yousheng.live.engine.ai.LlmProtocol
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -19,9 +20,15 @@ import org.junit.Test
 class LlmClientTest {
     private class Scripted(val responses: MutableList<() -> HttpTransport.Response>) : HttpTransport {
         val calls = ArrayList<Pair<String, String>>()
+        val sentHeaders = ArrayList<Map<String, String>>()
+        val gets = ArrayList<Pair<String, Map<String, String>>>()
         override fun post(url: String, headers: Map<String, String>, body: String, timeoutMs: Int): HttpTransport.Response {
-            calls += url to body
+            calls += url to body; sentHeaders += headers
             return responses.removeAt(0)()
+        }
+        override fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpTransport.Response {
+            gets += url to headers
+            return HttpTransport.Response(200, """{"object":"list","data":[{"id":"b-model"},{"id":"a-model"},{"id":"a-model"}]}""")
         }
     }
 

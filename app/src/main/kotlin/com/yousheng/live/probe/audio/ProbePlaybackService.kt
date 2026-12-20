@@ -184,6 +184,7 @@ class ProbePlaybackService : MediaSessionService() {
         musicPlayer.prepare()
 
         mediaSession = MediaSession.Builder(this, speechPlayer)
+            .setId("probe")
             .setSessionActivity(
                 PendingIntent.getActivity(
                     this, 0, Intent(this, MainActivity::class.java),

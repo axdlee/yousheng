@@ -8,7 +8,9 @@ import com.yousheng.live.engine.ai.ContentGenerator
 import com.yousheng.live.engine.ai.LlmClient
 import com.yousheng.live.engine.ai.UrlHttpTransport
 import com.yousheng.live.engine.asr.AsrEngine
+import com.yousheng.live.engine.asr.ParaformerAsrEngine
 import com.yousheng.live.engine.asr.SenseVoiceAsrEngine
+import com.yousheng.live.probe.model.ModelStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -29,7 +31,8 @@ object AppGraph {
     lateinit var appCtx: Context
         private set
     /** 离线 ASR（按住说话用）：模型约 230 MB 常驻，由语音设置决定是否预加载/释放。 */
-    val asr: AsrEngine by lazy { SenseVoiceAsrEngine(appCtx) }
+    /** POC-08 真机定稿：Paraformer-Small 指令识别最准、最快（40 ms/句）、最省内存；设备缺该模型时退回 SenseVoice。 */
+val asr: AsrEngine by lazy { if (ModelStore.paraformerStatus(appCtx).ready) ParaformerAsrEngine(appCtx) else SenseVoiceAsrEngine(appCtx) }
     /** LLM 客户端与内容导演：无状态/轻量，首次使用时创建。 */
     val llmClient: LlmClient by lazy { LlmClient(UrlHttpTransport()) }
     val director: ContentDirector by lazy { ContentDirector(db, materials, ContentGenerator(llmClient)) }
@@ -66,6 +69,8 @@ object AppGraph {
                 db.seedDao().importSeed(SeedData.categories, SeedData.materials, SeedData.plans, emptyList(), SeedData.music,
                     db.categoryDao(), db.materialDao(), db.planDao(), db.voiceProfileDao(), db.musicAssetDao())
             }
+            // 内置底乐库按 id 幂等同步（老库升级也拿到新曲），并清掉早期合成版「小筑底乐」
+            BuiltinMusic.sync(db)
             // ADR 0008：Kokoro 已移除，清掉旧版本种下的 Kokoro 音色行
             db.voiceProfileDao().deleteKokoro()
             // 解读风格默认库：只在还没有任何 style 条目时种入，用户改过就不再覆盖

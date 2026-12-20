@@ -73,6 +73,34 @@ description: 有声小筑（YouSheng）的 UI 设计规范与 Compose 实现约�
 
 ## 启动图标与原生行为层（2026-12-19）
 - 启动图标 = 候选 c：`design/assets/icon-cand-c.png`（GPT Image：纯黑 #0E0E10 底 + 单色金圆盘 + 负空间火焰 + 一道声波）。改图先换这张源图，再在项目根用 DSH runtime python 跑 `scripts/make-launcher-icon.py`，它会重写 `mipmap-*dpi/ic_launcher_foreground.png`（108dp 画布主体占 62%）、`ic_launcher.png`（圆角 18%）/`ic_launcher_round.png`；`mipmap-anydpi-v26/ic_launcher*.xml` 的 foreground 与 monochrome 都指 `@mipmap/ic_launcher_foreground`。不要再手放 `drawable-nodpi/ic_launcher_foreground.png`。
+- `YsNavigationBar` 必须不透明（surface 实色）：设计稿的 backdrop-filter 模糊 Compose 没有零成本等价物，半透明会让标签墙文字透底显鬼影（走查第 31 条）。「更多」页 2 列网格落单的最后一格占满整行，不留半行空位。
 - 「原生感」平台层已做：NavDisplay 滑入/滑出 + 预测性返回过渡（MainActivity）；`YsPill` 有界水波纹；首页播放钮 LongPress 触感、底部四根页切页 TextHandleMove 触感（`YsNavigationBar` 内置）。
 - `YsField` 的 `modifier` 只作用于外层 Column（可以传 `weight`）；输入框本体固定 `fillMaxWidth`，别再把同一个 modifier 复用到输入框上（曾导致首页指令框 0 高不可见）。
 - 底部弹层（试听/克隆）一律 `rememberModalBottomSheetState(skipPartiallyExpanded = true)`，按钮不能藏在半屏之下。
+
+
+## 浮窗与首页快捷键（2026-12-19 真机修订）
+- 浮窗按钮（下一条 / 我要说 / 风格 / 纯音乐 / 底乐 / 焕新 / 按住说话条）一律用 `LinearLayout(horizontal, gravity=CENTER)` 放 ImageView + TextView，整体居中。**禁止** TextView + `setCompoundDrawablesRelative` + `gravity=CENTER`：compound drawable 固定在 View 左边缘，文字单独居中，真机上图标与文字「分家」（走查第 27 条）。
+- 按住说话条三态：空闲「按住说话 · 上滑取消」金底；录音中文字让位给 28 根电平波形、朱红描边；直播 App 占麦时（`PttController.silenced`）灰底「直播占麦中 · 按住重试」。整条可按（触摸监听在容器上）。
+- 设置页「按住说话」开关真正生效：关闭时说话条隐藏、浮球长按不录音；默认开启（POC-02 已验证不抢直播麦）。
+- 首页头部右侧有「显示浮窗 / 隐藏浮窗」快捷键（`YsBrandHeader(actions=…)`，36dp 圆角方块，激活时金底墨图标，图标 `Icons.Outlined.PictureInPictureAlt`）；未授权时直接跳系统浮窗授权页，返回后自动显示。自动化定位文案：`显示浮窗` / `隐藏浮窗`。
+
+
+## 说明文字按需（2026-12-20，用户反馈：页面像说明书、网页感）
+- 页面不再铺成段解释。每页/每张卡最多一行副标题；解释性文字放进标题旁的 `YsHelpTip(text)`（18dp「?」圆钮，点开 DropdownMenu，最宽 264dp，contentDescription「说明」）；`YsSectionLabel(..., help=…)` 与 `YsRow(..., help=…)` 自带同款入口。页头级的说明用 `YsBrandHeader(…, actions = { YsHelpTip(…) })` 或 `YsScaffold(actions = …)`，不要把「?」单独放进列表第一项或卡片第一行。
+- 首页：音量卡标题右「?」（人声/底乐含义）、内容卡标题后「?」（库存/自动补货/过热暂停）；素材页 AI 卡副标题只放范围「全库 N 条待讲解」，说明进面板。
+- 长表单（编辑器、设置）的操作反馈走 `SnackbarHost`，不要写在表单最底下（会被屏幕外吞掉）。
+- 自动化定位：说明入口统一 contentDescription「说明」，一页可能多个，脚本要点就先缩小范围或用坐标。
+
+## 首页「接下来」队列卡（2026-12-20）
+- 位置：内容卡之后、方案胶囊之前；只在播讲中（sessionId 非空且 phase 不是 IDLE/STOPPED）显示，队列空时整卡不画。
+- 内容：`YsCard` 标题「接下来」+ 右侧「队列 N 条 · 按方案自动排」labelSmall；最多 5 行 = 金色序号 + 标题（音乐段「只听音乐」/ 留白段「留白」/ 其它素材标题）+ 副行「栏目 · 状态」（已就绪 / 合成中 / 合成失败 / 待合成）+ 右侧计划分钟数。
+- 自动化文案：「接下来」可 assert；开始后至少等 9 s 再下滑两屏（卡片在第三屏）。
+
+## 首次引导页（2026-12-20）
+- 设计稿 `design/onboarding.html`（档案步）与 `design/onboarding-init.html`（初始化步）；Compose：`feature/onboarding/OnboardingScreen.kt`。
+- 骨架：`YsScaffold(title = WELCOME 时空否则「首次设置」, onBack 仅非欢迎步)` → `WizardBar`（3dp 五段金条，AI/档案/初始化 分别亮 1/2/3 段）→ `StepHeader`（kicker「第 N 步 · 共 5 步」labelSmall 金 + 宋体 26sp 标题 + bodyMedium 副文 onSurfaceVariant）→ 步骤内容 → 底部按钮行。
+- 按钮：主行动 `YsPrimaryButton`（开始设置 / 保存，下一步 / AI 帮我整理 / 就用这个，下一步 / 完成，开始使用），次行动 `YsSecondaryButton`（手动填写 / 上一步）或文字按钮（先逛逛 / 先跳过）；运行中主钮文案改「整理中…」/「正在生成…」并禁用。
+- 初始化清单项：`Row` = 20dp 状态点（等待：金 35% 描边空心圆；进行中：16dp CircularProgressIndicator 金；完成：金底 ✓ 墨色；失败：Danger 底 –）+ 标题 titleMedium + 说明 bodySmall onSurfaceVariant + 右侧状态字 labelMedium（等待 / 进行中 / 完成 / 跳过）；项间 `HorizontalDivider(0x33FFFFFF)`；整张清单放在一张 `YsCard` 里，不卡片套卡片。
+- 结果反馈一律就地文本（测试连接成功 = primary 金、失败 = Danger），不用 Toast。
+- 首页「开播前准备」卡只在 AI 未配置或档案为空时出现；两项都就绪时不占位。

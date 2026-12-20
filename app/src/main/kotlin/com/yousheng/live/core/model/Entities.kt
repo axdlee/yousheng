@@ -16,7 +16,32 @@ data class Category(
     val builtin: Boolean = true,
     /** 冷却天数（PRD 推荐：普通 7 天、经典 1 天）；库存不足时放宽而不是生成伪内容。 */
     val cooldownDays: Int = 7,
-)
+    // —— 栏目规则（PRD「每个分类可定义」）：空串 = 沿用引擎按栏目类型的默认值；生成提示词与底乐选曲会读取这些字段 ——
+    /** 内容目的，如「让观众学会一个打磨小常识」 */
+    val purpose: String = "",
+    /** 默认长度，如「500-900」字 */
+    val defaultLength: String = "",
+    /** 语气 */
+    val tone: String = "",
+    /** 语速 */
+    val pace: String = "",
+    /** 音色提示 */
+    val voiceHint: String = "",
+    /** 音乐提示（底乐选曲用，如「古风」） */
+    val musicHint: String = "",
+    /** 原创比例，如「7 成原创、3 成引用」 */
+    val originalRatio: String = "",
+    /** 事实规则，如「不编价格与承诺」 */
+    val factRule: String = "",
+    /** 禁止内容 */
+    val forbidden: String = "",
+    /** 示例 */
+    val example: String = "",
+) {
+    /** 规则里是否有任何一项被用户定义过 */
+    val hasRules: Boolean get() = listOf(purpose, defaultLength, tone, pace, voiceHint, musicHint, originalRatio, factRule, forbidden, example).any { it.isNotBlank() }
+}
+
 
 /**
  * 素材：一条可播内容。字段按 PRD F-10 全量定义，阶段 01 只填必需字段，其余留空以免后续迁移改表。

@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.MicNone
 import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.RecordVoiceOver
@@ -54,6 +55,8 @@ import com.yousheng.live.engine.tts.TtsParams
 import com.yousheng.live.engine.tts.PcmDecoder
 import com.yousheng.live.engine.tts.TtsVoice
 import com.yousheng.live.engine.tts.ZipVoiceTtsEngine
+import com.yousheng.live.engine.model.ModelImporter
+import com.yousheng.live.engine.model.ModelPackage
 import com.yousheng.live.engine.command.Command
 import com.yousheng.live.core.model.CommandAction
 import com.yousheng.live.core.model.CommandSource
@@ -93,6 +96,10 @@ class VoiceSettingsViewModel(private val settings: SettingsRepository) : ViewMod
 
     val cloud = settings.cloudTts.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), CloudTtsConfig("", ""))
     val cloudMsg = MutableStateFlow("")
+    val importing = MutableStateFlow(false)
+    val importMsg = MutableStateFlow<String?>(null)
+    /** 模型文件变化后让页面重新计算就绪状态 */
+    val modelTick = MutableStateFlow(0)
     /** 服务商 voice/list 返回的克隆音色（硅基流动：speech:xxx:...） */
     val customVoices = MutableStateFlow<List<TtsVoice>>(emptyList())
 
@@ -138,6 +145,18 @@ class VoiceSettingsViewModel(private val settings: SettingsRepository) : ViewMod
     fun setEnabled(on: Boolean) = viewModelScope.launch { settings.setPttEnabled(on) }
     fun setMaxSeconds(n: Int) = viewModelScope.launch { settings.setPttMaxSeconds(n) }
     fun setKeepAsr(on: Boolean) = viewModelScope.launch { settings.setPttKeepAsr(on) }
+    /** 从 zip 导入模型包（PRD 音色中心「模型下载导入校验」），文件放对位置后由各引擎的 modelStatus 口径校验 */
+    fun importModel(context: Context, uri: Uri, pkg: ModelPackage?) = viewModelScope.launch {
+        importing.value = true; importMsg.value = null
+        try {
+            val r = withContext(Dispatchers.IO) { ModelImporter.import(context, uri, pkg) }
+            importMsg.value = if (r.ok) "已导入「" + r.pkg.title + "」：" + r.fileCount + " 个文件，" + (r.bytes / 1_048_576) + " MB，校验通过"
+            else "已写入 " + r.fileCount + " 个文件，但「" + r.pkg.title + "」还缺：" + r.missing.joinToString("、")
+        } catch (e: Exception) {
+            importMsg.value = "导入失败：" + (e.message ?: e.javaClass.simpleName)
+        } finally { importing.value = false; modelTick.value++ }
+    }
+
     fun preload() = viewModelScope.launch { withContext(Dispatchers.IO) { asrLoaded.value = AppGraph.asr.load() } }
     fun release() = viewModelScope.launch { withContext(Dispatchers.IO) { AppGraph.asr.release(); asrLoaded.value = false } }
 
@@ -201,36 +220,34 @@ fun VoiceSettingsScreen(onBack: () -> Unit, onOpenVoices: () -> Unit = {}, vm: V
         onBack = onBack,
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
+        val importing by vm.importing.collectAsState()
+        val importMsg by vm.importMsg.collectAsState()
+        val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let { vm.importModel(context.applicationContext, it, null) } }
         YsScrollColumn(padding) {
-            YsSectionLabel("播讲引擎")
+            YsSectionLabel("播讲引擎", help = "云端 CosyVoice2 优先（音质好、延迟低）；没配 Key、云端失败或选「只用本地」时由本地 ZipVoice-Distill INT8 兜底（零样本克隆，音色来自导入的参考音频 + 参考文本，离线可用）；两者都不可用时底乐垫场。")
             YsCard {
-                Text(
-                    "本地 ZipVoice-Distill INT8 是主引擎：零样本克隆，音色来自你导入的参考音频 + 一字不差的参考文本，不依赖网络。云端 CosyVoice2 作兜底：本地失败、模型缺失或机身较热时自动接管；两者都不可用时底乐垫场。",
-                    style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant,
-                )
                 Text("引擎选择", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("auto" to "自动（本地优先）", "zipvoice" to "只用本地 ZipVoice", "cloud" to "只用云端").forEach { (k, label) ->
+                    listOf("auto" to "自动（云端优先）", "zipvoice" to "只用本地 ZipVoice", "cloud" to "只用云端").forEach { (k, label) ->
                         YsPill(text = label, selected = settings.ttsEngine == k, onClick = { vm.setTtsEngine(k) })
                     }
                 }
-                val (zdir, zmissing) = remember { ZipVoiceTtsEngine.modelStatus(context) }
+                val modelTick by vm.modelTick.collectAsState()  // 直接读 .value 不会触发重组，状态行会停在导入前的旧文案
+    val (zdir, zmissing) = remember(modelTick) { ZipVoiceTtsEngine.modelStatus(context) }
                 Hairline()
                 StatusRow(if (zmissing.isEmpty()) "本地模型就绪 · " + zdir.name else "本地模型缺失 · " + zmissing.joinToString("、"), zmissing.isEmpty())
                 Text(zdir.absolutePath, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
                 Hairline()
-                YsRow(title = "音色管理与克隆", icon = Icons.Outlined.RecordVoiceOver, subtitle = "本地音色 = 3–12 秒参考音频 + 一字不差的参考文本；云端预设只能云端用，可借声音到本地", onClick = onOpenVoices)
+                ImportModelRow(vm, importing, importMsg) { importLauncher.launch(arrayOf("*/*")) }
+                Hairline()
+                YsRow(title = "音色管理与克隆", icon = Icons.Outlined.RecordVoiceOver, help = "本地音色 = 3–12 秒参考音频 + 一字不差的参考文本；云端预设只能云端用，可借声音到本地", onClick = onOpenVoices)
             }
-            YsSectionLabel("云端 TTS（兜底 / 可选）")
+            YsSectionLabel("云端 TTS", help = "兜底 / 可选。OpenAI 兼容 /audio/speech 接口，默认硅基流动 CosyVoice2（8 个预设音色，支持克隆）；「自动」时云端优先（本地克隆音色先本地），「只用云端」未配置或失败时底乐垫场。MOSS-TTSD 只能用克隆音色：先在服务商控制台用参考音频创建，再「拉取克隆音色」。")
             YsCard {
                 val cloud by vm.cloud.collectAsState()
                 val custom by vm.customVoices.collectAsState()
                 val msg by vm.cloudMsg.collectAsState()
                 var keyText by remember { mutableStateOf("") }
-                Text(
-                    "OpenAI 兼容 /audio/speech 接口，默认硅基流动 CosyVoice2（8 个预设音色，支持克隆音色）。引擎选「自动」时本地失败 / 机身较热才走云端；选「只用云端」则全部由云端出声，未配置或请求失败时底乐垫场。",
-                    style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant,
-                )
                 if (!cloud.isConfigured) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("还没有账号？", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
                     TextAction("注册硅基流动（邀请码 kIXS1Gw6）", { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://cloud.siliconflow.cn/i/kIXS1Gw6"))) })
@@ -247,7 +264,6 @@ fun VoiceSettingsScreen(onBack: () -> Unit, onOpenVoices: () -> Unit = {}, vm: V
                         YsPill(text = label, selected = cloud.model == m, onClick = { vm.setCloudModel(m) })
                     }
                 }
-                if (cloud.model == CloudTtsConfig.MODEL_MOSS_TTSD) Text("CosyVoice2 有 8 个预设音色（Anna、Bella、David…）；MOSS-TTSD 只用克隆音色（quanjie / dong1 / leijun 已验证可用），它的预设音色名尚未核实，别选。", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                 Text("音色（预设 + 克隆）", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     CloudTtsEngine.presetVoices(cloud.model).forEach { v -> YsPill(text = v.displayName, selected = cloud.voice == v.ref, onClick = { vm.setCloudVoice(v.ref!!) }) }
@@ -259,19 +275,18 @@ fun VoiceSettingsScreen(onBack: () -> Unit, onOpenVoices: () -> Unit = {}, vm: V
                 }
                 if (msg.isNotBlank()) Text(msg, style = MaterialTheme.typography.bodyMedium, color = if (msg.startsWith("成功") || msg.startsWith("已") || msg.startsWith("API")) cs.primary else cs.onSurfaceVariant)
             }
-            YsSectionLabel("浮窗权限")
+            YsSectionLabel("浮窗权限", help = "不授权浮窗时，首页与通知栏仍可完整操作")
             YsCard {
                 StatusRow(if (overlayOk) "已授权" else "未授权", overlayOk, action = if (!overlayOk) ({ TextAction("去授权", { overlayLauncher.launch(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + context.packageName))) }) }) else null)
                 YsPrimaryButton(if (floating) "隐藏浮窗" else if (overlayOk) "显示浮窗" else "去授权并显示浮窗", onClick = {
                     if (overlayOk) FloatingWindow.toggle(context) else overlayLauncher.launch(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + context.packageName)))
                 })
-                Text("不授权浮窗时，首页与通知栏仍可完整操作", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
             }
             YsSectionLabel("麦克风权限")
             YsCard {
                 StatusRow(if (micOk) "已授权" else "未授权", micOk, action = if (!micOk) ({ TextAction("去授权", { micLauncher.launch(Manifest.permission.RECORD_AUDIO) }) }) else null)
                 Column(Modifier.fillMaxWidth()) {
-                    YsSwitchRow("按住说话", "默认关闭：需 POC-02 真机确认与直播麦克风不冲突后再开；直播时优先触屏 / 通知操作", checked = ptt.enabled, onChange = { vm.setEnabled(it) })
+                    YsSwitchRow("按住说话", help = "不会抢直播 App 的麦克风；直播 App 占麦时系统会静音本应用的录音，浮窗会提示「直播占麦中」，此时用按钮 / 通知操作。关闭后浮窗不显示说话条", checked = ptt.enabled, onChange = { vm.setEnabled(it) })
                     Hairline()
                     Column(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
                         Text("单次最长", style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium))
@@ -281,16 +296,21 @@ fun VoiceSettingsScreen(onBack: () -> Unit, onOpenVoices: () -> Unit = {}, vm: V
                         }
                     }
                     Hairline()
-                    YsSwitchRow("识别后保留 ASR 常驻", "关：松手识别完即释放（省约 230 MB，下次多等 1.5 s）；开：直播期间更快", checked = ptt.keepAsrLoaded, onChange = { vm.setKeepAsr(it) })
+                    YsSwitchRow("识别后保留 ASR 常驻", help = "关：松手识别完即释放（省约 230 MB，下次多等 1.5 s）；开：直播期间更快", checked = ptt.keepAsrLoaded, onChange = { vm.setKeepAsr(it) })
                 }
             }
             YsSectionLabel("离线 ASR")
             YsCard {
-                val sense = remember { ModelStore.senseVoiceStatus(context) }
-                Text("SenseVoiceSmall int8：" + (if (sense.ready) "模型就绪 " + sense.name else "缺失 " + sense.missing.joinToString()), style = MaterialTheme.typography.bodyMedium, color = if (sense.ready) cs.primary else cs.error)
+                val modelTick by vm.modelTick.collectAsState()
+    val para = remember(modelTick) { ModelStore.paraformerStatus(context) }
+                val sense = remember(modelTick) { ModelStore.senseVoiceStatus(context) }
+                // POC-08 定稿：Paraformer-Small 为主，SenseVoice 只作回退；两行各报各的模型状态
+                Text("Paraformer-Small int8（主）：" + (if (para.ready) "模型就绪 " + para.name else "缺失 " + para.missing.joinToString()), style = MaterialTheme.typography.bodyMedium, color = if (para.ready) cs.primary else cs.error)
+                Text("SenseVoiceSmall int8（回退）：" + (if (sense.ready) "模型就绪" else "缺失 " + sense.missing.joinToString()), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(if (asrLoaded) "已加载" else "未加载", style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium), modifier = Modifier.weight(1f))
-                    YsSecondaryButton("预加载", onClick = { vm.preload() }, enabled = sense.ready)
+                    YsSecondaryButton("导入 zip", onClick = { importLauncher.launch(arrayOf("*/*")) }, enabled = !importing)
+                    YsSecondaryButton("预加载", onClick = { vm.preload() }, enabled = para.ready || sense.ready)
                     YsSecondaryButton("释放", onClick = { vm.release() })
                 }
             }
@@ -299,7 +319,7 @@ fun VoiceSettingsScreen(onBack: () -> Unit, onOpenVoices: () -> Unit = {}, vm: V
                 YsPrimaryButton("录 2 秒并检查", onClick = { if (micOk) vm.runCheck(context.applicationContext) }, enabled = micOk)
                 Text(check, style = MaterialTheme.typography.bodyMedium, color = if (check.startsWith("录音失败")) cs.error else cs.onSurfaceVariant)
             }
-            YsSectionLabel("快捷命令（本地解析，离线可用）")
+            YsSectionLabel("快捷命令", help = "本地解析，离线可用；按住说话时说出这些话即可控制播放")
             YsCard {
                 Text(
                     "暂停 / 继续 / 下一条 / 我来说两句 / 停止陪伴\n" +
@@ -325,3 +345,16 @@ private fun StatusRow(text: String, ok: Boolean, action: (@Composable () -> Unit
 /** 行间发丝线（设计稿 .sw / .it 的 border-bottom） */
 @Composable
 private fun Hairline() = HorizontalDivider(color = LineSubtle, thickness = 1.dp)
+
+/** 模型包导入入口 + 结果文案（TTS / ASR 共用同一个 launcher，按 zip 内容自动识别是哪个包） */
+@Composable
+private fun ImportModelRow(vm: VoiceSettingsViewModel, importing: Boolean, importMsg: String?, onImport: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    YsRow(
+        title = if (importing) "正在导入模型包…" else "导入模型包（zip）",
+        icon = Icons.Outlined.FileDownload,
+        help = "电脑上把模型目录压缩成 zip，传到手机后在这里选它；zip 顶层目录名需为 zipvoice-distill-int8 或 sherpa-onnx-… 的模型目录名，导入后自动校验",
+        onClick = onImport, enabled = !importing,
+    )
+    importMsg?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = if (it.startsWith("已导入")) cs.primary else cs.error) }
+}

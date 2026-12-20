@@ -62,12 +62,17 @@ class XAsrEngine(private val context: Context) {
                 val end = minOf(i + chunk, pcm.size)
                 val piece = pcm.copyOfRange(i, end)
                 stream.acceptWaveform(WavIo.toFloat(piece), 16000)
-                rec.decode(stream)
+                // 必须等 isReady 再 decode：流式 Transducer 按模型 chunk 取帧，帧不够时 decode 会在 native 层
+                // 打印「0 + 61 > 47」后直接 exit(-1) 杀掉整个进程（2026-12-19 真机 POC-08 首跑实测）
+                while (rec.isReady(stream)) rec.decode(stream)
                 onPartial?.invoke(i / chunk, rec.getResult(stream).text)
                 i = end
             }
+            // 结尾补 1 秒静音：该模型按 480 ms chunk 出字，不补的话最后一个 chunk 不会被解码，
+            // 「声音小一点」只剩「声音小」（Mac 上同一模型实测：补 0.5 s 仍少一字，补 1 s 六条全对）
+            stream.acceptWaveform(FloatArray(16000), 16000)
             stream.inputFinished()
-            rec.decode(stream)
+            while (rec.isReady(stream)) rec.decode(stream)
             val text = rec.getResult(stream).text
             stream.release()
             val wallMs = (System.nanoTime() - t0) / 1_000_000

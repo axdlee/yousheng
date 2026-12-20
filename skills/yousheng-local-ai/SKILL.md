@@ -91,3 +91,17 @@ description: 有声小筑端侧 AI 的选型结论与实测数据：TTS 内置 C
 - 模拟器数据（M4 宿主实跑）：就绪 1.8–2.9 s，整条素材 rtf 0.76–0.86；3 GB AVD 合成峰值 RSS 1.4 GB 会被杀 → AVD 已调 6 GB。真机数据待补（POC-09 记录 `6）。
 - **英文参考文本会失控**（2026-12-19 Mac 复现：生成 70 s / 3.3 GB；中文参考正常；目标文本含英文单词正常）：参考音频与参考文本都用中文；引擎已在校验层拒绝（合成前 + 导入时）并加输出时长保险。
 - sherpa-onnx 2.0.4 回调：`generateWithConfigAndCallback(text, gc) { _ -> if (cancel) 0 else 1 }`，返回 0 停止、1 继续。
+
+## 2026-12-19 22:10 ZipVoice 真机复核 → 云端优先（ADR 0010 修订，详见 docs/testing/阶段00-真机测试记录.md「ZipVoice 真机复核」）
+- Ace 3（8 Gen 2）本地 ZipVoice int8 4 线程 4 步：12–17 s 诗词 RTF 1.56 → 2.50（温控 1→3 被压频），PSS 198 → 750 MB，温控 2 分钟内 0→3；**不能做直播主引擎**。云端 CosyVoice2 同机同时段 RTF 0.10–0.27、输出 24 kHz。
+- 用户听感：坏克隆「小雅」整段电磁音（参考音频是带 12 kHz 哨音的 POC-07 试听样本，零样本克隆连哨音一起复刻）；模型自带示例参考合成干净但 int8 + Vocos 仍有轻微底噪。SenseVoice 回环证明不是乱码。
+- 现行策略：`ttsEngine=auto` = 音色家族优先（云端音色先云端、本地克隆先本地），无固定音色时云端优先（已配 Key）；本地只在没 Key / 云端失败冷却 / 「只用本地」时用。双人对话第二音色跨家族时各段用各自引擎。
+- 参考音频卫生：导入/借声音链路用 `PcmDecoder.resample`（512 相位 × 63 阶汉明窗 sinc，阻带 > 50 dB）；参考必须干净（无哨音、无 ffmpeg 流式头、峰 ≤ -3 dB）；最省事来源是音色页「借云端预设声音」（云端念 REFERENCE_SCRIPT → 导入）。
+- 真机无线 adb 只有 mDNS serial（含空格括号），脚本用 ANDROID_SERIAL；UI 自动化用 /tmp/ysphone.mjs（uiautomator dump 解析 + tapLabel）。
+
+## 2026-12-19 23:08 POC-08 真机定稿 → 生产 ASR = Paraformer-Small int8（ADR 0005 修订）
+- 数据（一加 Ace 3，2 线程，135 条指令）：Paraformer-Small 行为正确 114/135、文本精确 112/135、CER 0.037、40 ms/句、加载后 PSS 366–394 MB；SenseVoice 114 / 104 / 0.066 / 67–107 ms / 534–565 MB；X-ASR-480ms 热词关→开 98→102 / 85→91 / 0.094→0.083 / 233–277 ms。
+- 代码：`engine/asr/AsrEngine.kt` = 接口 + `OfflineAsrEngine(context, label, config 工厂, numThreads)` + `ParaformerAsrEngine`（主，`ModelStore.paraformerConfig`）/ `SenseVoiceAsrEngine`（回退）；`AppGraph.asr` 按 `ModelStore.paraformerStatus(appCtx).ready` 选择。探针里另有独立的 `probe/asr/SenseVoiceAsrEngine`（open，带 SystemMonitor 的 LoadResult/AsrResult）与 `ParaformerAsrEngine`/`XAsrEngine`，两者不要混用。
+- X-ASR 不采用：热词必须 `modified_beam_search` + `modelingUnit="cjkchar"`（否则 native exit(-1)）；流式 Transducer 只能在 `isReady` 后 `decode`，结尾要补 1 s 静音；热词对栏目名无效（词表缺字「堂」）。
+- 解析器：`LocalCommandParser.normalize` 现在去首尾标点（SenseVoice 每句带「。」曾让整句 matches 规则失配，90→114）。探针评分口径改为「行为正确」（CONFIRM / NONE / MULTI 元期望按语义判定）。
+- 剩余差距在解析器（阶段 04 待修）：「换成<栏目/方案名>」被当音色名 SET_VOICE；「少讲…多讲…」丢分句；控制类多句只执行第一句；屏蔽句部分措辞落到「没有做任何更改」。
