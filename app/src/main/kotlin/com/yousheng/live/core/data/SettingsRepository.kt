@@ -35,7 +35,7 @@ data class Settings(
     val voiceVolume: Float = 0.75f,
     val musicVolume: Float = 0.20f,
     val autogen: Boolean = true,
-    val aiAutoReview: Boolean = false,
+    val aiAutoReview: Boolean = true,
     val aiRatio: Float = 0.5f,
     /** 双人对话第二音色（空=不用双人） */
     val duoVoiceId: String = "",
@@ -54,13 +54,17 @@ data class Settings(
     val profile: BroadcasterProfile = BroadcasterProfile.DEFAULT,
     /** 首次引导是否已完成（含「先逛逛」）；false 时启动进引导页 */
     val onboarded: Boolean = false,
+    /** 多音字消歧（ADR 0015）：内置同音替换规则的开关；用户自定义规则始终生效 */
+    val polyphoneFix: Boolean = true,
+    /** 用户自定义多音字规则，JSON [{from,to}]，见 PolyphoneFixer */
+    val polyphoneRules: String = "[]",
 )
 
 /** 语音控制（F-20）：PTT 默认关闭，直到 POC-02 真机确认与直播麦克风不冲突；单次录音默认 30 秒（V1.2）。 */
 data class PttSettings(val enabled: Boolean = true, val maxSeconds: Int = 30, val keepAsrLoaded: Boolean = false)
 
-/** AI 编导偏好（F-12）：自动审核开启时 AI 原创经模型二次审核通过后直接入库可播，否则进「未审核」。 */
-data class AiSettings(val autoReview: Boolean = false)
+/** AI 编导偏好（F-12）：自动入库开启时 AI 生成的内容直接入库可播（默认开，用户 12-20），否则进「未审核」等人工确认。 */
+data class AiSettings(val autoReview: Boolean = true)
 
 class SettingsRepository(private val context: Context, private val secrets: SecretStore = KeystoreSecretStore()) {
     private object K {
@@ -83,6 +87,8 @@ class SettingsRepository(private val context: Context, private val secrets: Secr
         val craftStage = stringPreferencesKey("craft_stage")
         val profile = stringPreferencesKey("broadcaster_profile")
         val onboarded = booleanPreferencesKey("onboarded")
+        val polyphoneFix = booleanPreferencesKey("polyphone_fix")
+        val polyphoneRules = stringPreferencesKey("polyphone_rules")
         val llmBaseUrl = stringPreferencesKey("llm_base_url")
         val llmPath = stringPreferencesKey("llm_path")
         val llmProtocol = stringPreferencesKey("llm_protocol")
@@ -112,7 +118,7 @@ class SettingsRepository(private val context: Context, private val secrets: Secr
             voiceVolume = p[K.voiceVolume] ?: 0.75f,
             musicVolume = p[K.musicVolume] ?: 0.20f,
             autogen = p[K.autogen] ?: true,
-            aiAutoReview = p[K.aiAutoReview] ?: false,
+            aiAutoReview = p[K.aiAutoReview] ?: true,
             aiRatio = p[K.aiRatio] ?: 0.5f,
             duoVoiceId = p[K.duoVoiceId] ?: "",
             voiceMode = p[K.voiceMode] ?: "fixed",
@@ -123,6 +129,8 @@ class SettingsRepository(private val context: Context, private val secrets: Secr
             craftStage = p[K.craftStage] ?: CraftStage.SELECT.key,
             profile = BroadcasterProfile.decode(p[K.profile]),
             onboarded = p[K.onboarded] ?: false,
+            polyphoneFix = p[K.polyphoneFix] ?: true,
+            polyphoneRules = p[K.polyphoneRules] ?: "[]",
         )
     }
 
@@ -169,13 +177,16 @@ class SettingsRepository(private val context: Context, private val secrets: Secr
 
     // ---------------------------------------------------------------- AI 编导（F-12）
 
-    val aiSettings: Flow<AiSettings> = context.dataStore.data.map { AiSettings(autoReview = it[K.aiAutoReview] ?: false) }
+    val aiSettings: Flow<AiSettings> = context.dataStore.data.map { AiSettings(autoReview = it[K.aiAutoReview] ?: true) }
     suspend fun setAutoReview(on: Boolean) = context.dataStore.edit { it[K.aiAutoReview] = on }
 
 val pttSettings: Flow<PttSettings> = context.dataStore.data.map { PttSettings(it[K.pttEnabled] ?: true, it[K.pttMaxSeconds] ?: 30, it[K.pttKeepAsr] ?: false) }
 suspend fun setPttEnabled(on: Boolean) = context.dataStore.edit { it[K.pttEnabled] = on }
 suspend fun setPttMaxSeconds(n: Int) = context.dataStore.edit { it[K.pttMaxSeconds] = n.coerceIn(5, 60) }
 suspend fun setPttKeepAsr(on: Boolean) = context.dataStore.edit { it[K.pttKeepAsr] = on }
+
+suspend fun setPolyphoneFix(on: Boolean) = context.dataStore.edit { it[K.polyphoneFix] = on }
+suspend fun setPolyphoneRules(json: String) = context.dataStore.edit { it[K.polyphoneRules] = json }
 
     private val headersJson = Json { ignoreUnknownKeys = true }
     private fun decodeHeaders(s: String?): Map<String, String> = runCatching {

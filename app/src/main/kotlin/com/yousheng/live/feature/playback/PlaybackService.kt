@@ -63,6 +63,7 @@ import com.yousheng.live.engine.scheduler.Step
 import com.yousheng.live.engine.tts.CloudTtsConfig
 import com.yousheng.live.engine.tts.CloudTtsEngine
 import com.yousheng.live.engine.tts.PcmDecoder
+import com.yousheng.live.engine.tts.PolyphoneFixer
 import com.yousheng.live.engine.tts.SoundScriptRenderer
 import com.yousheng.live.engine.tts.SpeechPart
 import com.yousheng.live.engine.tts.TtsCapabilities
@@ -838,6 +839,19 @@ class PlaybackService : MediaSessionService() {
         return VoiceProfile(id = fv.id, engineId = eng.id, modelVersion = eng.modelVersion, speakerId = fv.speakerId, displayName = fv.displayName, tags = "zh", builtin = true)
     }
 
+    /** 用户多音字规则的解析缓存：规则 JSON 不变就不重复反序列化 */
+    @Volatile private var polyRulesKey: String? = null
+    @Volatile private var polyRules: List<PolyphoneFixer.Rule> = emptyList()
+
+    /** 送给 TTS 的文本：多音字消歧只改朗读文本，不动素材、不进提示词（ADR 0015） */
+    private fun spoken(text: String): String {
+        val s = settings
+        if (s.polyphoneRules != polyRulesKey) { polyRulesKey = s.polyphoneRules; polyRules = PolyphoneFixer.decode(s.polyphoneRules) }
+        val out = PolyphoneFixer.apply(text, s.polyphoneFix, polyRules)
+        if (out != text) Log.i("YS/TTS", "多音字消歧：" + text + " → " + out)
+        return out
+    }
+
     private suspend fun synthesizeWith(eng: TtsEngine, mat: Material): AudioCache? {
         val fixed = voice?.let { voiceFor(it, eng) } ?: eng.listVoices().firstOrNull()?.let { fv ->
             VoiceProfile(id = fv.id, engineId = eng.id, modelVersion = eng.modelVersion, speakerId = fv.speakerId, displayName = fv.displayName, tags = "zh", builtin = true)
@@ -872,8 +886,14 @@ class PlaybackService : MediaSessionService() {
         val t0 = System.currentTimeMillis()
         // 角色分配在合成前一次算好（并行时首段角色即主播）
         val roleVoices = parts.map { part ->
-            if (duo != null && part.role != null) { if (mainRole == null) mainRole = part.role; if (part.role == mainRole) v else duo } else v
+            when {
+                duo == null || part.role == null -> v
+                // 叙事稿切出来的引号对白固定用第二音色（旁白一直是主音色，不存在「第一个角色=主播」的推断）
+                part.role == SoundScriptRenderer.DIALOGUE_ROLE -> duo
+                else -> { if (mainRole == null) mainRole = part.role; if (part.role == mainRole) v else duo }
+            }
         }
+        if (duo != null && parts.any { it.role != null }) Log.i("YS/TTS", "双人对话 segments=" + parts.size + " 主音色=" + v.displayName + " 第二音色=" + duo.displayName + " 对白段=" + parts.count { it.role == SoundScriptRenderer.DIALOGUE_ROLE })
         val rawRate = intArrayOf(0)
         /** 合成一段并重采样到引擎输出率；失败返回 null。第二音色那段用它自己家族的引擎。 */
         suspend fun synthPart(i: Int): ShortArray? {
@@ -882,7 +902,7 @@ class PlaybackService : MediaSessionService() {
             val tmp = File(tmpDir, mat.id + "_" + i + ".wav")
             val pp = partParams(roleVoice, pe.capabilities())
             val r = try {
-                pe.synthesize(part.text, TtsParams(roleVoice.speakerId, ((plan?.speed ?: 1f) * roleVoice.speed * part.speedScale).coerceIn(0.6f, 1.5f), emotion = pp.first, instruction = pp.second), tmp)
+                pe.synthesize(spoken(part.text), TtsParams(roleVoice.speakerId, ((plan?.speed ?: 1f) * roleVoice.speed * part.speedScale).coerceIn(0.6f, 1.5f), emotion = pp.first, instruction = pp.second), tmp)
             } catch (e: com.yousheng.live.engine.tts.TtsException) {
                 if (e.message != "已取消") Log.e(TAG, "合成失败 " + mat.title + ": " + e.message); null
             } catch (e: Exception) {
@@ -1641,7 +1661,7 @@ class PlaybackService : MediaSessionService() {
             val pv = eng.listVoices().firstOrNull { it.id == pv0.id }?.let { fv -> pv0.copy(speakerId = fv.speakerId) } ?: pv0
             val pp = partParams(v)
             var err = "试听合成失败，请看运行诊断日志"
-            val r = try { eng.synthesize(text.trim(), TtsParams(pv.speakerId, pv.speed, emotion = pp.first, instruction = pp.second), out) }
+            val r = try { eng.synthesize(spoken(text.trim()), TtsParams(pv.speakerId, pv.speed, emotion = pp.first, instruction = pp.second), out) }
             catch (e: com.yousheng.live.engine.tts.TtsException) { Log.e(TAG, "试听合成失败: " + e); err = e.message ?: err; null }
             catch (e: Exception) { Log.e(TAG, "试听合成失败: " + e); null }
                 ?: run { if (resumeAfter) scope.launch { resume() }; return CommandStatus.FAILED to err }

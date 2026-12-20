@@ -276,4 +276,19 @@ class SchedulerTest {
         assertEquals(2, s2.item.segmentIndex)
         assertTrue(s2.events.contains(ScheduleEvent.SegmentChanged(0, 2)))
     }
+
+
+    @Test
+    fun 稿子时段与当前不符时排后_但不会停播() {
+        val afternoon = mat("a1", "a", 1).copy(speechText = "下午三点多，外头下起了小雨，咱们慢慢聊。")
+        val night = mat("a2", "a", 2).copy(speechText = "晚上好，灯先点上，今天说说竹篾。")
+        val segs = listOf(ProgramSegment(id = "a1", categoryId = "a", value = 1))
+        val st = ScheduleState.of(plan(), segs)
+        val pool = MaterialPool(mapOf("a" to listOf(afternoon, night), "b" to listOf()))
+        assertEquals("a2", (scheduler.next(st, pool, now, "s", 0, minuteOfDay = 22 * 60) as Step.Next).item.materialId)
+        assertEquals("a1", (scheduler.next(st, pool, now, "s", 0, minuteOfDay = 15 * 60) as Step.Next).item.materialId)
+        // 只有时段不符的稿子：照常播，缓存不动
+        val only = MaterialPool(mapOf("a" to listOf(afternoon), "b" to listOf()))
+        assertEquals("a1", (scheduler.next(st, only, now, "s", 0, minuteOfDay = 22 * 60) as Step.Next).item.materialId)
+    }
 }

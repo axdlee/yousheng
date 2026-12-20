@@ -6,7 +6,9 @@ import com.yousheng.live.engine.ai.LlmClient
 import com.yousheng.live.engine.ai.LlmConfig
 import com.yousheng.live.engine.ai.LlmException
 import com.yousheng.live.engine.ai.LlmProtocol
+import com.yousheng.live.engine.ai.JsonSalvage
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -163,5 +165,49 @@ class LlmClientTest {
         val r = LlmClient(t, 1).chat(cfg, listOf("user" to "hi"), "test") { logs += it }
         assertEquals("好了", r.content); assertEquals(2, t.n)
         assertEquals("服务端错误：overloaded sk-***", logs[0].error)
+    }
+
+
+    // ---- 2026-12-20 真机：glm-5.3-flash 3 条讲解稿 7630 token 回了没闭合的 JSON，原先直接判失败 ----
+
+    @Test fun jsonSalvage_keepsWholeItemsAndClosesDanglingStrings() {
+        val items = JsonSalvage.salvage("""前言 {"schemaVersion":1,"items":[{"title":"a","text":"甲"},{"title":"b","text":"乙"},{"title":"c","tex""")!!
+        assertEquals(2, JsonSalvage.countItems(Json.parseToJsonElement(items)))
+        assertEquals("""{"theme":"雨"}""", JsonSalvage.salvage("""{"theme":"雨","reason":"今晚有雨"""))
+        assertEquals(null, JsonSalvage.salvage("""{"a":1}"""))
+        assertTrue(JsonSalvage.looksTruncated("""{"a":["x"}"""))
+        assertFalse(JsonSalvage.looksTruncated("""{"a":["x"]}"""))
+    }
+
+    private fun cutResp(c: String) = finished(c, "length")
+    private fun finished(c: String, reason: String) = { HttpTransport.Response(200, """{"model":"m","choices":[{"message":{"role":"assistant","content":${quote(c)}},"finish_reason":"$reason"}]}""") }
+
+    @Test fun chatJson_salvagesTruncatedItemsWithoutRetry() = runBlocking {
+        val t = Scripted(mutableListOf(cutResp("""{"schemaVersion":1,"items":[{"title":"a","text":"甲"},{"title":"b","text":"乙"},{"title":"c","tex""")))
+        val root = LlmClient(t, 1).chatJson(cfg, "s", "u", "p")
+        assertEquals(2, JsonSalvage.countItems(root))
+        assertEquals(1, t.calls.size)
+    }
+
+    @Test fun chatJson_unsalvageableTruncationDoublesMaxTokensAndRetries() = runBlocking {
+        val t = Scripted(mutableListOf(cutResp("""{"schemaVersion":1,"items":[{"title":"a","text"""), ok("""{"items":[{"title":"ok","text":"好"}]}""")))
+        val root = LlmClient(t, 1).chatJson(cfg, "s", "u", "p", maxOutputTokens = 4000)
+        assertEquals("ok", root.jsonObject["items"]!!.jsonArray[0].jsonObject["title"]!!.jsonPrimitive.content)
+        assertEquals(2, t.calls.size)
+        assertTrue(t.calls[0].second.contains("\"max_tokens\":4000"))
+        assertTrue(t.calls[1].second.contains("\"max_tokens\":8000"))
+    }
+
+    // finish=stop 却没闭合：一条完整的都没有 → 不重试直接失败；有完整的 → 只留完整的，不重试
+    @Test fun chatJson_normalFinishWithNothingCompleteFailsFast() = runBlocking {
+        val t = Scripted(mutableListOf(finished("""{"items":[{"title":"a","text"""", "stop")))
+        try { LlmClient(t, 1).chatJson(cfg, "s", "u", "p"); fail("should throw") } catch (e: LlmException) { assertFalse(e.retryable) }
+        assertEquals(1, t.calls.size)
+    }
+
+    @Test fun chatJson_normalFinishKeepsCompleteItemsOnly() = runBlocking {
+        val t = Scripted(mutableListOf(finished("""{"items":[{"title":"a","text":"甲"},{"title":"b"""", "stop")))
+        assertEquals(1, JsonSalvage.countItems(LlmClient(t, 1).chatJson(cfg, "s", "u", "p")))
+        assertEquals(1, t.calls.size)
     }
 }

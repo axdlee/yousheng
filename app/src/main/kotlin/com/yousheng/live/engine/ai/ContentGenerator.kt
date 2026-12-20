@@ -194,6 +194,7 @@ doubleSpeaker 栏目（双人对话）必须在 segments 里给 speaker（如「
         )
         if (req.styles.isNotEmpty()) sb.append("\n- 解读风格从以下几种里选一种最适合本条素材与时段的，整条保持一致，并把风格名写进 soundScript.delivery.style：\n").append(req.styles.joinToString("\n") { "  · " + it })
         if (req.timeOfDay.isNotBlank()) sb.append("\n- 当前时段：").append(req.timeOfDay).append("。深夜更轻更慢，早上更明快。")
+        sb.append("\n- 稿子会被缓存、在任何时段反复播出：不要写具体钟点、日期和相对时间（「下午三点多」「昨晚」「刚才」「现在是晚上八点」都不要），时间感只用上面的时段词体现，或者干脆不提。")
         if (req.sourceText.isNotBlank()) sb.append("\n- sourceTitle / sourceText 是要解读的原作：忠实原作与作者，不杜撰生平轶事；只产出 1 条基于它的解读式播讲稿，displayText 放原作与出处，factClaims 写明依据；标题自然一点（可用「原作名·聊聊」之类），不要「赏析」二字。")
         return sb.toString()
     }
@@ -219,7 +220,14 @@ doubleSpeaker 栏目（双人对话）必须在 segments 里给 speaker（如「
         val seenHashes = HashSet<String>(exclude)
         val seenSigs = ArrayList<Long>()
         for (m in existing) { m.normalizedHash.let { seenHashes += it }; m.similaritySignature?.toLongOrNull()?.let { seenSigs += it } }
-        for (item in resp.items) {
+        for (item0 in resp.items) {
+            // 入库前抹掉句首的具体钟点（模型偶尔不听话），稿子其余部分不动
+            var item = item0
+            val (soft, strikes) = TimeMention.soften(item.speechText)
+            if (strikes > 0) {
+                AiLog.log("generate:" + req.categoryId + " 去掉具体钟点 " + strikes + " 处：" + item.speechText.take(24))
+                item = item.copy(speechText = soft, segments = item.segments.map { it.copy(text = TimeMention.soften(it.text).first) })
+            }
             val reason = validate(item, req, range, seenHashes, seenSigs)
             if (reason != null) {
                 val name = item.title.ifBlank { item.speechText.take(16) }
@@ -336,7 +344,8 @@ doubleSpeaker 栏目（双人对话）必须在 segments 里给 speaker（如「
         val parts = ArrayList<SoundScriptSegment>()
         if (segments.isEmpty()) parts += SoundScriptSegment.Speech(speech)
         else for (s in segments) {
-            parts += SoundScriptSegment.Speech(s.text.trim())
+            // 保留 speaker：双人对话栏目的角色要靠它用第二音色（2026-12-20 修复：原先丢掉了 speaker，播出来全是主音色）
+            parts += SoundScriptSegment.Speech(s.text.trim(), speaker = s.speaker)
             if (s.pauseAfterMs > 0) parts += SoundScriptSegment.Pause(s.pauseAfterMs)
         }
         return SoundScript(categoryId, "", d.delivery, parts)

@@ -20,7 +20,8 @@ import argparse, os, re, subprocess, sys, time
 
 def adb(serial, *args, text=True, timeout=60):
     cmd = ["adb", "-s", serial, *args]
-    r = subprocess.run(cmd, capture_output=True, text=text, timeout=timeout)
+    # logcat 偶发非 UTF-8 字节（截断的多字节字符），不能让整个走查崩掉
+    r = subprocess.run(cmd, capture_output=True, text=text, errors="replace" if text else None, timeout=timeout)
     return r.stdout if text else r.stdout
 
 def dump(serial):

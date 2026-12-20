@@ -109,7 +109,8 @@ fun VoiceProfileScreen(onBack: () -> Unit, vm: VoiceProfileViewModel = viewModel
     // 禁用的音色单独放最后一组：上面的组与选音色面板只列启用中的
     val enabledEntries = entries.filterNot { it.profile.disabled }
     val disabledEntries = entries.filter { it.profile.disabled }
-    val localReady = remember { ZipVoiceTtsEngine.isModelReady(context) }
+    val bundle by com.yousheng.live.engine.model.BundledModels.progress.collectAsState()
+    val localReady = remember(bundle.running, bundle.finished) { ZipVoiceTtsEngine.isModelReady(context) }
 
     LaunchedEffect(Unit) { vm.message.collect { snackbar.showSnackbar(it) } }
 

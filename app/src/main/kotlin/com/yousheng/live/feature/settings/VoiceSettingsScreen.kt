@@ -53,6 +53,7 @@ import com.yousheng.live.engine.tts.CloudTtsConfig
 import com.yousheng.live.engine.tts.CloudTtsEngine
 import com.yousheng.live.engine.tts.TtsParams
 import com.yousheng.live.engine.tts.PcmDecoder
+import com.yousheng.live.engine.tts.PolyphoneFixer
 import com.yousheng.live.engine.tts.TtsVoice
 import com.yousheng.live.engine.tts.ZipVoiceTtsEngine
 import com.yousheng.live.engine.model.ModelImporter
@@ -183,6 +184,39 @@ class VoiceSettingsViewModel(private val settings: SettingsRepository) : ViewMod
         check.value = r
     }
 
+    // ---------------------------------------------------------------- 多音字消歧（ADR 0015）
+    val polyRules = MutableStateFlow<List<PolyphoneFixer.Rule>>(emptyList())
+    val polyMsg = MutableStateFlow("")
+
+    init { viewModelScope.launch { settings.settings.collect { polyRules.value = PolyphoneFixer.decode(it.polyphoneRules) } } }
+
+    fun setPolyphoneFix(on: Boolean) = viewModelScope.launch { settings.setPolyphoneFix(on) }
+
+    fun addPolyRule(from: String, to: String) {
+        val f = from.trim(); val t = to.trim()
+        polyMsg.value = when {
+            f.isEmpty() || t.isEmpty() -> "原文和替换都要填"
+            f == t -> "原文和替换一样，没有意义"
+            else -> { savePolyRules(polyRules.value.filterNot { it.from == f } + PolyphoneFixer.Rule(f, t)); "已添加「$f」→「$t」，下次合成立刻生效" }
+        }
+    }
+
+    fun removePolyRule(from: String) { savePolyRules(polyRules.value.filterNot { it.from == from }); polyMsg.value = "已删除「$from」" }
+
+    private fun savePolyRules(rules: List<PolyphoneFixer.Rule>) = viewModelScope.launch {
+        settings.setPolyphoneRules(PolyphoneFixer.encode(rules)); polyRules.value = rules
+    }
+
+    /** 用主音色（没设就第一个可用音色）试听一句：走播放服务的正式合成链路，听到的就是多音字处理后的效果 */
+    fun previewPoly(context: Context, text: String) = viewModelScope.launch {
+        val fixed = prefs.value.voiceId
+        val voice = if (fixed.isNotBlank()) fixed else withContext(Dispatchers.IO) { AppGraph.db.voiceProfileDao().allActive().firstOrNull()?.id } ?: ""
+        if (voice.isBlank()) { polyMsg.value = "还没有可用音色：先到「音色管理」设一个主音色"; return@launch }
+        polyMsg.value = "合成中…"
+        val r = PlaybackLink.send(context, Command(CommandAction.PREVIEW, CommandSource.UI, ApplyMode.NOW, mapOf("voiceId" to voice, "text" to text, "force" to "true")))
+        polyMsg.value = r.message
+    }
+
     companion object {
         fun factory() = viewModelFactory { initializer { VoiceSettingsViewModel(AppGraph.settings) } }
     }
@@ -233,9 +267,12 @@ fun VoiceSettingsScreen(onBack: () -> Unit, onOpenVoices: () -> Unit = {}, vm: V
                     }
                 }
                 val modelTick by vm.modelTick.collectAsState()  // 直接读 .value 不会触发重组，状态行会停在导入前的旧文案
-    val (zdir, zmissing) = remember(modelTick) { ZipVoiceTtsEngine.modelStatus(context) }
+                // 正式包内置模型首启在后台释放：释放中显示进度，释放完（running 翻转）重算就绪状态
+                val bundle by com.yousheng.live.engine.model.BundledModels.progress.collectAsState()
+                val (zdir, zmissing) = remember(modelTick, bundle.running, bundle.finished) { ZipVoiceTtsEngine.modelStatus(context) }
                 Hairline()
-                StatusRow(if (zmissing.isEmpty()) "本地模型就绪 · " + zdir.name else "本地模型缺失 · " + zmissing.joinToString("、"), zmissing.isEmpty())
+                if (bundle.running) StatusRow("内置模型释放中 " + bundle.percent + "% · " + bundle.current.substringAfterLast('/'), true)
+                else StatusRow(if (zmissing.isEmpty()) "本地模型就绪 · " + zdir.name + (if (bundle.finished) "（安装包内置）" else "") else "本地模型缺失 · " + zmissing.joinToString("、"), zmissing.isEmpty())
                 Text(zdir.absolutePath, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
                 Hairline()
                 ImportModelRow(vm, importing, importMsg) { importLauncher.launch(arrayOf("*/*")) }
@@ -275,6 +312,8 @@ fun VoiceSettingsScreen(onBack: () -> Unit, onOpenVoices: () -> Unit = {}, vm: V
                 }
                 if (msg.isNotBlank()) Text(msg, style = MaterialTheme.typography.bodyMedium, color = if (msg.startsWith("成功") || msg.startsWith("已") || msg.startsWith("API")) cs.primary else cs.onSurfaceVariant)
             }
+            YsSectionLabel("多音字纠正", help = "TTS 遇到多音字（干燥的干、慢慢地走的地、跑得快的得）可能读错音。开启后把这类字换成只有一种读法的同音字再送 TTS（「干燥→甘燥」「慢慢地→慢慢的」），只改朗读文本，不动素材原文、不改模型、不拖慢生成；内置常见规则可整体关闭，自己加的规则始终生效，换了更强的 TTS 也留着。")
+            PolyphoneCard(vm, settings)
             YsSectionLabel("浮窗权限", help = "不授权浮窗时，首页与通知栏仍可完整操作")
             YsCard {
                 StatusRow(if (overlayOk) "已授权" else "未授权", overlayOk, action = if (!overlayOk) ({ TextAction("去授权", { overlayLauncher.launch(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + context.packageName))) }) }) else null)
@@ -302,8 +341,9 @@ fun VoiceSettingsScreen(onBack: () -> Unit, onOpenVoices: () -> Unit = {}, vm: V
             YsSectionLabel("离线 ASR")
             YsCard {
                 val modelTick by vm.modelTick.collectAsState()
-    val para = remember(modelTick) { ModelStore.paraformerStatus(context) }
-                val sense = remember(modelTick) { ModelStore.senseVoiceStatus(context) }
+                val bundle by com.yousheng.live.engine.model.BundledModels.progress.collectAsState()
+                val para = remember(modelTick, bundle.running, bundle.finished) { ModelStore.paraformerStatus(context) }
+                val sense = remember(modelTick, bundle.running, bundle.finished) { ModelStore.senseVoiceStatus(context) }
                 // POC-08 定稿：Paraformer-Small 为主，SenseVoice 只作回退；两行各报各的模型状态
                 Text("Paraformer-Small int8（主）：" + (if (para.ready) "模型就绪 " + para.name else "缺失 " + para.missing.joinToString()), style = MaterialTheme.typography.bodyMedium, color = if (para.ready) cs.primary else cs.error)
                 Text("SenseVoiceSmall int8（回退）：" + (if (sense.ready) "模型就绪" else "缺失 " + sense.missing.joinToString()), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -357,4 +397,40 @@ private fun ImportModelRow(vm: VoiceSettingsViewModel, importing: Boolean, impor
         onClick = onImport, enabled = !importing,
     )
     importMsg?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = if (it.startsWith("已导入")) cs.primary else cs.error) }
+}
+/** 多音字纠正卡：内置开关 + 用户规则 + 试听一句（显示实际送 TTS 的文本） */
+@Composable
+private fun PolyphoneCard(vm: VoiceSettingsViewModel, settings: com.yousheng.live.core.data.Settings) {
+    val rules by vm.polyRules.collectAsState()
+    val msg by vm.polyMsg.collectAsState()
+    val context = LocalContext.current
+    val cs = MaterialTheme.colorScheme
+    var from by remember { mutableStateOf("") }
+    var to by remember { mutableStateOf("") }
+    var sentence by remember { mutableStateOf("房间很干燥，他慢慢地走着，觉得轻松多了。") }
+    val processed = PolyphoneFixer.apply(sentence, settings.polyphoneFix, rules)
+    YsCard {
+        YsSwitchRow("内置规则", subtitle = "干燥→甘燥、角色→爵色、慢慢地→慢慢的…共 " + PolyphoneFixer.builtinCount + " 条", checked = settings.polyphoneFix, onChange = { vm.setPolyphoneFix(it) })
+        Hairline()
+        Text("自己加规则", style = MaterialTheme.typography.titleSmall, color = cs.onSurface)
+        Text("听到读错的词 → 换成读法唯一的同音字。全局替换、先于内置执行，可覆盖内置规则。", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+        for (r in rules) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Text("「" + r.from + "」→「" + r.to + "」", style = MaterialTheme.typography.bodyMedium, color = cs.onSurface, modifier = Modifier.weight(1f))
+                TextAction("删除", onClick = { vm.removePolyRule(r.from) }, danger = true)
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            YsField(from, onValueChange = { from = it }, placeholder = "原文，如：干燥", modifier = Modifier.weight(1f))
+            YsField(to, onValueChange = { to = it }, placeholder = "同音字，如：甘燥", modifier = Modifier.weight(1f))
+            YsSecondaryButton("添加", onClick = { vm.addPolyRule(from, to); from = ""; to = "" }, enabled = from.isNotBlank() && to.isNotBlank(), fill = false)
+        }
+        Hairline()
+        Text("试听一句（主音色，走正式合成链路）", style = MaterialTheme.typography.titleSmall, color = cs.onSurface)
+        YsField(sentence, onValueChange = { sentence = it }, placeholder = "输入一句话", modifier = Modifier.fillMaxWidth(), singleLine = false, maxLines = 3)
+        Text(if (processed != sentence) "送 TTS：" + processed else "这句话没有需要替换的地方", style = MaterialTheme.typography.bodySmall, color = if (processed != sentence) cs.primary else cs.onSurfaceVariant)
+        Spacer(Modifier.height(4.dp))
+        YsSecondaryButton("试听", onClick = { vm.previewPoly(context, sentence) }, enabled = sentence.isNotBlank())
+        if (msg.isNotBlank()) Text(msg, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+    }
 }

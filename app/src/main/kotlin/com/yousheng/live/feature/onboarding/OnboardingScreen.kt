@@ -236,7 +236,7 @@ private fun InitStep(vm: OnboardingViewModel) {
     val running by vm.initRunning.collectAsState()
     StepHeader(
         "第 4 步 · 共 5 步", "把节目搭起来",
-        "按你的档案一次性准备好栏目、知识库、风格、方案和第一批素材，写好的直接入库可播；之后在「AI 创作室」生成的仍先进「待审核」。",
+        "按你的档案一次性准备好栏目、知识库、风格、方案和第一批素材，写好的直接入库可播；之后 AI 生成的内容也默认直接入库（不想自动入库可在 AI 设置里关掉）。",
     )
     YsCard(contentPadding = 8.dp) {
         items.forEachIndexed { i, item ->
@@ -284,11 +284,12 @@ private fun StatusDot(status: ItemStatus) {
 private fun DoneStep(vm: OnboardingViewModel, onFinish: () -> Unit) {
     StepHeader(
         "第 5 步 · 共 5 步", "选一个声音",
-        "播讲默认走云端 TTS（音质好、延迟低），需要硅基流动的 Key；也能导入本地模型包离线用。这两步现在不做也不影响开始。",
+        if (com.yousheng.live.BuildConfig.BUNDLE_MODELS) "播讲默认走云端 TTS（音质好、延迟低），需要硅基流动的 Key；本地语音模型已随安装包内置，首次启动在后台释放（语音控制页能看进度），没网也能用。云端 Key 现在不填也不影响开始。"
+        else "播讲默认走云端 TTS（音质好、延迟低），需要硅基流动的 Key；也能导入本地模型包离线用。这两步现在不做也不影响开始。",
     )
     YsCard {
         NextRow("云端 TTS Key", "更多 · AI 设置 · 云端 TTS")
-        NextRow("导入本地模型包", "更多 · 语音控制 · 导入模型包（zip）")
+        if (!com.yousheng.live.BuildConfig.BUNDLE_MODELS) NextRow("导入本地模型包", "更多 · 语音控制 · 导入模型包（zip）")
         NextRow("克隆自己的声音", "更多 · 音色管理 · 克隆（录 12 秒）")
     }
     Spacer(Modifier.height(18.dp))

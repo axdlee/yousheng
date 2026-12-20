@@ -65,3 +65,10 @@ description: 一加 Ace 3 真机调试流程（无线 adb、亮屏保活、探�
 - 通知栏：`cmd statusbar expand-notifications` 后 `uiautomator dump` 只列展开态的通知；IMPORTANCE_LOW 通知要先 `input tap 964 1218`（行尾箭头）展开，再用 `/tmp/uitap.py tap=全部取消`；用完 `cmd statusbar collapse`。
 - 验证服务与通知用 `dumpsys activity services <pkg> | grep -E 'AiJobService|isForeground='`、`dumpsys notification --noredact | grep -E 'android.text=String \(AI|id=2005|id=2006'`；作业状态拉库 `run-as … cat databases/yousheng.db(-wal)` 后 `sqlite3 … select status,message from generation_jobs`。
 - Python 内联脚本里正则别用 raw 字符串配双反斜杠（`r'\\d+'` 匹配不到数字），写成文件再执行。
+
+## release 包内置模型验证与拉库坑（2026-12-20）
+
+- 装release 包到模拟器：`adb install -r dist/yousheng-*.apk` → `am start -n com.yousheng.live/.MainActivity`，首启约 7 s 后 logcat 有 `YS/Model 内置模型释放完成`；覆盖安装后再启动应是 `内置模型已就位：373 个文件`。release 包不能 run-as，walk 要加 `--pkg com.yousheng.live`，首启先 tapxy 540,1180 点通知权限 Allow。
+- 拉 Room 库看最新写入：主 db 和 `-wal` 要一起 `exec-out run-as … cat` 到同一个本地目录（同名 -wal），否则只看到旧数据；列名是 `reviewStatus / speechText / createdAt`（驼峰，不是 snake_case）。
+- mock-llm 的 soundScript 必须带全文（真实模型把整篇写进 segments），只给「开场」会让播放器只念两个字；同一 seed 的稿子会被去重拒绝（「与已有内容近似」），换 seed 再生成。
+

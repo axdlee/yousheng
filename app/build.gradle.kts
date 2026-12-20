@@ -13,8 +13,8 @@ android {
     applicationId = "com.yousheng.live"
     minSdk = 31
     targetSdk = 36
-    versionCode = 3
-    versionName = "0.2.1"
+    versionCode = 4
+    versionName = "0.3.0"
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     ndk {
       // 只保留目标手机 ABI（一加 Ace 3 / Ace 3 Pro 均为 arm64）；AGP 9 已移除 packaging.jniLibs.includes
@@ -28,6 +28,8 @@ android {
       applicationIdSuffix = ".debug"
       versionNameSuffix = "-probe"
       isDebuggable = true
+      // 模型打包开关（见下方 ysBundleModels）：debug 默认不带，装机与迭代快
+      buildConfigField("boolean", "BUNDLE_MODELS", "false")
     }
     release {
       // 家庭自用：正式包先用本机 debug keystore 签名，保证可直接安装；日后换正式 keystore 只需在此替换。
@@ -35,8 +37,22 @@ android {
       signingConfig = signingConfigs.getByName("debug")
       isMinifyEnabled = false
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+      // 正式包默认带本地模型：装上就能用，不再单独导入（用户 12-20）
+      buildConfigField("boolean", "BUNDLE_MODELS", "true")
     }
   }
+
+  // 本地模型直接打进 APK（ADR 0016）：app/bundled-models/ 作为 assets 根，文件由 scripts/bundle-models.sh 从 models/ 克隆。
+  // release 默认带（约 +276 MB），debug 默认不带；-PysBundleModels=true|false 对两种构建类型都强制生效。
+  val bundleModelsProp = (findProperty("ysBundleModels") as String?)?.toBoolean()
+  val bundleDir = File(projectDir, "bundled-models")
+  fun requireBundleDir() {
+    if (!File(bundleDir, "models/zipvoice-distill-int8/decoder.int8.onnx").isFile ||
+      !File(bundleDir, "models/sherpa-onnx-paraformer-zh-small-2024-03-09/model.int8.onnx").isFile
+    ) throw GradleException("app/bundled-models 缺少模型文件：先运行 scripts/bundle-models.sh（见 ADR 0016）")
+  }
+  if (bundleModelsProp == true) { requireBundleDir(); sourceSets.getByName("debug").assets.srcDir(bundleDir) }
+  if (bundleModelsProp != false) { requireBundleDir(); sourceSets.getByName("release").assets.srcDir(bundleDir) }
 
   compileOptions {
     sourceCompatibility = JavaVersion.VERSION_21

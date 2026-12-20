@@ -113,7 +113,7 @@ class MaterialViewModel(private val repo: MaterialRepository) : ViewModel() {
     val aiMsg: StateFlow<String?> = _aiMsg.asStateFlow()
     private val _styles = MutableStateFlow<List<String>>(emptyList())
     val styles: StateFlow<List<String>> = _styles.asStateFlow()
-    val autoReview: StateFlow<Boolean> = AppGraph.settings.settings.map { it.aiAutoReview }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+    val autoReview: StateFlow<Boolean> = AppGraph.settings.settings.map { it.aiAutoReview }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
 
     fun loadStyles() = viewModelScope.launch { _styles.value = AppGraph.db.knowledgeDao().confirmed().filter { it.category == "style" }.map { it.title } }
 

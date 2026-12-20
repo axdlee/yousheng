@@ -45,7 +45,7 @@ class StudioViewModel(
     val unreviewed = materials.observeUnreviewed().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val categories = materials.observeCategories().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val configured = settings.llm.map { it.isConfigured }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
-    val autoReview = settings.aiSettings.map { it.autoReview }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+    val autoReview = settings.aiSettings.map { it.autoReview }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
     val callLog = calls.recent(30).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private val dayStart = clock().let { now -> java.util.Calendar.getInstance().apply { timeInMillis = now; set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0); set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0) }.timeInMillis }

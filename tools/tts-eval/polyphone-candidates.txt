@@ -1,0 +1,65 @@
+# 候选搭配：默认目标读法取 pypinyin（多数正确），拿不准的用 词=音节 显式指定（TONE3 数字，轻声 5）
+# 干 gān/gàn（词典单字只有 gàn）
+晒干了=shai4 gan1 le5 水干了=shui3 gan1 le5 汗干了=han4 gan1 le5 衣服干了=yi1 fu2 gan1 le5 干劲=gan4 jin4 干练=gan1 lian4 干将=gan1 jiang4 干将莫邪=gan1 jiang1 mo4 ye2
+饼干=bing3 gan1 干果=gan1 guo3 干草=gan1 cao3 干花=gan1 hua1 干姜=gan1 jiang1 干笋=gan1 sun3 干菜=gan1 cai4 干豆腐=gan1 dou4 fu5 干粉=gan1 fen3 干面=gan1 mian4 干松=gan1 song1 干爽=gan1 shuang3 干透=gan1 tou4 干巴巴=gan1 ba1 ba1 干裂=gan1 lie4 干净=gan1 jing4
+晾干=liang4 gan1 烘干=hong1 gan1 烤干=kao3 gan1 蒸干=zheng1 gan1 煮干=zhu3 gan1 烧干=shao1 gan1 吹干=chui1 gan1 拧干=ning3 gan1 擦干=ca1 gan1 抹干=mo3 gan1 沥干=li4 gan1 阴干=yin1 gan1 冻干=dong4 gan1 焐干=wu4 gan1
+外强中干=wai4 qiang2 zhong1 gan1
+# 地 de（词典单字只有 dì）
+慢慢地=man4 man4 de5 悄悄地=qiao1 qiao1 de5 匆匆地=cong1 cong1 de5 轻轻地=qing1 qing1 de5 静静地=jing4 jing4 de5 渐渐地=jian4 jian4 de5 默默地=mo4 mo4 de5 深深地=shen1 shen1 de5 紧紧地=jin3 jin3 de5 偷偷地=tou1 tou1 de5 暗暗地=an4 an4 de5 轻易地=qing1 yi4 de5 自然地=zi4 ran2 de5 顺手地=shun4 shou3 de5 下意识地=xia4 yi4 shi2 de5 本能地=ben3 neng2 de5 格外地=ge2 wai4 de5 故意地=gu4 yi4 de5 特意地=te4 yi4 de5 认真地=ren4 zhen1 de5 仔细地=zi3 xi4 de5 平静地=ping2 jing4 de5 坦然地=tan3 ran2 de5 随意地=sui2 yi4 de5 不停地=bu4 ting2 de5 断然地=duan4 ran2 de5 幽幽地=you1 you1 de5 怔怔地=zheng4 zheng4 de5 呆呆地=dai1 dai1 de5 狠狠地=hen3 hen3 de5 淡淡地=dan4 dan4 de5 缓缓地=huan3 huan3 de5 微微地=wei1 wei1 de5 好好地=hao3 hao3 de5 远远地=yuan3 yuan3 de5 久久地=jiu3 jiu3 de5 大大地=da4 da4 de5 稍稍地=shao1 shao1 de5 尽量地=jin3 liang4 de5
+地说=de5 shuo1 地走=de5 zou3 地看=de5 kan4 地想=de5 xiang3 地笑=de5 xiao4 地哭=de5 ku1 地问=de5 wen4
+# 得 de（词典单字只有 dé）
+觉得=jue2 de5 记得=ji4 de5 显得=xian3 de5 懂得=dong3 de5 晓得=xiao3 de5 认得=ren4 de5 舍得=she3 de5 懒得=lan3 de5 来得及=lai2 de5 ji2 来不及=lai2 bu4 ji2 跑得快=pao3 de5 kuai4 走得慢=zou3 de5 man4 做得好=zuo4 de5 hao3 写得好=xie3 de5 hao3 吃得多=chi1 de5 duo1 睡得着=shui4 de5 zhao2 睡不着=shui4 bu4 zhao2 看得出=kan4 de5 chu1 看不出来=kan4 bu5 chu1 lai2 说得过去=shuo1 de5 guo4 qu4 说不过去=shuo1 bu4 guo4 qu4 过得去=guo4 de5 qu4 过得来=guo4 de5 lai2 受得了=shou4 de5 liao3 受不了=shou4 bu4 liao3 得意=de2 yi4 心得=xin1 de2 取得=qu3 de2 获得=huo4 de2 得体=de2 ti3 得空=de2 kong4 悠闲自得=you1 xian2 zi4 de2
+# 还 huán
+还书=huan2 shu1 还给=huan2 gei3 还原=huan2 yuan2 还债=huan2 zhai4 归还=gui1 huan2 偿还=chang2 huan2 还手=huan2 shou3 还击=huan2 ji1 还嘴=huan2 zui3 还价=huan2 jia4 还礼=huan2 li3 退还原=huan2 yuan2
+# 重 chóng
+重新=chong2 xin1 重复=chong2 fu4 重新来=chong2 xin1 lai2 重来=chong2 lai2 重逢=chong2 feng2 重温=chong2 wen1 重现=chong2 xian4 重播=chong2 bo1 重申=chong2 shen1 重提=chong2 ti2 重做=chong2 zuo4 重写=chong2 xie3 重叠=chong2 die2 重逢=chong2 feng2 旧地重游=jiu4 di4 chong2 you2 双重=shuang1 chong2 多重=duo1 chong2 重重=chong2 chong2 重庆=chong2 qing4 重阳=chong2 yang2
+# 角 jué / 长 cháng / 行 háng / 乐 yuè / 数 shǔ / 教 jiāo / 觉 jiào / 便 pián / 薄 báo / 削 xuē / 剥 bāo / 血 xuè / 宿 xiǔ / 舍 shè / 载 zài / 兴 xīng
+主角=zhu3 jue2 配角=pei4 jue2 角色=jue2 se4 主角=zhu3 jue2 名角=ming2 jue2 丑角=chou3 jue2 口角=kou3 jue2 角力=jue2 li4 角逐=jue2 zhu2
+长度=chang2 du4 长短=chang2 duan3 长久=chang2 jiu3 长远=chang2 yuan3 长江=chang2 jiang1 长城=chang2 cheng2 长途=chang2 tu2 长寿=chang2 shou4 长久=chang2 jiu3 长篇=chang2 pian1 长夜=chang2 ye4 长年=chang2 nian2 长辈=chang2 bei4 长相=chang2 xiang4 长吁短叹=chang2 xu1 duan3 tan4
+银行=yin2 hang2 行业=hang2 ye4 行家=hang2 jia1 内行=nei4 hang2 外行=wai4 hang2 同行=tong2 hang2 行情=hang2 qing2 行话=hang2 hua4 排行=pai2 hang2 行列=hang2 lie4 一行字=yi1 hang2 zi4 树行子=shu4 hang4 zi5
+音乐=yin1 yue4 乐器=yue4 qi4 乐团=yue4 tuan2 乐曲=yue4 qu3 乐谱=yue4 pu3 奏乐=zou4 yue4 声乐=sheng1 yue4 乐队=yue4 dui4 乐章=yue4 zhang1 管弦乐=guan3 xian2 yue4 乐坛=yue4 tan2
+数一数二=shu3 yi1 shu3 er4 数落=shu3 luo4 数不清=shu3 bu4 qing1 数数=shu3 shu4 数一数=shu3 yi1 shu3 数得上=shu3 de5 shang4 数不过来=shu3 bu4 guo4 lai2 数九=shu3 jiu3 数不胜数=shu3 bu4 sheng4 shu4 屈指可数=qu1 zhi3 ke3 shu3 心中有数=xin1 zhong1 you3 shu4
+教书=jiao1 shu1 教课=jiao1 ke4 教小孩=jiao1 xiao3 hai2 教学生=jiao1 xue2 sheng1 教唱歌=jiao1 chang4 ge1 教画画=jiao1 hua4 hua4 教做=jiao1 zuo4 教你=jiao1 ni3 教我=jiao1 wo3 教他=jiao1 ta1 教她=jiao1 ta1 教大家=jiao1 da4 jia1
+睡觉=shui4 jiao4 午觉=wu3 jiao4 睡一觉=shui4 yi1 jiao4 一觉=yi1 jiao4 睡个好觉=shui4 ge4 hao3 jiao4 觉得=jue2 de5 感觉=gan3 jue2 觉察=jue2 cha2 察觉=cha2 jue2 自觉=zi4 jue2 不知不觉=bu4 zhi1 bu4 jue2
+便宜=pian2 yi5 大腹便便=da4 fu4 pian2 pian2 便便=pian2 pian2
+薄饼=bao2 bing3 薄片=bao2 pian4 薄纸=bao2 zhi3 薄被子=bao2 bei4 zi5 薄地=bao2 de5 薄田=bao2 tian2 薄酒=bao2 jiu3 薄礼=bao2 li3 薄糖=bao2 tang2 薄脆=bao2 cui4 薄饼=bao2 bing3 日薄西山=ri4 bo2 xi1 shan1 薄荷=bo4 he5 单薄=dan1 bo2 刻薄=ke4 bo2 轻薄=qing1 bo2 菲薄=fei1 bo2 厚薄=hou4 bo2 薄雾=bo2 wu4 薄暮=bo2 mu4 薄情=bo2 qing2 微薄=wei1 bo2 薄弱=bo2 ruo4 喷薄=pen1 bo2
+削弱=xue1 ruo4 剥削=bo1 xue1 瘦削=shou4 xue1 削减=xue1 jian3 削除=xue1 chu2 削弱=xue1 ruo4 剥皮=bao1 pi2 剥壳=bao1 ke2 剥花生=bao1 hua1 sheng1 剥橘子=bao1 ju2 zi5 剥开=bao1 kai1 剥掉=bao1 diao4 剥玉米=bao1 yu4 mi3 生剥=sheng1 bao1 剥削=bo1 xue1 盘剥=pan2 bo1
+血淋淋=xie3 lin2 lin2 流了点血=liu2 le5 dian3 xie3 献血=xian4 xue4 血液=xue4 ye4 血管=xue4 guan3 心血=xin1 xue4 血统=xue4 tong3 血泪=xue4 lei4 血汗=xue4 han4 血压=xue4 ya1 血迹=xue4 ji4 血腥=xue4 xing1 淋漓=xue4 lin2 li4 头破血流=tou2 po4 xue4 liu2 血泊=xue4 po1
+星宿=xing1 xiu4 一宿=yi1 xiu3 半宿=ban4 xiu3 住宿=zhu4 su4 宿舍=su4 she4 宿营=su4 ying2 露宿=lu4 su4 宿愿=su4 yuan4 宿命=su4 ming4 宿敌=su4 di2 宿怨=su4 yuan4
+宿舍=su4 she4 舍得=she3 de5 舍不得=she3 bu4 de5 取舍=qu3 she3 割舍=ge1 she3 舍身=she3 shen1 舍命=she3 ming4 舍己=she3 ji3 施舍=shi1 she3 舍弃=she3 qi4 四舍五入=si4 she4 wu3 ru4 宿舍=su4 she4 校舍=xiao4 she4 牛舍=niu2 she4 舍下=she4 xia5 寒舍=han2 she4 退避三舍=tui4 bi4 san1 she4
+记载=ji4 zai3 转载=zhuan3 zai3 刊载=kan1 zai3 登载=deng1 zai3 一年半载=yi1 nian2 ban4 zai3 千载难逢=qian1 zai3 nan2 feng2 载歌载舞=zai4 ge1 zai4 wu3 装载=zhuang1 zai4 载重=zai4 zhong4 载客=zai4 ke4 承载=cheng2 zai4 搭载=da1 zai4 满载=man3 zai4 载体=zai4 ti3 载入=zai4 ru4
+兴奋=xing1 fen4 兴起=xing1 qi3 兴建=xing1 jian4 兴衰=xing1 shuai1 兴亡=xing1 wang2 振兴=zhen4 xing1 复兴=fu4 xing1 兴盛=xing1 sheng4 高兴=gao1 xing4 兴趣=xing4 qu4 尽兴=jin4 xing4 助兴=zhu4 xing4 扫兴=sao3 xing4 兴致=xing4 zhi4
+# 常见多音词
+朝阳=zhao1 yang2 朝气=zhao1 qi4 朝阳=zhaoyang 朝代=chao2 dai4 朝廷=chao2 ting2 唐朝=tang2 chao2 朝向=chao2 xiang4 朝鲜=chao2 xian3 朝圣=chao2 sheng4
+种地=zhong4 di4 种花=zhong4 hua1 种菜=zhong4 cai4 种树=zhong4 shu4 种田=zhong4 tian2 种子=zhong3 zi5 品种=pin3 zhong3 各种=ge4 zhong3 种类=zhong3 lei4 这种种=he
+倒水=dao4 shui3 倒茶=dao4 cha2 倒掉=dao4 diao4 倒垃圾=dao4 la1 ji1 倒车=dao3 che1 倒是=dao4 shi4 倒不如=dao4 bu4 ru2 倒退=dao4 tui4 倒影=dao4 ying3 倒立=dao4 li4 倒挂=dao4 gua4 排倒=pai2 dao3 倒卖=dao3 mai4 倒闭=dao3 bi4 倒买倒卖=dao3 mai3 dao3 mai4
+背包=bei1 bao1 背着=bei1 zhe5 背包=bei1 bao1 背债=bei1 zhai4 背运=bei4 yun4 背诵=bei4 song4 背课文=bei4 ke4 wen2 背影=bei4 ying3 背后=bei4 hou4 背景=bei4 jing3 背叛=bei4 pan4 违背=wei2 bei4 背心=bei4 xin1 手背=shou3 bei4 背带=bei1 dai4 背包客=bei1 bao1 ke4
+处理=chu3 li3 相处=xiang1 chu3 处方=chu3 fang1 处罚=chu3 fa2 处于=chu3 yu2 处境=chu3 jing4 处置=chu3 zhi4 相处=xiang1 chu3 处事=chu3 shi4 处女=chu3 nv3 好处=hao3 chu4 到处=dao4 chu4 处所=chu4 suo3 办事处=ban4 shi4 chu4 用处=yong4 chu4 住处=zhu4 chu4 别处=bie2 chu4 处处=chu4 chu4 长处=chang2 chu4
+上当=shang4 dang4 妥当=tuo3 dang4 当作=dang4 zuo4 当成=dang4 cheng2 当成=dang4 cheng2 恰当=qia4 dang4 适当=shi4 dang4 稳当=wen3 dang4 当真=dang4 zhen1 当做=dang4 zuo4 当时=dang1 shi2 当然=dang1 ran2 当心=dang1 xin1 当作=dang4 zuo4 应当=ying1 dang1 当代=dang1 dai4 当中=dang1 zhong1
+试卷=shi4 juan4 画卷=hua4 juan4 卷宗=juan4 zong1 卷轴=juan4 zhou2 卷起=juan3 qi3 卷起=juan3 qi3 胶卷=jiao1 juan3 卷入=juan3 ru4 卷走=juan3 zou3 卷发=juan3 fa4 卷缩=juan3 suo1 龙卷风=long2 juan3 feng1 席卷=xi2 juan3 卷帘=juan3 lian2 阅卷=yue4 juan4 交卷=jiao1 juan4 卷面=juan4 mian4 卷子=juan4 zi5
+禁止=jin4 zhi3 门禁=men2 jin4 禁闭=jin4 bi4 禁毒=jin4 du2 监禁=jian1 jin4 拘禁=ju1 jin4 禁锢=jin4 gu4 违禁=wei2 jin4 禁忌=jin4 ji4 情不自禁=qing2 bu4 zi4 jin1 不禁=bu4 jin1 禁受=jin1 shou4 弱不禁风=ruo4 bu4 jin1 feng1 禁不住=jin1 bu4 zhu4
+答应=da1 ying5 反应=fan3 ying4 应该=ying1 gai1 应当=ying1 dang1 应该=ying1 gai1 应酬=ying4 chou2 应付=ying4 fu5 应景=ying4 jing3 应变=ying4 bian4 应接不暇=ying4 jie1 bu4 xia2 应验=ying4 yan4 反应=fan3 ying4 回应=hui2 ying4 答应=da1 ying5 应声=ying4 sheng1 应允=ying4 yun3 应有尽有=ying4 you3 jin4 you3
+附和=fu4 he4 和面=huo2 mian4 和稀泥=huo2 xi1 ni2 和药=huo2 yao4 和牌=hu2 pai2 曲高和寡=qu3 gao1 he4 gua3 一唱一和=yi1 chang4 yi1 he4 和了=hu2 le5 和了=hu2 le5
+折腾=zhe1 teng5 折本=she2 ben3 折耗=she2 hao4 折了=she2 le5 折戟=she2 ji3
+率领=shuai4 ling3 率领=shuai4 ling3 统率=tong3 shuai4 率真=shuai4 zhen1 率先=shuai4 xian1 轻率=qing1 shuai4 草率=cao3 shuai4 直率=zhi2 shuai4 率性=shuai4 xing4 效率=xiao4 lv4 频率=pin2 lv4 概率=gai4 lv4 比率=bi3 lv4 税率=shui4 lv4 利率=li4 lv4 出勤率=chu1 qin2 lv4
+看门=kan1 men2 看家=kan1 jia1 看守=kan1 shou3 看护=kan1 hu4 看孩子=kan1 hai2 zi5 看家=kan1 jia1 看病=kan4 bing4 看见=kan4 jian4 看书=kan4 shu1 看着=kan4 zhe5 看法=kan4 fa3 好看=hao3 kan4
+投降=tou2 xiang2 降服=xiang2 fu2 降落=jiang4 luo4 下降=xia4 jiang4 降温=jiang4 wen1 降临=jiang4 lin2 降低=jiang4 di1 降价=jiang4 jia4
+间隔=jian4 ge2 间断=jian4 duan4 间接=jian4 jie1 离间=li2 jian4 反间=fan3 jian4 亲密无间=qin1 mi4 wu2 jian4 间距=jian4 ju4 中间=zhong1 jian1 房间=fang2 jian1 时间=shi2 jian1 空间=kong1 jian1 之间=zhi1 jian1 人间=ren2 jian1
+供给=gong1 ji3 给予=ji3 yu3 自给自足=zi4 ji3 zi4 zu2 补给=bu3 ji3 给养=ji3 yang3 给水=ji3 shui3 家给户足=jia1 ji3 hu4 zu2 给以=gei3 yi3 送给=song4 gei3
+沉没=chen2 mo4 埋没=mai2 mo4 没收=mo4 shou1 没收=mo4 shou1 淹没=yan1 mo4 出没=chu1 mo4 没落=mo4 luo4 没齿难忘=mo4 chi3 nan2 wang4 没收=mo4 shou1 没有=mei2 you3 没事=mei2 shi4 没来=mei2 lai2
+高兴=gao1 xing4 兴冲冲=xing4 chong1 chong1 兴高采烈=xing4 gao1 cai3 lie4
+出差=chu1 chai1 差事=chai1 shi4 出差=chu1 chai1 差遣=chai1 qian3 差使=chai1 shi3 邮差=you2 chai1 听差=ting1 chai1 参差=cen1 ci1 差不多=cha4 bu5 duo1 差劲=cha4 jin4 差别=cha1 bie2 差距=cha1 ju4 偏差=pian1 cha1 时差=shi2 cha1 误差=wu4 cha1 误差=wu4 cha1 差点=cha4 dian3
+散文=san3 wen2 散装=san3 zhuang1 散文=san3 wen2 松散=song1 san3 散漫=san3 man4 散落=san4 luo4 散步=san4 bu4 散开=san4 kai1 散场=san4 chang3 分散=fen1 san4 扩散=kuo4 san4 解散=jie3 san4 散心=san4 xin1 散发=san4 fa1 散布=san4 bu4 散播=san4 bo1
+缘分=yuan2 fen4 过分=guo4 fen4 本分=ben3 fen4 安分=an1 fen4 成分=cheng2 fen4 身份=shen1 fen4 部分=bu4 fen5 天分=tian1 fen4 福分=fu2 fen4 情分=qing2 fen4 分量=fen4 liang4 水分=shui3 fen4 养分=yang3 fen4 充分=chong1 fen4 过分=guo4 fen4 缘分=yuan2 fen4 分外=fen4 wai4 分内=fen4 nei4
+更改=geng1 gai3 更新=geng1 xin1 三更半夜=san1 geng1 ban4 ye4 更鼓=geng1 gu3 打更=da3 geng1 更深=geng1 shen1 自力更生=zi4 li4 geng1 sheng1 少不更事=shao4 bu4 geng1 shi4 更好=geng4 hao3 更加=geng4 jia1 更多=geng4 duo1 更快=geng4 kuai4
+口供=kou3 gong4 供品=gong4 pin3 供职=gong4 zhi2 供认=gong4 ren4 供状=gong4 zhuang4 供奉=gong4 feng4 供桌=gong4 zhuo1 上供=shang4 gong4 招供=zhao1 gong4 供词=gong4 ci2 供养=gong1 yang3 供给=gong1 ji3 供应=gong1 ying4 供电=gong1 dian4 供水=gong1 shui3 供不应求=gong1 bu4 ying4 qiu2 提供=ti2 gong1
+创伤=chuang1 shang1 疮疤=chuang1 ba1 创口=chuang1 kou3 创面=chuang1 mian4 重创=zhong4 chuang1 创伤=chuang1 shang1 创作=chuang4 zuo4 创造=chuang4 zao4 创业=chuang4 ye4 创新=chuang4 xin1 开创=kai1 chuang4 创办=chuang4 ban4 创意=chuang4 yi4 创立=chuang4 li4 创设=chuang4 she4 草创=cao3 chuang4
+猪圈=zhu1 juan4 羊圈=yang2 juan4 圈起来=juan1 qi3 lai2 圈养=juan1 yang3 圈地=juan1 di4 圈住=juan1 zhu4 圈套=quan1 tao4 圆圈=yuan2 quan1 一圈=yi1 quan1 圈子=quan1 zi5 花圈=hua1 quan1
+投奔=tou2 ben4 直奔=zhi2 ben4 奔波=ben1 bo1 奔跑=ben1 pao3 奔腾=ben1 teng2 奔流=ben1 liu2 奔赴=ben1 fu4 奔忙=ben1 mang2 奔走=ben1 zou3 飞奔=fei1 ben1 奔溃=ben1 kui4 奔命=ben4 ming4
+缝补=feng2 bu3 缝衣=feng2 yi1 缝纫=feng2 ren4 缝制=feng2 zhi4 缝合=feng2 he2 缝了=feng2 le5 裁缝=cai2 feng5 缝隙=feng4 xi4 门缝=men2 feng4 裂缝=lie4 feng4 缝子=feng4 zi5 见缝插针=jian4 feng4 cha1 zhen1 中缝=zhong1 feng4 墙缝=qiang2 feng4 缝缝补补=feng2 feng2 bu3 bu3
+削弱 剥削 露馅 露脸 扇风 钻石 电钻 着手 沉着 正月 中毒 中奖 看中 结冰 结实 结巴 劲敌 强劲 地壳 空闲 空白 有空 笼罩 笼统 含情脉脉 藤蔓 蒙古 抹布 抹墙 宁可 宁愿 刨子 刨花 漂白 漂亮 撇开 压轴 半身不遂 妥帖 服帖 请帖 帖子 吐血 呕吐 墨晕 晕染 光晕 择菜 包扎 扎染 挣扎 粘土 粘稠 占卜 涨红 症结 一幢 牛仔 女红 可汗 号啕 哀号 负荷 划船 摇晃 晃眼 奇数 济济 太监 论语 乳臭 称心 称职 绿林 游说 否极泰来 扛鼎 一暴十寒 屏息 拓片 扁舟 湖泊 血泊 宝藏 西藏 藏族 禅让 颤栗 霓裳 攒动 答应 大夫 逮捕 叨扰 子弹 目的 的确 的士 调整 调皮 商量 钉扣子 斗笠 烟斗 斗争 羊肚 揣度 可恶 厌恶 恶心 磨坊 作坊 杆秤 冠名 冠军 龟裂 哈达 荷枪实弹 着凉 着火 着急 着迷 着装 着重 穿着 附着 着眼 着落 着手 沿着 朝着 向着 接着 顺着 随着 为着 着想 着实 着笔 着墨
+着凉=zhao2 liang2 着火=zhao2 huo3 着急=zhao2 ji2 着迷=zhao2 mi2 着装=zhuo2 zhuang1 着重=zhuo2 zhong4 穿着=chuan1 zhuo2 附着=fu4 zhuo2 着眼=zhuo2 yan3 着落=zhuo2 luo4 着手=zhuo2 shou3 着想=zhuo2 xiang3 着实=zhuo2 shi2 着笔=zhuo2 bi3 着墨=zhuo2 mo4 着陆=zhuo2 lu4 着装=zhuo2 zhuang1 沿着=yan2 zhe5 朝着=chao2 zhe5 向着=xiang4 zhe5 接着=jie1 zhe5 顺着=shun4 zhe5 随着=sui2 zhe5 为着=wei4 zhe5 睡着了=shui4 zhao2 le5 猜着了=cai1 zhao2 le5 猜不着=cai1 bu4 zhao2 找不着=zhao3 bu4 zhao2 摸着=mō zhuo2
+# 人名地名常见
+单于=chan2 yu2 单县=shan4 xian4 单雄信=shan4 xiong2 xin4 万俟=mo4 qi2 尉迟=yu4 chi2 仇英=qiu2 ying1 区=ou1 朴=piao2 查=zha1 曾=zheng1 解=xie4 乐=yue4 尉=yu4 繁=po2 秘=bi4 冼=xian3 覃=qin2 tan2 盖=ge3 纪=ji3 翟=zhai2 种=chong2 褚=chu3 折=she2 缪=miao4 句=gou1 会=kuai4 隗=kuai2 wei3 蕃=pi2 石=shi2 dan4 乐=yue4 蒙=meng1 任=ren2 华=hua4 应=ying1 燕=yan1 焉=yan1 隗=wei3
+# 轻声
+东西=dong1 xi5 东西=dong1 xi1 地方=di4 fang5 地方=di4 fang1 大意=da4 yi5 大意=da4 yi4 对头=dui4 tou5 对头=dui4 tou2 道理=dao4 li5 买卖=mai3 mai5 买卖=mai3 mai4 兄弟=xiong1 di5 兄弟=xiong1 di4 太太=tai4 tai5 太太=tai4 tai4 姑娘=gu1 niang5 姑娘=gu1 niang2 明白=ming2 bai5 糊涂=hu2 tu5 糊涂=hu2 tu2 舒服=shu1 fu5 舒服=shu1 fu2 清楚=qing1 chu5 清楚=qing1 chu3 朋友=peng2 you5 朋友=peng2 you3 先生=xian1 sheng5 先生=xian1 sheng1 学生=xue2 sheng5 学生=xue2 sheng1 喜欢=xi3 huan5 喜欢=xi3 huan4 困难=kun4 nan5 困难=kun4 nan2 时候=shi2 hou5 时候=shi2 hou4 地方=di4 fang5 心思=xin1 si5 心思=xin1 si1 意思=yi4 si5 意思=yi4 si1

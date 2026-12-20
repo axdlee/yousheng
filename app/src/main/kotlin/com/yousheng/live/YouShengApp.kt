@@ -8,6 +8,12 @@ import kotlinx.coroutines.launch
 class YouShengApp : Application() {
     override fun onCreate() {
         AiLog.sink = { android.util.Log.i("YS/AI", it) }
+        // 模型回非法 JSON 时全文落盘（日志只留头尾），文件名含用途，便于事后排查
+        com.yousheng.live.engine.ai.LlmFailureSink.dump = { purpose, content, finish ->
+            val dir = java.io.File(filesDir, "ai-failures").apply { mkdirs() }
+            val name = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date()) + "-" + purpose.replace(Regex("[^A-Za-z0-9_-]"), "_") + ".txt"
+            java.io.File(dir, name).writeText("finish=" + finish + "\nlen=" + content.length + "\n\n" + content)
+        }
         super.onCreate()
         AppGraph.init(this)
         // 依赖 AppGraph.settings（lateinit），必须在 init 之后（2026-12-19 09:16 真机启动崩溃）
@@ -18,6 +24,12 @@ class YouShengApp : Application() {
         }
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
             runCatching { AppGraph.director.failStaleJobs() }
+        }
+        // 正式包内置本地模型：首启在后台释放到 files/models（幂等；debug 包不带模型时为空操作，ADR 0016）
+        if (BuildConfig.BUNDLE_MODELS) {
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
+                com.yousheng.live.engine.model.BundledModels.ensure(this@YouShengApp)
+            }
         }
     }
 }

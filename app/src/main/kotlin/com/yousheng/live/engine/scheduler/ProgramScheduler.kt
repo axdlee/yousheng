@@ -10,6 +10,7 @@ import com.yousheng.live.core.model.QueueItem
 import com.yousheng.live.core.model.QueueItemStatus
 import com.yousheng.live.core.model.SegmentKind
 import com.yousheng.live.core.model.SegmentUnit
+import com.yousheng.live.engine.ai.TimeMention
 import kotlin.random.Random
 
 /** 调度器可见的素材池与栏目信息：服务从 Room 取快照后传入，调度器本身不碰数据库，便于 JVM 测试。 */
@@ -114,6 +115,8 @@ class ProgramScheduler(
         var st = state
         val events = mutableListOf<ScheduleEvent>()
         val n = st.segments.size
+        // 稿子里写了时段的，按当前钟点核对；minuteOfDay 由服务给出（可测试），否则取系统时区
+        val hour = minuteOfDay?.let { it / 60 } ?: java.util.Calendar.getInstance().apply { timeInMillis = now }.get(java.util.Calendar.HOUR_OF_DAY)
         if (n == 0) return Step.Done("方案没有栏目", st, events)
         // 最多检查 n 段：每段都"已结束或无库存"即整轮无可播
         val deprioritized = mutableSetOf<Int>()
@@ -161,7 +164,7 @@ class ProgramScheduler(
                             events += ScheduleEvent.QuotaRelaxed(st.segmentIndex, seg.categoryId, "等「" + (pool.find(st.wanted!!)?.title ?: st.wanted!!) + "」合成两轮未成，放弃等待")
                             st = st.copy(wanted = null, wantedTries = 0)
                         }
-                        val pick = pickMaterial(seg, pool, st.playedThisSession, st.loopCursor, now, st.recentWindow)
+                        val pick = pickMaterial(seg, pool, st.playedThisSession, st.loopCursor, now, st.recentWindow, hour)
                         if (pick != null) {
                             var (material, cursor, relaxed, quotaReason, newRound) = pick
                             var wanted: String? = st.wanted
@@ -251,7 +254,7 @@ class ProgramScheduler(
 
     /** 返回 (素材, 新游标, 是否放宽了冷却, 配额放宽原因)；无可用素材返回 null。 */
     private fun pickMaterial(
-        seg: ProgramSegment, pool: MaterialPool, played: Set<String>, cursor: Map<String, Int>, now: Long, window: List<QuotaSlot>,
+        seg: ProgramSegment, pool: MaterialPool, played: Set<String>, cursor: Map<String, Int>, now: Long, window: List<QuotaSlot>, hourOfDay: Int,
     ): Quad? {
         val all = pool.byCategory[seg.categoryId].orEmpty().filter { it.id !in seg.excludedMaterialIds && it.deletedAt == null }
         val fresh0 = all.filter { it.id !in played }
@@ -296,6 +299,8 @@ class ProgramScheduler(
                 candidates = bySlot.getValue(slot)
             }
         }
+        // 5.5 时段相符的稿子优先（写了「下午三点多」的稿子晚上别先挑）；全都不符就照常播，不会因此停播，缓存也不动
+        candidates.filter { !TimeMention.mismatches(it.speechText, hourOfDay) }.takeIf { it.isNotEmpty() }?.let { candidates = it }
         // 6. 顺序
         return when (seg.orderMode) {
             OrderMode.LOOP -> {

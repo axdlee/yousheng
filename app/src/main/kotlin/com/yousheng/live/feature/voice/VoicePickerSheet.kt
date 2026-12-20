@@ -56,7 +56,8 @@ data class VoiceEntry(val profile: VoiceProfile, val meta: VoiceCatalog.Meta, va
 fun rememberVoiceEntries(voices: List<VoiceProfile>, ttsEngine: String): List<VoiceEntry> {
     val context = LocalContext.current
     val cloud by AppGraph.settings.cloudTts.collectAsState(initial = com.yousheng.live.engine.tts.CloudTtsConfig())
-    val localReady = remember(voices) { ZipVoiceTtsEngine.isModelReady(context) }
+    val bundle by com.yousheng.live.engine.model.BundledModels.progress.collectAsState()
+    val localReady = remember(voices, bundle.running, bundle.finished) { ZipVoiceTtsEngine.isModelReady(context) }
     return remember(voices, ttsEngine, cloud.isConfigured, localReady) {
         voices.map { v ->
             val m = VoiceCatalog.meta(v)

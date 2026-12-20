@@ -144,7 +144,7 @@ fun StudioScreen(onBack: () -> Unit, onOpenSettings: () -> Unit, vm: StudioViewM
                     InField("目标 / 想表达什么（可选）") { YsField(value = goal, onValueChange = { goal = it }, placeholder = "") }
                     InField("风格（如：聊天感、温暖）") { YsField(value = style, onValueChange = { style = it }, placeholder = "") }
                     InField("条数", Modifier.width(140.dp)) { YsField(value = count, onValueChange = { count = it.filter(Char::isDigit).take(2) }, placeholder = "") }
-                    YsSwitchRow("生成后自动审核入库", checked = autoReview, onChange = { on -> vm.setAutoReview(on) })
+                    YsSwitchRow("生成后自动入库", help = "默认开：写好的直接入库可播；关掉则进「待审核」，确认后才播", checked = autoReview, onChange = { on -> vm.setAutoReview(on) })
                     YsPrimaryButton(if (busy) "生成中…" else "开始生成", {
                         vm.generate(StudioViewModel.Form(GenerationMode.valueOf(mode), categoryId, theme, goal, count.toIntOrNull()?.coerceIn(1, 20) ?: 3, style))
                     }, enabled = !busy && configured)
@@ -241,7 +241,7 @@ fun StudioScreen(onBack: () -> Unit, onOpenSettings: () -> Unit, vm: StudioViewM
             }
 
             item { YsSectionLabel("生成任务") }
-            if (jobs.isEmpty()) item { YsEmptyGuide("还没有生成任务", "点上面的功能卡发起一次：AI 起草的内容先进「待审核」，确认后才入库，不会直接播出去。") }
+            if (jobs.isEmpty()) item { YsEmptyGuide("还没有生成任务", "点上面的功能卡发起一次：写好的按「自动入库」开关直接入库可播，关掉开关则先进「待审核」。") }
             else item {
                 YsRows {
                     jobs.forEachIndexed { i, j ->

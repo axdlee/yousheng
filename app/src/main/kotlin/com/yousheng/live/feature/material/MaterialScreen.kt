@@ -257,7 +257,7 @@ fun MaterialScreen(vm: MaterialViewModel = viewModel(factory = MaterialViewModel
                     f.trash -> YsEmpty("回收站是空的")
                     // 库本身是空的：给「导入」和「AI 起草」两条路，而不是一句「没有匹配」
                     noFilter -> YsEmptyGuide(
-                        "素材库还是空的", "导入一份素材包（JSON / CSV），或到 AI 创作室按主播档案起草一批内容；AI 产物先进待审核，确认后才入库。",
+                        "素材库还是空的", "导入一份素材包（JSON / CSV），或到 AI 创作室按主播档案起草一批内容；AI 生成的内容默认直接入库（可在 AI 设置里改成先审核）。",
                         icon = Icons.Outlined.LibraryAdd,
                         primary = "导入素材包" to { importLauncher.launch(arrayOf("application/json", "text/*", "application/csv", "application/octet-stream")) },
                         secondary = "AI 起草" to onOpenStudio,

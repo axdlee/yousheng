@@ -24,6 +24,11 @@ def speech(seed: str, target: int) -> str:
     """按种子生成 target 字左右的口语稿：同一底稿结果稳定，不同底稿之间用词组合不同，过得了近似去重。"""
     r = random.Random(zlib.crc32(seed.encode("utf-8")))
     out, n = [], 0
+    # YS_MOCK_DIALOGUE=1：稿子开头放一句叙事对白（某某说：“…”），验证播放时引号对白走「对话第二音色」（DialogueSplitter）
+    if os.environ.get("YS_MOCK_DIALOGUE"):
+        d = "隔壁的老周凑过来看了一眼，说：" + r.choice(["“你这手艺，比上个月强多了。”", "“今晚这盏灯，比哪天都亮。”", "“慢一点没关系，线走直了就行。”"])
+        out.append(d)
+        n += len([c for c in d if c not in "，。“”"])
     while n < target:
         s = r.choice(D) + "，" + r.choice(A) + "，" + r.choice(B) + "总会让我想起" + r.choice(C) + "。" + r.choice(E) + "。"
         out.append(s)
@@ -159,17 +164,20 @@ class H(BaseHTTPRequestHandler):
         target = 760 if category in ("poetry", "history", "gourd-culture", "aesthetics") else 540
         items = []
         for i in range(max(1, min(count, 4))):
+            sp = speech(src_title + "#" + str(i) + ("#d2" if os.environ.get("YS_MOCK_DIALOGUE") else ""), target)
             items.append({
                 "title": src_title + "·聊聊" + ("" if i == 0 else str(i + 1)),
                 "displayText": src_text or src_title,
-                "speechText": speech(src_title + "#" + str(i), target),
+                # 对白模式换种子：否则与库里旧稿近似，会被去重拒绝
+                "speechText": sp,
                 "tags": ["解读"],
                 "emotion": "温暖",
                 "estimatedSeconds": target // 4,
                 "segments": [],
                 "factClaims": ["原作：" + src_title],
                 "soundScript": {"categoryId": category, "voiceProfileId": "", "delivery": {"emotion": "温暖", "intensity": 0.6, "style": "", "pace": 1.0},
-                                "segments": [{"type": "speech", "text": "开场", "emotion": None, "emphasis": [], "paralinguistic": None}]},
+                                # 声音剧本带全文（真实模型会把整篇写进 segments；只给「开场」会让播放器只读两个字）
+                                "segments": [{"type": "speech", "text": sp, "emotion": None, "emphasis": [], "paralinguistic": None}]},
             })
         self.log_message("chat category=%s count=%s source=%s", category, count, src_title)
         self._json(200, {"id": "mock", "model": req.get("model") or "mock", "choices": [{"index": 0, "message": {"role": "assistant", "content": json.dumps({"schemaVersion": 1, "items": items}, ensure_ascii=False)}, "finish_reason": "stop"}],

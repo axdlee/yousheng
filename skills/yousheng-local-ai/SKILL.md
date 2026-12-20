@@ -105,3 +105,10 @@ description: 有声小筑端侧 AI 的选型结论与实测数据：TTS 内置 C
 - X-ASR 不采用：热词必须 `modified_beam_search` + `modelingUnit="cjkchar"`（否则 native exit(-1)）；流式 Transducer 只能在 `isReady` 后 `decode`，结尾要补 1 s 静音；热词对栏目名无效（词表缺字「堂」）。
 - 解析器：`LocalCommandParser.normalize` 现在去首尾标点（SenseVoice 每句带「。」曾让整句 matches 规则失配，90→114）。探针评分口径改为「行为正确」（CONFIRM / NONE / MULTI 元期望按语义判定）。
 - 剩余差距在解析器（阶段 04 待修）：「换成<栏目/方案名>」被当音色名 SET_VOICE；「少讲…多讲…」丢分句；控制类多句只执行第一句；屏蔽句部分措辞落到「没有做任何更改」。
+
+## 模型随 APK 内置 + 多音字消歧（2026-12-20，ADR 0016 / 0015）
+
+- release 包默认带 `app/bundled-models/models/`（`scripts/bundle-models.sh` 从 models/ 用 APFS clonefile 克隆并校验 SHA256；ZipVoice 197 MB + Paraformer 79 MB = 373 个文件；SenseVoice 不打包）。`BundledModels.ensure()` 首启只复制缺失或大小不符的文件（`.part` → rename），幂等，失败下次重试；语音控制页显示「内置模型释放中 N%」/「本地模型就绪（安装包内置）」。debug 默认不带模型（`-PysBundleModels=true` 强制），所以 debug 包在模拟器上仍要 adb push 模型或走应用内 zip 导入。
+- 多音字：`PolyphoneFixer.apply(text, enabled, userRules)` 用户规则先执行（可覆盖内置），内置约 205 条词级同音替换（已排除撞子串的 论语/可汗/的士/的确/着想/补给/还原）+ 副词「地」→「的」（ABAB / AA / 白名单）+ 「V得补」→「V的补」。日志 `YS/TTS 多音字消歧：before → after`。要加词先想子串冲突（如「可汗」会撞「可汗水」）。
+- AI 生成默认直接入库（`aiAutoReview` 默认 true）；关掉后进「待审核」。
+

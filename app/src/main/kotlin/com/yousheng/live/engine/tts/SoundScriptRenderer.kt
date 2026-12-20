@@ -17,10 +17,10 @@ object SoundScriptRenderer {
     /** 素材优先用 soundScriptJson；没有剧本时退回 segmentsJson 或整段正文。 */
     fun partsOf(mat: Material, caps: TtsCapabilities): List<SpeechPart> {
         val script = mat.soundScriptJson?.takeIf { it.isNotBlank() }?.let { runCatching { json.decodeFromString(SoundScript.serializer(), it) }.getOrNull() }
-        if (script != null && script.segments.isNotEmpty()) return render(script, caps)
+        if (script != null && script.segments.isNotEmpty()) return withNarrativeDialogue(render(script, caps))
         val segs = mat.segmentsJson?.takeIf { it.isNotBlank() }?.let { runCatching { PlanCodec.decodeMaterialSegments(it) }.getOrNull() }.orEmpty()
-        if (segs.isNotEmpty()) return segs.filter { it.text.isNotBlank() }.map { SpeechPart(it.text.trim(), it.pauseMs, role = roleOf(it.role)) }
-        return listOf(SpeechPart((mat.speechText.ifBlank { mat.displayText }).trim()))
+        if (segs.isNotEmpty()) return withNarrativeDialogue(segs.filter { it.text.isNotBlank() }.map { SpeechPart(it.text.trim(), it.pauseMs, role = roleOf(it.role)) })
+        return withNarrativeDialogue(listOf(SpeechPart((mat.speechText.ifBlank { mat.displayText }).trim())))
     }
 
     fun render(script: SoundScript, caps: TtsCapabilities): List<SpeechPart> {
@@ -67,4 +67,23 @@ object SoundScriptRenderer {
 
     /** 「主播」与空都算主音色；其他角色（搭档/嘉宾/甲/乙）在双人对话里用第二音色。 */
     private fun roleOf(speaker: String?): String? = speaker?.trim()?.takeIf { it.isNotEmpty() && it != "主播" }
+
+    /** 叙事稿切出来的引号对白用的角色名（非「主播」即走第二音色） */
+    const val DIALOGUE_ROLE = "对话"
+
+    /**
+     * 素材没有任何角色分段时，把叙事里的「老张放下锤子：“……”」对白切出来（role=对话 → 第二音色），旁白保持主音色。
+     * 模型已经给了 speaker 的素材原样返回。各段原有的 pauseAfterMs 挪到该段切出的最后一个片段上，停顿不变。
+     */
+    fun withNarrativeDialogue(parts: List<SpeechPart>): List<SpeechPart> {
+        if (parts.any { it.role != null }) return parts
+        val out = ArrayList<SpeechPart>()
+        for (p in parts) {
+            val pieces = DialogueSplitter.split(p.text)
+            if (pieces.size <= 1 || pieces.none { it.dialogue }) { out += p; continue }
+            for (piece in pieces) out += p.copy(text = piece.text, pauseAfterMs = 0L, role = if (piece.dialogue) DIALOGUE_ROLE else null)
+            out[out.lastIndex] = out.last().copy(pauseAfterMs = p.pauseAfterMs)
+        }
+        return out
+    }
 }

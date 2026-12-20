@@ -82,7 +82,7 @@ class ContentDirector(
         sessionId: String? = null,
         config: LlmConfig,
         style: String? = null,
-        autoReview: Boolean = false,
+        autoReview: Boolean = true,
         extraRequest: GenerationRequest.() -> GenerationRequest = { this },
     ): Result<Outcome> = mutex.withLock {
         val id = UUID.randomUUID().toString()
@@ -156,7 +156,7 @@ class ContentDirector(
         categoryId: String,
         limit: Int = 5,
         config: LlmConfig,
-        autoReview: Boolean = false,
+        autoReview: Boolean = true,
         styleName: String? = null,
         onlyIds: List<String> = emptyList(),
         onlySketches: Boolean = false,

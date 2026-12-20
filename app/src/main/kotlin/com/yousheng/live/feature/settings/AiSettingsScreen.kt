@@ -192,7 +192,7 @@ fun AiSettingsScreen(onBack: () -> Unit, vm: AiSettingsViewModel = viewModel(fac
                     Text(it, style = MaterialTheme.typography.bodyMedium, color = when { it.startsWith("成功") -> cs.primary; it.startsWith("测试中") -> cs.onSurfaceVariant; else -> cs.error })
                 }
             }
-            YsCard { YsSwitchRow("AI 生成后自动审核入库", help = "关闭则进「AI 创作室」待审列表", checked = autoReview, onChange = { vm.setAutoReview(it) }) }
+            YsCard { YsSwitchRow("AI 生成后自动入库", help = "默认开：生成好的内容直接入库可播；关闭则进「AI 创作室」待审列表，确认后才播", checked = autoReview, onChange = { vm.setAutoReview(it) }) }
             YsSectionLabel("最近调用")
             YsCard {
                 if (callLog.isEmpty()) Text("还没有调用记录", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)

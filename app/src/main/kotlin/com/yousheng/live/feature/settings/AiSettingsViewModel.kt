@@ -22,7 +22,7 @@ import kotlinx.coroutines.launch
 class AiSettingsViewModel(private val settings: SettingsRepository, private val client: LlmClient, private val calls: AiCallLogDao) : ViewModel() {
 
     val config = settings.llm.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), LlmConfig())
-    val autoReview = settings.aiSettings.map { it.autoReview }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+    val autoReview = settings.aiSettings.map { it.autoReview }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
     val callLog = calls.recent(30).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val todayTokens = callLog.map { list ->
         val day = java.util.Calendar.getInstance().apply { set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0); set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0) }.timeInMillis

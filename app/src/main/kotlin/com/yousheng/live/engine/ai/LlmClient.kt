@@ -48,7 +48,7 @@ data class LlmConfig(
     fun endpoint(): String = baseUrl.trimEnd('/') + (if (path.startsWith("/")) path else "/" + path)
 }
 
-data class LlmReply(val content: String, val model: String, val promptTokens: Int, val completionTokens: Int, val latencyMs: Long)
+data class LlmReply(val content: String, val model: String, val promptTokens: Int, val completionTokens: Int, val latencyMs: Long, /** finish_reason / stop_reason：length|max_tokens = 被 max_tokens 截断；stop|end_turn|空 = 正常结束 */ val finish: String = "")
 
 /** httpCode 非空表示服务端返回了状态码；retryable=false（4xx 配置类错误）时调用方不得重试。 */
 class LlmException(message: String, val httpCode: Int? = null, val retryable: Boolean = false, /** 输出被 max_tokens 截断：重试时应放大上限 */ val truncated: Boolean = false) : Exception(message)
@@ -153,7 +153,10 @@ class LlmClient(private val transport: HttpTransport = UrlHttpTransport(), priva
         reply!!
     }
 
-    /** 严格 JSON 提示 + 本地解析；无效 JSON 做有限修复（剥代码块、截到首尾花括号）。 */
+    /**
+     * 严格 JSON 提示 + 本地解析。真机 2026-12-20（glm-5.3-flash，3 条讲解稿 7630 token）偶发返回没闭合的 JSON，原先直接判失败。
+     * 现在：先做截断修复（丢掉最后一个没写完的条目、闭合括号）；仍不行且是输出额度截断就翻倍额度重试，最多 3 次；全文落盘便于排查。
+     */
     suspend fun chatJson(
         config: LlmConfig,
         system: String,
@@ -163,8 +166,32 @@ class LlmClient(private val transport: HttpTransport = UrlHttpTransport(), priva
         maxOutputTokens: Int? = null,
         onCall: (AiCallLog) -> Unit = {},
     ): JsonElement {
-        val reply = chat(config, listOf("system" to (system + "\n\n只输出一个 JSON 对象，不要 Markdown 代码块，不要任何解释文字。"), "user" to user), purpose, model, maxOutputTokens, onCall)
-        return parseJson(reply.content) ?: run { AiLog.log("$purpose 非法JSON: " + redact(reply.content.take(200))); throw LlmException("模型返回的不是有效 JSON：" + redact(reply.content.take(120)), retryable = false) }
+        val messages = listOf("system" to (system + "\n\n只输出一个完整的 JSON 对象（括号必须闭合），不要 Markdown 代码块，不要任何解释文字。篇幅不够时宁可少写几条，也要把 JSON 写完整。"), "user" to user)
+        var tokens = maxOutputTokens
+        var attempt = 0
+        while (true) {
+            attempt++
+            val reply = chat(config, messages, purpose, model, tokens, onCall)
+            parseJson(reply.content)?.let { return it }
+            val salvaged = JsonSalvage.salvage(reply.content)
+            if (salvaged != null) {
+                parseJson(salvaged)?.let {
+                    AiLog.log(purpose + " JSON 未闭合，已截断修复：丢弃没写完的部分，保留 " + JsonSalvage.countItems(it) + " 条（原 " + reply.content.length + " 字，finish=" + reply.finish.ifBlank { "-" } + "）")
+                    return it
+                }
+            }
+            AiLog.log(purpose + " 非法JSON len=" + reply.content.length + " finish=" + reply.finish.ifBlank { "-" } + " head=" + redact(reply.content.take(120)) + " tail=" + redact(reply.content.takeLast(160)))
+            LlmFailureSink.record(purpose, reply)
+        // 只有模型明说写满了（length / max_tokens）或没给结束原因时才加 token 重试；说了 stop 却没闭合，重试也没用
+        val cut = reply.finish == "length" || reply.finish == "max_tokens" || (reply.finish.isEmpty() && JsonSalvage.looksTruncated(reply.content))
+            val cap = tokens ?: config.maxOutputTokens
+            if (cut && attempt < 3 && cap < 32_000) {
+                tokens = (cap * 2).coerceAtMost(32_000)
+                AiLog.log(purpose + " 输出被截断，max_tokens 翻倍到 " + tokens + " 后重试 attempt=" + (attempt + 1))
+                continue
+            }
+            throw LlmException("模型返回的不是有效 JSON（" + reply.content.length + " 字，finish=" + reply.finish.ifBlank { "-" } + "）：" + redact(reply.content.take(120)), retryable = false)
+        }
     }
 
     /** 两种格式的鉴权头：OpenAI 用 Bearer，Anthropic 用 x-api-key + 版本号 */
@@ -281,7 +308,7 @@ class LlmClient(private val transport: HttpTransport = UrlHttpTransport(), priva
         val usage = runCatching { root["usage"]?.jsonObject }.getOrNull()
         fun tok(k: String) = usage?.get(k)?.let { runCatching { it.jsonPrimitive.content.toIntOrNull() }.getOrNull() } ?: 0
         val got = root["model"]?.let { runCatching { it.jsonPrimitive.content }.getOrNull() } ?: model
-        return LlmReply(content, got, tok("prompt_tokens"), tok("completion_tokens"), System.currentTimeMillis() - t0)
+        return LlmReply(content, got, tok("prompt_tokens"), tok("completion_tokens"), System.currentTimeMillis() - t0, finish)
     }
 
     /** Anthropic Messages 响应：content[] 里的 text 块拼起来；stop_reason=max_tokens 且无正文 = 截断。 */
@@ -296,7 +323,7 @@ class LlmClient(private val transport: HttpTransport = UrlHttpTransport(), priva
         val usage = runCatching { root["usage"]?.jsonObject }.getOrNull()
         fun tok(k: String) = usage?.get(k)?.let { runCatching { it.jsonPrimitive.content.toIntOrNull() }.getOrNull() } ?: 0
         val got = str(root["model"]) ?: model
-        return LlmReply(content, got, tok("input_tokens"), tok("output_tokens"), System.currentTimeMillis() - t0)
+        return LlmReply(content, got, tok("input_tokens"), tok("output_tokens"), System.currentTimeMillis() - t0, stop)
     }
 
     private fun parseJson(text: String): JsonElement? {
@@ -371,8 +398,121 @@ private class StreamAccumulator(private val protocol: LlmProtocol, private val m
         if (content.isBlank()) throw LlmException("响应没有正文", code, retryable = false)
         // 服务端没给 usage：中文约 1 字 ≈ 1.3 token，按字数估算，预算不记 0
         val out = if (completionTokens > 0) completionTokens else (content.length * 1.3f).toInt()
-        return LlmReply(content, got.ifBlank { model }, promptTokens, out, System.currentTimeMillis() - t0)
+        return LlmReply(content, got.ifBlank { model }, promptTokens, out, System.currentTimeMillis() - t0, finish.ifBlank { stop })
     }
 }
 /** 读取 JSON 对象里的字符串字段（缺失或类型不符返回空串）。 */
 fun JsonObject.str(key: String): String = this[key]?.let { runCatching { it.jsonPrimitive.content }.getOrNull() } ?: ""
+
+
+/** 非法 JSON 全文落盘（App 启动时指定目录；JVM 单测不设置则丢弃），日志只留头尾，排查要靠全文。 */
+object LlmFailureSink {
+    @Volatile var dump: ((purpose: String, content: String, finish: String) -> Unit)? = null
+    fun record(purpose: String, reply: LlmReply) { dump?.let { runCatching { it(purpose, reply.content, reply.finish) } } }
+}
+
+/** 模型输出没闭合时的修复：只保留写完整的部分，不猜没写完的内容。 */
+object JsonSalvage {
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    private val itemsArray = Regex("\"items\"\\s*:\\s*\\[")
+
+    /** 括号不平衡或最后一个字符串没闭合 → 视为被截断 */
+    fun looksTruncated(s: String): Boolean {
+        var depth = 0; var inStr = false; var esc = false
+        for (c in s) {
+            if (inStr) { if (esc) esc = false; else if (c == '\\') esc = true; else if (c == '"') inStr = false; continue }
+            when (c) { '\\' -> esc = true; '"' -> inStr = true; '{', '[' -> depth++; '}', ']' -> depth-- }
+        }
+        return inStr || depth != 0
+    }
+
+    /** 生成结构里的条目数；不是这个结构返回 -1 */
+    fun countItems(root: JsonElement): Int = (root as? JsonObject)?.get("items")?.let { (it as? JsonArray)?.size } ?: -1
+
+    /**
+     * 返回修复后的 JSON 文本；输入本身合法或修不了返回 null。
+     * 有 items 数组的生成结构：只保留写完整的条目，半条稿子宁可丢掉（缺字段的条目进了下游也会被校验拒掉，不如让调用方加 token 重试）。
+     * 其他小结构（选题、档案等）：去掉末尾没写完的键值，按括号栈补齐。
+     */
+    fun salvage(raw: String): String? {
+        var s = raw.trim()
+        if (s.startsWith("`" + "`" + "`")) s = s.removePrefix("`" + "`" + "`json").removePrefix("`" + "`" + "`").removeSuffix("`" + "`" + "`").trim()
+        val a = s.indexOf('{'); if (a < 0) return null
+        val body = s.substring(a)
+        if (runCatching { json.parseToJsonElement(body) }.isSuccess) return null
+        itemsArray.find(body)?.let { m ->
+            val complete = completeObjects(body, m.range.last)
+            if (complete.isEmpty()) return null
+            val head = body.substring(0, m.range.last)
+            val built = head + "[" + complete.joinToString(",") { body.substring(it.first, it.last + 1) } + "]" + closers(head)
+            return built.takeIf { runCatching { json.parseToJsonElement(it) }.isSuccess }
+        }
+        return closeDangling(body)
+    }
+
+    /** 从数组 '[' 处扫描，返回每个写完整的顶层对象的闭区间下标 */
+    private fun completeObjects(s: String, arrStart: Int): List<IntRange> {
+        val out = ArrayList<IntRange>()
+        var depth = 0; var inStr = false; var esc = false; var start = -1
+        for (i in arrStart + 1 until s.length) {
+            val c = s[i]
+            if (inStr) { if (esc) esc = false; else if (c == '\\') esc = true; else if (c == '"') inStr = false; continue }
+            when (c) {
+                '\\' -> esc = true
+                '"' -> inStr = true
+                '{', '[' -> { if (depth == 0 && c == '{') start = i; depth++ }
+                '}', ']' -> { depth--; if (depth == 0 && c == '}' && start >= 0) out.add(start..i); if (depth < 0) return out }
+            }
+        }
+        return out
+    }
+
+    /** 前缀里还没闭合的括号，按相反顺序补上 */
+    private fun closers(prefix: String): String {
+        val stack = ArrayList<Char>(); var inStr = false; var esc = false
+        for (c in prefix) {
+            if (inStr) { if (esc) esc = false; else if (c == '\\') esc = true; else if (c == '"') inStr = false; continue }
+            when (c) { '\\' -> esc = true; '"' -> inStr = true; '{', '[' -> stack.add(c); '}', ']' -> if (stack.isNotEmpty()) stack.removeAt(stack.lastIndex) }
+        }
+        return stack.reversed().joinToString("") { if (it == '{') "}" else "]" }
+    }
+
+    /** 最后一个「值写完了」的位置（完整的字符串值、数字/字面量、闭合的括号）；在其后截断并补齐括号 */
+    private fun closeDangling(s: String): String? {
+        var inStr = false; var esc = false; var strStart = -1
+        val stack = ArrayList<Char>()
+        var lastSafe = -1
+        var safeStack = listOf<Char>()
+        fun record(i: Int) { lastSafe = i; safeStack = stack.toList() }
+        var i = 0
+        while (i < s.length) {
+            val c = s[i]
+            if (inStr) {
+                if (esc) esc = false
+                else if (c == '\\') esc = true
+                else if (c == '"') {
+                    inStr = false
+                    // 键不算：后面紧跟冒号，或前面紧挨着 '{' / ','
+                    var j = i + 1
+                    while (j < s.length && s[j].isWhitespace()) j++
+                    var k = strStart - 1
+                    while (k >= 0 && s[k].isWhitespace()) k--
+                    val isKey = (j < s.length && s[j] == ':') || (k >= 0 && (s[k] == '{' || s[k] == ','))
+                    if (!isKey) record(i)
+                }
+            } else when (c) {
+                '"' -> { inStr = true; strStart = i }
+                '{', '[' -> stack.add(c)
+                '}', ']' -> { if (stack.isNotEmpty()) stack.removeAt(stack.lastIndex); record(i) }
+                ',' -> if (i > 0 && (s[i - 1].isDigit() || s[i - 1].isLetter())) record(i - 1) // 数字 / true / false / null 写完了
+            }
+            i++
+        }
+        if (lastSafe < 0) return null
+        var cut = s.substring(0, lastSafe + 1).trimEnd()
+        if (cut.endsWith(",")) cut = cut.dropLast(1).trimEnd()
+        val sb = StringBuilder(cut)
+        for (k in safeStack.indices.reversed()) sb.append(if (safeStack[k] == '{') '}' else ']')
+        return sb.toString().takeIf { runCatching { json.parseToJsonElement(it) }.isSuccess }
+    }
+}
