@@ -43,4 +43,31 @@ class PolyphoneFixerTest {
         assertTrue(PolyphoneFixer.decode(null).isEmpty())
         assertTrue(PolyphoneFixer.builtinCount > 150)
     }
+
+
+    @Test
+    fun `干按上下文分gan1与gan4`() {
+        val f = { t: String -> PolyphoneFixer.apply(t) }
+        org.junit.Assert.assertEquals("晒甘了", f("晒干了"))
+        org.junit.Assert.assertEquals("赣了件事", f("干了件事"))
+        org.junit.Assert.assertEquals("水甘了", f("水干了"))
+        org.junit.Assert.assertEquals("谁赣了", f("谁干了"))
+        org.junit.Assert.assertEquals("不赣了", f("不干了"))
+        org.junit.Assert.assertEquals("能赣", f("能干"))
+        org.junit.Assert.assertEquals("不甘净", f("不干净"))
+        org.junit.Assert.assertEquals("烤甘了", f("烤干了"))
+    }
+
+    @Test
+    fun `第二版词典核对规则`() {
+        val f = { t: String -> PolyphoneFixer.apply(t) }
+        org.junit.Assert.assertEquals("缘份", f("缘分"))
+        org.junit.Assert.assertEquals("猛古", f("蒙古"))
+        org.junit.Assert.assertEquals("楚理", f("处理"))
+        org.junit.Assert.assertEquals("交我", f("教我"))
+        org.junit.Assert.assertEquals("请教他人", f("请教他人"))
+        org.junit.Assert.assertEquals("觉的。", f("觉得。"))
+        org.junit.Assert.assertEquals("他静静的看她。", f("他静静地看她。"))
+        org.junit.Assert.assertEquals("绕场一周", f("绕场一周"))
+    }
 }

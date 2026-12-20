@@ -86,4 +86,19 @@ object SoundScriptRenderer {
         }
         return out
     }
+
+    /** 换角色时的最小间隙：真人接话通常留 200–600 ms，段落自带的停顿多为 0，只剩 TTS 句尾静音会像一个人自问自答（用户 2026-12-20）。同角色沿用段落自带停顿。 */
+    const val TURN_GAP_MS = 600L
+
+    /** 只问「有没有角色」用的能力位：全部不支持，剧本按最保守方式退化，角色信息照常保留 */
+    private val PLAIN_CAPS = TtsCapabilities(engineId = "plain", modelVersion = "", sampleRate = 24000, numSpeakers = 0, supportsSpeed = false)
+
+    /** 素材是否含多个说话人（分段带角色，或叙事稿切得出引号对白）：决定缓存要不要带第二音色 */
+    fun hasRoles(mat: Material): Boolean = runCatching { partsOf(mat, PLAIN_CAPS).any { it.role != null } }.getOrDefault(false)
+
+    fun turnGapMs(part: SpeechPart, next: SpeechPart?, duoOn: Boolean, scale: Float): Long {
+        val own = part.pauseAfterMs
+        if (!duoOn || next == null || part.role == null || next.role == null || next.role == part.role) return if (own > 0) (own * scale).toLong() else 0L
+        return maxOf(if (own > 0) (own * scale).toLong() else 0L, (TURN_GAP_MS * scale).toLong())
+    }
 }

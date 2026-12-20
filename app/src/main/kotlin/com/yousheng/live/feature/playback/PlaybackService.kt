@@ -408,7 +408,8 @@ class PlaybackService : MediaSessionService() {
     private suspend fun refreshReadyAudio() {
         val v = voice ?: return
         val ids = withContext(Dispatchers.IO) {
-            db.audioCacheDao().all().filter { it.voiceId == v.id && it.durationMs > 0 && File(it.path).exists() }.map { it.materialId }.toSet()
+            // 带第二音色的稿子只认带当前第二音色的缓存（文件名后缀），否则刚设置第二音色时会先播旧的单音色版本
+            db.audioCacheDao().all().filter { it.voiceId == v.id && it.durationMs > 0 && File(it.path).exists() }.filter { c -> pool.find(c.materialId)?.let { duoCurrent(it, c) } ?: true }.map { it.materialId }.toSet()
         }
         if (pool.readyAudio != ids) pool = pool.copy(readyAudio = ids)
     }
@@ -704,7 +705,14 @@ class PlaybackService : MediaSessionService() {
     private suspend fun findCached(mat: Material): AudioCache? {
         val v = voice ?: return null
         val c = withContext(Dispatchers.IO) { db.audioCacheDao().find(mat.id, v.id) } ?: return null
-        return c.takeIf { File(it.path).exists() && it.durationMs > 0 }
+        return c.takeIf { File(it.path).exists() && it.durationMs > 0 && duoCurrent(mat, it) }
+    }
+
+    /** 双人对话稿的缓存文件名带第二音色 id；刚设置或更换第二音色后，旧的单音色缓存不能再用（缓存键 = 素材 + 主音色 + 第二音色，ADR 0013 补充） */
+    private fun duoCurrent(mat: Material, c: com.yousheng.live.core.model.AudioCache): Boolean {
+        val duoId = settings.duoVoiceId
+        if (duoId.isBlank() || !SoundScriptRenderer.hasRoles(mat)) return true
+        return c.path.endsWith("_" + duoId + ".wav")
     }
 
     /** 按素材分段合成并用静音拼接（谜语留 3 秒再揭答案；V1.2：有声音剧本时按剧本分段，表演提示按引擎能力降级）。返回 null 表示失败或被抢占。 */
@@ -919,7 +927,9 @@ class PlaybackService : MediaSessionService() {
         suspend fun assemble(i: Int, pcm: ShortArray) {
             val part = parts[i]
             chunks += pcm
-            if (part.pauseAfterMs > 0 && i < parts.lastIndex) chunks += ShortArray((part.pauseAfterMs * scale * rate / 1000).toInt())
+            // 换角色（主播 ↔ 搭档 / 旁白 ↔ 引号对白）至少留 TURN_GAP_MS：段落自带的 pauseMs 多为 0，只剩 TTS 句尾那点静音，听着像一个人自问自答（用户 2026-12-20）
+            val gap = SoundScriptRenderer.turnGapMs(part, parts.getOrNull(i + 1), duoOn = duo != null, scale = scale)
+            if (gap > 0 && i < parts.lastIndex) chunks += ShortArray((gap * rate / 1000).toInt())
         }
         val aborted = AtomicBoolean(false)
         // 试听也会置 onDemand，但没有播放会话（待命时也能试听）：session 判定要放开 previewing（真机 12-20：停止播讲后随机试听报「合成失败」）
@@ -1256,7 +1266,8 @@ class PlaybackService : MediaSessionService() {
                 val id = step.item.takeIf { it.kind == SegmentKind.SPEECH }?.materialId ?: return@repeat
                 // 缓存行在但文件被「清理缓存」删掉的也算缺（readyAudio 已按文件存在性过滤，这里再查一次是防止 readyAudio 还没刷新）
                 val cached = db.audioCacheDao().find(id, v.id)
-                if (id !in pool.readyAudio && id !in synthesizing && (cached == null || !File(cached.path).exists())) todo += id
+                val mat = pool.find(id)
+                if (id !in pool.readyAudio && id !in synthesizing && (cached == null || !File(cached.path).exists() || mat == null || !duoCurrent(mat, cached))) todo += id
             }
             if (session !== s) return@launch
             if (todo.isEmpty()) { log("PREFETCH", "前瞻：接下来几条都已有音频", emptyMap()); return@launch }

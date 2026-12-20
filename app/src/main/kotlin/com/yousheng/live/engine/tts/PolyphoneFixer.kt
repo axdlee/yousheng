@@ -75,9 +75,112 @@ object PolyphoneFixer {
         Rule("颤栗", "战栗"), Rule("称心", "趁心"), Rule("对称", "对趁"), Rule("称职", "趁职"), Rule("相称", "相趁"), Rule("创伤", "疮伤"), Rule("果脯", "果府"), Rule("肉脯", "肉府"),
         Rule("否极泰来", "痞极泰来"), Rule("骨碌", "咕碌"), Rule("雪茄", "雪加"), Rule("柏林", "博林"), Rule("投奔", "投笨"), Rule("复辟", "复毕"), Rule("扁舟", "篇舟"), Rule("血泊", "血坡"),
         Rule("宝藏", "宝葬"), Rule("禅让", "善让"), Rule("压轴", "压纣"), Rule("瓦刀", "袜刀"), Rule("尉迟", "玉迟"), Rule("吁请", "玉请"), Rule("长吁短叹", "长虚短叹"), Rule("择菜", "宅菜"),
+        // 第二版（2026-12-20）：用 ZipVoice 词典逐条核对过，只收词典读法会错的搭配；括号里是目标读法 / 词典原读
+        Rule("晒干了", "晒甘了"),  // shai4 gan1 le5（词典原读 shai4 gan4 le5）
+        Rule("水干了", "水甘了"),  // shui3 gan1 le5（词典原读 shui3 gan4 le5）
+        Rule("汗干了", "汗甘了"),  // han4 gan1 le5（词典原读 han4 gan4 le5）
+        Rule("衣服干了", "衣服甘了"),  // yi1 fu2 gan1 le5（词典原读 yi1 fu2 gan4 le5）
+        Rule("干笋", "甘笋"),  // gan1 sun3（词典原读 gan4 sun3）
+        Rule("干面", "甘面"),  // gan1 mian4（词典原读 gan4 mian4）
+        Rule("干透", "甘透"),  // gan1 tou4（词典原读 gan4 tou4）
+        Rule("烤干", "烤甘"),  // kao3 gan1（词典原读 kao3 gan4）
+        Rule("蒸干", "蒸甘"),  // zheng1 gan1（词典原读 zheng1 gan4）
+        Rule("煮干", "煮甘"),  // zhu3 gan1（词典原读 zhu3 gan4）
+        Rule("烧干", "烧甘"),  // shao1 gan1（词典原读 shao1 gan4）
+        Rule("吹干", "吹甘"),  // chui1 gan1（词典原读 chui1 gan4）
+        Rule("擦干", "擦甘"),  // ca1 gan1（词典原读 ca1 gan4）
+        Rule("抹干", "抹甘"),  // mo3 gan1（词典原读 mo3 gan4）
+        Rule("沥干", "沥甘"),  // li4 gan1（词典原读 li4 gan4）
+        Rule("冻干", "冻甘"),  // dong4 gan1（词典原读 dong4 gan4）
+        Rule("焐干", "焐甘"),  // wu4 gan1（词典原读 wu4 gan4）
+        Rule("地走", "的走"),  // de5 zou3（词典原读 di4 zou3）
+        Rule("地看", "的看"),  // de5 kan4（词典原读 di4 kan4）
+        Rule("地想", "的想"),  // de5 xiang3（词典原读 di4 xiang3）
+        Rule("地笑", "的笑"),  // de5 xiao4（词典原读 di4 xiao4）
+        Rule("地哭", "的哭"),  // de5 ku1（词典原读 di4 ku1）
+        Rule("地问", "的问"),  // de5 wen4（词典原读 di4 wen4）
+        Rule("受得了", "受的瞭"),  // shou4 de5 liao3（词典原读 shou4 de2 le5）
+        Rule("重新来", "虫新来"),  // chong2 xin1 lai2（词典原读 zhong4 xin1 lai2）
+        Rule("多重", "多虫"),  // duo1 chong2（词典原读 duo1 zhong4）
+        Rule("长辈", "肠辈"),  // chang2 bei4（词典原读 zhang3 bei4）
+        Rule("一行字", "一航字"),  // yi1 hang2 zi4（词典原读 yi1 xing2 zi4）
+        Rule("数一数", "属一属"),  // shu3 yi1 shu3（词典原读 shu4 yi1 shu4）
+        Rule("数不过来", "属不过来"),  // shu3 bu4 guo4 lai2（词典原读 shu4 bu4 guo4 lai2）
+        Rule("数不胜数", "属不胜数"),  // shu3 bu4 sheng4 shu4（词典原读 shu3 bu2 sheng4 shu3）
+        Rule("屈指可数", "屈指可属"),  // qu1 zhi3 ke3 shu3（词典原读 qu1 zhi2 ke2 shu3）
+        Rule("睡一觉", "睡一教"),  // shui4 yi1 jiao4（词典原读 shui4 yi1 jue2）
+        Rule("睡个好觉", "睡个好教"),  // shui4 ge4 hao3 jiao4（词典原读 shui4 ge4 hao3 jue2）
+        Rule("便便", "骈骈"),  // pian2 pian2（词典原读 bian4 bian4）
+        Rule("菲薄", "菲伯"),  // fei1 bo2（词典原读 fei3 bo2）
+        Rule("剥橘子", "包橘子"),  // bao1 ju2 zi5（词典原读 bo1 ju2 zi5）
+        Rule("剥开", "包开"),  // bao1 kai1（词典原读 bo1 kai1）
+        Rule("剥掉", "包掉"),  // bao1 diao4（词典原读 bo1 diao4）
+        Rule("剥玉米", "包玉米"),  // bao1 yu4 mi3（词典原读 bo1 yu4 mi3）
+        Rule("生剥", "生包"),  // sheng1 bao1（词典原读 sheng1 bo1）
+        Rule("流了点血", "流了点写"),  // liu2 le5 dian3 xie3（词典原读 liu2 le5 dian3 xue4）
+        Rule("四舍五入", "四射五入"),  // si4 she4 wu3 ru4（词典原读 si4 she3 wu3 ru4）
+        Rule("牛舍", "牛射"),  // niu2 she4（词典原读 niu2 she3）
+        Rule("朝鲜", "朝险"),  // chao2 xian3（词典原读 chao2 xian1）
+        Rule("倒车", "导车"),  // dao3 che1（词典原读 dao4 che1）
+        Rule("背包客", "悲包客"),  // bei1 bao1 ke4（词典原读 bei4 bao1 ke4）
+        Rule("处理", "楚理"),  // chu3 li3（词典原读 chu2 li3）
+        Rule("处女", "楚女"),  // chu3 nv3（词典原读 chu2 nv3）
+        Rule("稳当", "稳荡"),  // wen3 dang4（词典原读 wen3 dang1）
+        Rule("卷子", "倦子"),  // juan4 zi5（词典原读 juan3 zi5）
+        Rule("和药", "活药"),  // huo2 yao4（词典原读 huo4 yao4）
+        Rule("和牌", "糊牌"),  // hu2 pai2（词典原读 he2 pai2）
+        Rule("看孩子", "刊孩子"),  // kan1 hai2 zi5（词典原读 kan4 hai2 zi5）
+        Rule("间距", "见距"),  // jian4 ju4（词典原读 jian1 ju4）
+        Rule("给养", "己养"),  // ji3 yang3（词典原读 ji2 yang3）
+        Rule("给水", "己水"),  // ji3 shui3（词典原读 ji2 shui3）
+        Rule("时差", "时叉"),  // shi2 cha1（词典原读 shi2 cha4）
+        Rule("缘分", "缘份"),  // yuan2 fen4（词典原读 yuan2 fen1）
+        Rule("福分", "福份"),  // fu2 fen4（词典原读 fu2 fen1）
+        Rule("情分", "情份"),  // qing2 fen4（词典原读 qing2 fen1）
+        Rule("猪圈", "猪倦"),  // zhu1 juan4（词典原读 zhu1 quan1）
+        Rule("圈起来", "捐起来"),  // juan1 qi3 lai2（词典原读 quan1 qi3 lai2）
+        Rule("圈养", "捐养"),  // juan1 yang3（词典原读 quan1 yang3）
+        Rule("圈地", "捐地"),  // juan1 di4（词典原读 quan1 di4）
+        Rule("圈住", "捐住"),  // juan1 zhu4（词典原读 quan1 zhu4）
+        Rule("直奔", "直笨"),  // zhi2 ben4（词典原读 zhi2 ben1）
+        Rule("缝了", "逢了"),  // feng2 le5（词典原读 feng4 le5）
+        Rule("缝缝补补", "逢逢补补"),  // feng2 feng2 bu3 bu3（词典原读 feng4 feng4 bu3 bu3）
+        Rule("笼统", "拢统"),  // long3 tong3（词典原读 long2 tong3）
+        Rule("请帖", "请铁"),  // qing3 tie3（词典原读 qing2 tie3）
+        Rule("穿着", "穿卓"),  // chuan1 zhuo2（词典原读 chuan1 zhe5）
+        Rule("着实", "卓实"),  // zhuo2 shi2（词典原读 zhe5 shi2）
+        Rule("单县", "善县"),  // shan4 xian4（词典原读 dan1 xian4）
+        Rule("单雄信", "善雄信"),  // shan4 xiong2 xin4（词典原读 dan1 xiong2 xin4）
+        Rule("仇英", "求英"),  // qiu2 ying1（词典原读 chou2 ying1）
+        Rule("蒙古", "猛古"),  // meng3 gu3（词典原读 meng2 gu3）
+        Rule("倒是", "道是"),  // dao4 shi4（词典原读 dao3 shi4）
+        Rule("用处", "用楚"),  // yong4 chu4（词典原读 yong4 chu3）
+        Rule("卷帘", "捐帘"),  // juan3 lian2（词典原读 juan4 lian2）
     )
 
     private const val CJK = "[\\u4e00-\\u9fa5]"
+
+    /** 上下文规则（2026-12-20 第二版，用户举的例子：晒干了 gān / 干了件事 gàn / 水干了 gān / 谁干了 gàn）：
+     *  词典里单字「干」只有 gàn 一种读法，跨词搭配没有词条就按单字拼，所以靠前后字判断；顺序 = 先判 gān 搭配，再判 gàn 搭配 */
+    private val CONTEXT: List<Pair<Regex, String>> = listOf(
+        // 动词 + 干 → gān（晒干、晾干、烘干、吹干、拧干…）
+        Regex("(?<=[晒晾烘烤蒸煮烧擦拧吹风抹揩沥干阴冻焐])干") to "甘",
+        // 名词 + 干了/干透/干的 → gān（水干了、汗干了、衣服干了）
+        Regex("(?<=[水汗泪衣布地发手嘴碗锅柴粮果菜茶墨漆血迹杯澡盘池河井田路叶纸泥沙盐糖米饭菜汤药酒油服])干(?=了|透|的|得)") to "甘",
+        // 干 + 形容词/名词 → gān（干净、干裂、干枯…）；放在「不干」之前，否则「不干净」会变 gàn
+        Regex("干(?=净|裂|枯|涸|旱|涩|瘪|柴|粮|货|洗|酪|贝|红|草|花|姜|笋|菜|粉|面|松|爽|脆|巴巴)") to "甘",
+        // 干 + 了 + 量词 / 动名词 → gàn（干了件事、干了点活、干了些…、干活、干事、干劲、干嘛、干部、干得、干完、干掉…）
+        Regex("干(?=了[件一个点些半多几这那啥什好两整]|活|事|劲|嘛|吗|部|得|完|掉|起来|下去|到底|仗|架|票|革命|事业|工作|生意|多久)") to "赣",
+        // 代词 + 干 + 的/了/过/不/得/成/完 → gàn（谁干了、我干的、他不干）
+        Regex("(?<=[你我他她它谁咱])干(?=的|了|过|不|得|成|完)") to "赣",
+        // 能干/肯干/实干/苦干/蛮干；不干/没干/别干 → gàn
+        Regex("(?<=[能肯实苦蛮盲死硬巧大大小])干") to "赣",
+        Regex("(?<=[不没别])干") to "赣",
+        // 「地」+ 动词 → 轻声 de（说道地看着他笑）；词典单字「地」只有 dì
+        Regex("($CJK)地(?=说|看|想|笑|哭|问|走|听|读|写|唱|站|坐|等|望|讲|聊|叹|喊|叫|回|躺|睡|摇头|点头|拍|指|盯|瞧)") to "$1的",
+        // 教 + 人/事 → jiāo（教我、教课、教唱歌）；请教/指教/家教/宗教 仍是 jiào
+        Regex("(?<![请指领身言家宗佛道基])教(?=[你我他她大家课唱画做打写读念认算煮绣钓])") to "交",
+    )
 
     /** 语法规照：副词「地」→「的」。ABAB（一步一步地）、AA（慢慢地、高高兴兴地）、常用副词白名单 */
     private val ADVERB_PATTERNS: List<Pair<Regex, String>> = listOf(
@@ -88,10 +191,10 @@ object PolyphoneFixer {
 
     /** 语法规照：补语「得」→「的」（跑得快、觉得、记得、显得）；动词白名单后接汉字才算 */
     private val COMPLEMENT_DE: Pair<Regex, String> =
-        Regex("([跑走做写唱跳玩吃睡过活觉懂晓显值认记气急累忙闲坐站躺拿提举抬飞转卖买读学舍来省免使落剩])得(?=$CJK)") to "$1的"
+        Regex("([跑走做写唱跳玩吃睡过活觉懂晓显值认记气急累忙闲坐站躺拿提举抬飞转卖买读学舍来省免使落剩])得(?=$CJK|[，。！？、；：,.!?;:]|$)") to "$1的"
 
     /** 内置规则条数（设置页展示用） */
-    val builtinCount: Int get() = BUILTIN_WORDS.size + ADVERB_PATTERNS.size + 1
+    val builtinCount: Int get() = BUILTIN_WORDS.size + CONTEXT.size + ADVERB_PATTERNS.size + 1
 
     /**
      * 送 TTS 前的处理。enabled=false 只跳过内置规则，用户规则始终生效（用户加的规则是明确的意图）。
@@ -102,6 +205,7 @@ object PolyphoneFixer {
         var out = text
         for (r in userRules) if (out.contains(r.from)) out = out.replace(r.from, r.to)
         if (enabled) {
+            for ((re, rep) in CONTEXT) out = out.replace(re, rep)
             for (r in BUILTIN_WORDS) if (out.contains(r.from)) out = out.replace(r.from, r.to)
             for ((re, rep) in ADVERB_PATTERNS) out = out.replace(re, rep)
             out = out.replace(COMPLEMENT_DE.first, COMPLEMENT_DE.second)
