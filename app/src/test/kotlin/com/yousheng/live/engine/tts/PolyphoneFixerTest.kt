@@ -70,4 +70,22 @@ class PolyphoneFixerTest {
         org.junit.Assert.assertEquals("他静静的看她。", f("他静静地看她。"))
         org.junit.Assert.assertEquals("绕场一周", f("绕场一周"))
     }
+
+    @Test
+    fun `转转读四声`() {
+        val f = { t: String -> PolyphoneFixer.apply(t) }
+        org.junit.Assert.assertEquals("我去市场赚赚。", f("我去市场转转。"))
+        org.junit.Assert.assertEquals("赚了一圈", f("转了一圈"))
+        org.junit.Assert.assertEquals("转机", f("转机"))
+    }
+
+    @Test
+    fun `选中读四声_中间不变`() {
+        val f = { t: String -> PolyphoneFixer.apply(t) }
+        org.junit.Assert.assertEquals("被选众了", f("被选中了"))
+        org.junit.Assert.assertEquals("看众了", f("看中了"))
+        org.junit.Assert.assertEquals("众奖", f("中奖"))
+        org.junit.Assert.assertEquals("看中间", f("看中间"))
+        org.junit.Assert.assertEquals("中间", f("中间"))
+    }
 }

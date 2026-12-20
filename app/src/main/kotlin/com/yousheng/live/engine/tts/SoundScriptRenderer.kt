@@ -96,9 +96,21 @@ object SoundScriptRenderer {
     /** 素材是否含多个说话人（分段带角色，或叙事稿切得出引号对白）：决定缓存要不要带第二音色 */
     fun hasRoles(mat: Material): Boolean = runCatching { partsOf(mat, PLAIN_CAPS).any { it.role != null } }.getOrDefault(false)
 
+    /** 句间基础停顿（用户反馈长稿句子之间太急）：剧本没给停顿时，句末标点 350 ms、句中 150 ms，再乘停顿倍率 */
+    fun basePauseMs(part: SpeechPart): Long {
+        if (part.pauseAfterMs > 0) return part.pauseAfterMs
+        val last = part.text.trimEnd().lastOrNull() ?: return 0L
+        return when (last) {
+            '。', '！', '？', '!', '?', '…', '”', '"' -> 350L
+            '，', ',', '、', '；', ';', '：', ':' -> 150L
+            else -> 0L
+        }
+    }
+
     fun turnGapMs(part: SpeechPart, next: SpeechPart?, duoOn: Boolean, scale: Float): Long {
-        val own = part.pauseAfterMs
-        if (!duoOn || next == null || part.role == null || next.role == null || next.role == part.role) return if (own > 0) (own * scale).toLong() else 0L
+        val own = basePauseMs(part)
+        // null 角色 = 主音色（旁白）：旁白 ↔ 搭档、旁白 ↔ 引号对白同样算换角色
+        if (!duoOn || next == null || (part.role ?: "") == (next.role ?: "")) return if (own > 0) (own * scale).toLong() else 0L
         return maxOf(if (own > 0) (own * scale).toLong() else 0L, (TURN_GAP_MS * scale).toLong())
     }
 }

@@ -240,6 +240,18 @@ class PlaybackService : MediaSessionService() {
         setMediaNotificationProvider(DefaultMediaNotificationProvider.Builder(this).setChannelName(R.string.notif_channel_playback).build())
         // Media3 只管理已 addSession 的会话：不加的话媒体通知永远不会替换自建的「正在准备播讲」通知（真机 2026-12-19 09:40 实测）
         mediaSession?.let { addSession(it) }
+        // 多音字规则升级（ADR 0017）：旧缓存是按旧读法合成的，整体作废、按新规则重合成；这是用户听到「改了规则还是旧读法」的根因
+        scope.launch {
+            val cur = com.yousheng.live.core.data.AppGraph.settings.settings.first()
+            if (cur.pronVersion != com.yousheng.live.engine.tts.PolyphoneFixer.VERSION) {
+                val old = db.audioCacheDao().all()
+                old.forEach { c -> runCatching { File(c.path).delete() } }
+                db.audioCacheDao().clear()
+                com.yousheng.live.core.data.AppGraph.settings.setPronVersion(com.yousheng.live.engine.tts.PolyphoneFixer.VERSION)
+                log("CACHE", "多音字规则升级到 v" + com.yousheng.live.engine.tts.PolyphoneFixer.VERSION, mapOf("作废缓存" to old.size))
+                statusText = "读音规则已更新，正在重新合成音频"; publish()
+            }
+        }
         dispatcher = CommandDispatcher(control)
         PlaybackLink.attach(dispatcher)
         scope.launch {
@@ -462,6 +474,7 @@ class PlaybackService : MediaSessionService() {
                 when (step) {
                     is Step.Next -> {
                         schedule = step.state
+                        exhaustedWaits = 0
                         withContext(Dispatchers.IO) { db.queueDao().upsertAll(listOf(step.item)) }
                         step.events.forEach { ev ->
                             when (ev) {
@@ -492,9 +505,15 @@ class PlaybackService : MediaSessionService() {
                     }
                     is Step.Done -> {
                         schedule = step.state
-                        log("PLAN", "方案无可播内容", mapOf("reason" to step.reason))
-                        statusText = step.reason
-                        endSession(SessionState.STOPPED)
+                        // 不直接停播（真机 2026-12-20：几条播完就「方案无可播内容」结束，用户以为应用坏了）：底乐垫场等补货/合成，连续几轮仍没有才结束
+                        exhaustedWaits++
+                        log("PLAN", "方案无可播内容", mapOf("reason" to step.reason, "wait" to exhaustedWaits))
+                        if (exhaustedWaits > MAX_EXHAUSTED_WAITS) {
+                            statusText = "方案可播内容已播完，垫场 " + MAX_EXHAUSTED_WAITS * EXHAUSTED_WAIT_MIN + " 分钟仍没有新内容，播讲结束"
+                            endSession(SessionState.STOPPED)
+                        } else {
+                            bedOnly(EXHAUSTED_WAIT_MIN, "方案可播内容已播完：底乐垫场 " + EXHAUSTED_WAIT_MIN + " 分钟，补货或合成好后自动继续（第 " + exhaustedWaits + "/" + MAX_EXHAUSTED_WAITS + " 次）")
+                        }
                     }
                 }
             } finally {
@@ -504,6 +523,26 @@ class PlaybackService : MediaSessionService() {
     }
 
     private fun nextPosition(): Int = (currentItem?.position ?: -1) + 1
+
+    /** 底乐整段播出（只听音乐 / 素材耗尽垫场共用），计时结束后走正常调度；不含上一条的收尾逻辑 */
+    private suspend fun bedOnly(minutes: Int, status: String) {
+        phaseBeforePause = SessionState.PLAYING
+        phase = SessionState.MUSIC_ONLY
+        stopBed()
+        speech.repeatMode = Player.REPEAT_MODE_ONE
+        speech.setMediaItem(bedMusic())
+        // 底乐音量被调到 0 时只听音乐会一片死寂：本段临时按 60% 播，并在状态里说明
+        val boosted = bedFull() <= 0.02f
+        speech.volume = if (boosted) 0.6f else bedFull()
+        speech.prepare(); speech.play()
+        currentItem = QueueItem(UUID.randomUUID().toString(), session!!.id, plan?.revision ?: 1, "music-only", schedule.segmentIndex, SegmentKind.MUSIC, plannedMs = minutes * 60_000L, audioState = AudioState.NOT_REQUIRED, status = QueueItemStatus.PLAYING, position = nextPosition(), enqueuedAt = System.currentTimeMillis())
+        statusText = status
+        publish()
+        startPhaseTimer(minutes * 60_000L)
+        log("PLAY", "底乐段", mapOf("minutes" to minutes, "status" to status))
+    }
+
+    private fun thermalPauseStatus() = pauseStatus(settings.thermalGuard)
 
     private suspend fun playItem(item: QueueItem) {
         currentItem = item
@@ -722,6 +761,8 @@ class PlaybackService : MediaSessionService() {
     @Volatile private var lastSynthError: String? = null
     /** 连续垫场次数：云端一直不可用时垫场时长逐次加长（1→5 分钟），成功一次即归零 */
     private var cloudBridgeCount = 0
+    /** 方案可播内容耗尽后已垫场的次数：调度出下一条就归零；超过上限才真正结束会话 */
+    private var exhaustedWaits = 0
     /** 上一次进入冷却的原因（冷却期内每次垫场都提示） */
     private var cloudLastFault: String = ""
     /** 本地 ZipVoice 的冷却与上次失败原因（ADR 0010） */
@@ -898,6 +939,7 @@ class PlaybackService : MediaSessionService() {
                 duo == null || part.role == null -> v
                 // 叙事稿切出来的引号对白固定用第二音色（旁白一直是主音色，不存在「第一个角色=主播」的推断）
                 part.role == SoundScriptRenderer.DIALOGUE_ROLE -> duo
+                part.role == "搭档" -> duo
                 else -> { if (mainRole == null) mainRole = part.role; if (part.role == mainRole) v else duo }
             }
         }
@@ -966,7 +1008,11 @@ class PlaybackService : MediaSessionService() {
         val durationMs = samples.size * 1000L / rate
         val now = System.currentTimeMillis()
         val cache = AudioCache(mat.id + ":" + v.id, mat.id, v.id, eng.id, eng.modelVersion, target.absolutePath, durationMs, rate, target.length(), now, now)
-        withContext(Dispatchers.IO) { db.audioCacheDao().upsert(cache) }
+        withContext(Dispatchers.IO) {
+            // 同一素材换过第二音色后文件名不同：旧行指向的旧文件顺手删掉，不留孤儿音频
+            db.audioCacheDao().find(mat.id, v.id)?.takeIf { it.path != target.absolutePath }?.let { old -> File(old.path).delete(); log("CACHE", "换第二音色，旧缓存作废", mapOf("material" to mat.title, "old" to File(old.path).name)) }
+            db.audioCacheDao().upsert(cache)
+        }
         log("TTS", "合成完成", mapOf("engine" to eng.id, "duo" to duoEng?.id, "material" to mat.title, "durationMs" to durationMs, "wallMs" to now - t0, "srcRate" to rawRate[0], "rtf" to "%.2f".format((now - t0).toFloat() / durationMs.coerceAtLeast(1))))
         return cache
     }
@@ -1188,7 +1234,7 @@ class PlaybackService : MediaSessionService() {
                 delay(REPLENISH_INTERVAL_MS)
                 if (!settings.autogen || session == null) { releaseEngineIfIdle(); continue }
                 // 温控只拦本地引擎的补货合成（云端补货几乎不占 CPU）；文字补货（LLM）不受影响
-                val hot = (monitor.sample().thermalStatus ?: 0) >= THERMAL_PAUSE_STATUS && engineOrder().first() == false
+                val hot = (monitor.sample().thermalStatus ?: 0) >= thermalPauseStatus() && engineOrder().first() == false
                 if (hot) {
                     if (statusText.isEmpty()) { statusText = "机身较热，本地合成暂停补货"; publish() }
                 } else if (statusText == "机身较热，本地合成暂停补货") { statusText = ""; publish() }
@@ -1274,7 +1320,7 @@ class PlaybackService : MediaSessionService() {
             val mats = todo.mapNotNull { pool.find(it) }
             if (mats.isEmpty()) return@launch
             val cloudFirst = engineOrder().first()
-            val hot = (monitor.sample().thermalStatus ?: 0) >= THERMAL_PAUSE_STATUS && !cloudFirst
+            val hot = (monitor.sample().thermalStatus ?: 0) >= thermalPauseStatus() && !cloudFirst
             log("PREFETCH", "前瞻合成", mapOf("count" to mats.size, "titles" to mats.joinToString("、") { it.title }, "cloudFirst" to cloudFirst, "hot" to hot))
             coroutineScope {
                 // 云端可并行（限 2 路，补货循环另算）；本地单模型串行
@@ -1498,22 +1544,10 @@ class PlaybackService : MediaSessionService() {
             if (session == null) return false
             if (currentItem != null) finishItem(skipped = true, note = "切到只听音乐", advance = false)
             if (session == null) return false
-            phaseBeforePause = SessionState.PLAYING
-            phase = SessionState.MUSIC_ONLY
-            stopBed()
-            speech.repeatMode = Player.REPEAT_MODE_ONE
-            speech.setMediaItem(bedMusic())
-            // 底乐音量被调到 0 时只听音乐会一片死寂：本段临时按 60% 播，并在状态里说明
-            val boosted = bedFull() <= 0.02f
-            speech.volume = if (boosted) 0.6f else bedFull()
-            speech.prepare(); speech.play()
-            currentItem = QueueItem(UUID.randomUUID().toString(), session!!.id, plan?.revision ?: 1, "music-only", schedule.segmentIndex, SegmentKind.MUSIC, plannedMs = minutes * 60_000L, audioState = AudioState.NOT_REQUIRED, status = QueueItemStatus.PLAYING, position = nextPosition(), enqueuedAt = System.currentTimeMillis())
-            statusText = "只听音乐 · " + minutes + " 分钟" + (if (bedFull() <= 0.02f) "（底乐音量是 0%，本段临时 60%）" else "")
-            publish()
-            startPhaseTimer(minutes * 60_000L)
-            log("PLAY", "只听音乐", mapOf("minutes" to minutes))
+            bedOnly(minutes, "只听音乐 · " + minutes + " 分钟" + (if (bedFull() <= 0.02f) "（底乐音量是 0%，本段临时 60%）" else ""))
             return true
         }
+
 
         override suspend fun silence(minutes: Int): Boolean {
             if (session == null) return false
@@ -1910,8 +1944,12 @@ class PlaybackService : MediaSessionService() {
         const val ACTION_PREPARE = "com.yousheng.live.action.PREPARE"
         const val STOCK_TARGET_MINUTES = 30
         const val ATTACK_MS = 250L
+        /** 方案可播内容耗尽时每轮底乐垫场的分钟数与最多轮数（补货循环按库存目标工作，云端一条稿子 1–2 分钟就能到） */
+        const val EXHAUSTED_WAIT_MIN = 2
+        const val MAX_EXHAUSTED_WAITS = 3
         const val RELEASE_MS = 600L
-        const val THERMAL_PAUSE_STATUS = 3   // PowerManager.THERMAL_STATUS_SEVERE：Ace 3 亮屏空闲就到 1–2，2 就停补货太保守（用户反馈）；只拦本地引擎
+        /** 本地合成过热保护阈值（用户反馈「机身不热却停补货」）：off 不拦 / relaxed ≥ 4 CRITICAL（默认）/ standard ≥ 3 SEVERE；只拦本地引擎 */
+        fun pauseStatus(guard: String): Int = when (guard) { "off" -> 99; "standard" -> 3; else -> 4 }
         const val REPLENISH_INTERVAL_MS = 20_000L
         const val ENGINE_IDLE_RELEASE_MS = 10 * 60_000L
         const val CLOUD_COOLDOWN_MS = 45_000L   // 短于最短垫场（1 分钟），垫场结束即可重试

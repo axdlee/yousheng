@@ -48,8 +48,12 @@ data class Settings(
     val voiceMode: String = "fixed",
     /** 播讲引擎（ADR 0010）：auto 本地 ZipVoice 优先、云端兜底 / zipvoice 只用本地 / cloud 只用云端 */
     val ttsEngine: String = "auto",
+    /** 本地合成过热保护：off 不拦 / relaxed 只在系统 Thermal Status ≥ 4（CRITICAL）才停本地补货（默认）/ standard ≥ 3 */
+    val thermalGuard: String = "relaxed",
+    /** 已应用的多音字规则版本（PolyphoneFixer.VERSION）：不一致时播放服务作废全部音频缓存 */
+    val pronVersion: Int = 0,
     /** 停顿倍率（%）：作用于剧本停顿与段落间静音 */
-    val pauseScale: Int = 100,
+    val pauseScale: Int = 150,
     /** 主播档案：主题/背景/特长/语气/观众/禁忌/直播阶段，云端 LLM 的上下文来源 */
     val profile: BroadcasterProfile = BroadcasterProfile.DEFAULT,
     /** 首次引导是否已完成（含「先逛逛」）；false 时启动进引导页 */
@@ -81,6 +85,8 @@ class SettingsRepository(private val context: Context, private val secrets: Secr
         val duoVoiceId = stringPreferencesKey("duo_voice_id")
         val voiceMode = stringPreferencesKey("voice_mode")
         val ttsEngine = stringPreferencesKey("tts_engine")
+        val thermalGuard = stringPreferencesKey("thermal_guard")
+        val pronVersion = intPreferencesKey("pron_version")
         val pauseScale = intPreferencesKey("pause_scale")
         val remoteEnabled = booleanPreferencesKey("remote_enabled")
         val remoteTokens = stringSetPreferencesKey("remote_tokens")
@@ -123,7 +129,9 @@ class SettingsRepository(private val context: Context, private val secrets: Secr
             duoVoiceId = p[K.duoVoiceId] ?: "",
             voiceMode = p[K.voiceMode] ?: "fixed",
             ttsEngine = p[K.ttsEngine] ?: "auto",
-            pauseScale = p[K.pauseScale] ?: 100,
+            thermalGuard = p[K.thermalGuard] ?: "relaxed",
+            pronVersion = p[K.pronVersion] ?: 0,
+            pauseScale = p[K.pauseScale] ?: 150,
             remoteEnabled = p[K.remoteEnabled] ?: false,
             remoteTokens = p[K.remoteTokens] ?: emptySet(),
             craftStage = p[K.craftStage] ?: CraftStage.SELECT.key,
@@ -169,6 +177,8 @@ class SettingsRepository(private val context: Context, private val secrets: Secr
     suspend fun setDuoVoiceId(id: String) = context.dataStore.edit { it[K.duoVoiceId] = id }
     suspend fun setVoiceMode(mode: String) = context.dataStore.edit { it[K.voiceMode] = mode }
     suspend fun setTtsEngine(engine: String) = context.dataStore.edit { it[K.ttsEngine] = engine }
+    suspend fun setThermalGuard(v: String) = context.dataStore.edit { it[K.thermalGuard] = v }
+    suspend fun setPronVersion(v: Int) = context.dataStore.edit { it[K.pronVersion] = v }
     suspend fun setPauseScale(percent: Int) = context.dataStore.edit { it[K.pauseScale] = percent.coerceIn(50, 200) }
     suspend fun setRemoteEnabled(on: Boolean) = context.dataStore.edit { it[K.remoteEnabled] = on }
     suspend fun addRemoteToken(sha: String) = context.dataStore.edit { it[K.remoteTokens] = (it[K.remoteTokens] ?: emptySet()) + sha }

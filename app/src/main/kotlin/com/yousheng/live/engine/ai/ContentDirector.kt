@@ -104,7 +104,7 @@ class ContentDirector(
             // 主播工作室：只有「已确认」的知识条目进提示词（事实/FAQ 引用、persona 定口吻、forbidden 作禁题）
             val confirmed = db.knowledgeDao().confirmed()
             val base = GenerationRequest(
-                categoryId = cat, theme = theme ?: "", goal = goal?.takeIf { it.isNotBlank() } ?: rule?.purpose.orEmpty(), count = if (cat in ContentSpec.interpretive) count.coerceIn(1, 4) else count.coerceIn(1, 10), style = style ?: "",
+                categoryId = cat, duoHost = com.yousheng.live.core.data.AppGraph.settings.settings.first().duoVoiceId.isNotBlank(), theme = theme ?: "", goal = goal?.takeIf { it.isNotBlank() } ?: rule?.purpose.orEmpty(), count = if (cat in ContentSpec.interpretive) count.coerceIn(1, 4) else count.coerceIn(1, 10), style = style ?: "",
                 sourceRefs = emptyList(),
                 referenceExamples = sameCat.filter { it.origin.name == "CURATED" }.shuffled().take(3).map { it.title },
                 excludeFingerprints = live.sortedByDescending { it.createdAt }.take(60).map { it.normalizedHash },
@@ -195,7 +195,7 @@ class ContentDirector(
             for (src in sources) {
                 if (cancelled.contains(id)) break
                 val base = GenerationRequest(
-                    categoryId = categoryId, goal = if (ContentSpec.isSketch(src)) "讲解式播讲" else "解读式改写", count = 1, style = styleName ?: "", lengthRange = "",
+                    categoryId = categoryId, duoHost = com.yousheng.live.core.data.AppGraph.settings.settings.first().duoVoiceId.isNotBlank(), goal = if (ContentSpec.isSketch(src)) "讲解式播讲" else "解读式改写", count = 1, style = styleName ?: "", lengthRange = "",
                     excludeFingerprints = live.sortedByDescending { it.createdAt }.take(60).map { it.normalizedHash },
                     knowledgeFacts = facts, persona = persona, topics = com.yousheng.live.core.model.BroadcasterProfileRuntime.current.topics, forbiddenTopics = forbidden, styles = styles,
                     interpret = true, sourceTitle = src.title, sourceText = src.speechText, timeOfDay = timeOfDay(),
@@ -247,7 +247,7 @@ class ContentDirector(
         val forbidden = confirmed.filter { it.category == "forbidden" }.map { it.title }
         val live = repo.allLive()
         val base = GenerationRequest(
-            categoryId = src.categoryId, goal = if (ContentSpec.isSketch(src)) "讲解式播讲" else "解读式改写", count = 1, style = styleName ?: "", lengthRange = "",
+            categoryId = src.categoryId, duoHost = com.yousheng.live.core.data.AppGraph.settings.settings.first().duoVoiceId.isNotBlank(), goal = if (ContentSpec.isSketch(src)) "讲解式播讲" else "解读式改写", count = 1, style = styleName ?: "", lengthRange = "",
             excludeFingerprints = live.sortedByDescending { it.createdAt }.take(60).map { it.normalizedHash },
             knowledgeFacts = facts, persona = persona, topics = com.yousheng.live.core.model.BroadcasterProfileRuntime.current.topics, forbiddenTopics = forbidden, styles = styles,
             interpret = true, sourceTitle = src.title, sourceText = src.speechText, timeOfDay = timeOfDay(),

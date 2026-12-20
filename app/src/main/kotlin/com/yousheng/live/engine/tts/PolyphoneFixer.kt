@@ -153,6 +153,8 @@ object PolyphoneFixer {
         Rule("单雄信", "善雄信"),  // shan4 xiong2 xin4（词典原读 dan1 xiong2 xin4）
         Rule("仇英", "求英"),  // qiu2 ying1（词典原读 chou2 ying1）
         Rule("蒙古", "猛古"),  // meng3 gu3（词典原读 meng2 gu3）
+        Rule("膈应", "各硬"),  // ge4 ying（词典单字 膈 ge2 应 ying1；用户真机反馈）
+        Rule("转转", "赚赚"), Rule("转一圈", "赚一圈"), Rule("转了一圈", "赚了一圈"), Rule("转两圈", "赚两圈"), Rule("转了几圈", "赚了几圈"),  // zhuan4（词典原读 zhuan3；用户真机反馈「去市场转转」）
         Rule("倒是", "道是"),  // dao4 shi4（词典原读 dao3 shi4）
         Rule("用处", "用楚"),  // yong4 chu4（词典原读 yong4 chu3）
         Rule("卷帘", "捐帘"),  // juan3 lian2（词典原读 juan4 lian2）
@@ -180,6 +182,10 @@ object PolyphoneFixer {
         Regex("($CJK)地(?=说|看|想|笑|哭|问|走|听|读|写|唱|站|坐|等|望|讲|聊|叹|喊|叫|回|躺|睡|摇头|点头|拍|指|盯|瞧)") to "$1的",
         // 教 + 人/事 → jiāo（教我、教课、教唱歌）；请教/指教/家教/宗教 仍是 jiào
         Regex("(?<![请指领身言家宗佛道基])教(?=[你我他她大家课唱画做打写读念认算煮绣钓])") to "交",
+        // 动词 + 中 → zhòng（选中、猜中、击中、看中）；中 + 了/奖/毒/标/招/计 → zhòng（用户真机反馈「被选中了」读成一声）
+        Regex("(?<=[选猜击射投考])中") to "众",
+        Regex("看中(?![间午级心部文年国])") to "看众",
+        Regex("中(?=了|奖|毒|标|招|计|圈套|埋伏|风|暑|弹|意)") to "众",
     )
 
     /** 语法规照：副词「地」→「的」。ABAB（一步一步地）、AA（慢慢地、高高兴兴地）、常用副词白名单 */
@@ -192,6 +198,9 @@ object PolyphoneFixer {
     /** 语法规照：补语「得」→「的」（跑得快、觉得、记得、显得）；动词白名单后接汉字才算 */
     private val COMPLEMENT_DE: Pair<Regex, String> =
         Regex("([跑走做写唱跳玩吃睡过活觉懂晓显值认记气急累忙闲坐站躺拿提举抬飞转卖买读学舍来省免使落剩])得(?=$CJK|[，。！？、；：,.!?;:]|$)") to "$1的"
+
+    /** 读法规则版本：改动任何规则（词级 / 上下文 / 副词）必须 +1；播放服务启动时据此作废旧音频缓存（PRD 缓存键含 pronunciationVersion） */
+    const val VERSION = 3
 
     /** 内置规则条数（设置页展示用） */
     val builtinCount: Int get() = BUILTIN_WORDS.size + CONTEXT.size + ADVERB_PATTERNS.size + 1

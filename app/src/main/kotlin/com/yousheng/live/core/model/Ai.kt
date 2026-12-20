@@ -37,6 +37,8 @@ data class GenerationRequest(
     val sourceText: String = "",
     /** 时段：早上 / 下午 / 晚上 / 深夜，影响语气与节奏 */
     val timeOfDay: String = "",
+    /** 配置了对话第二音色：写成双主持交替（segments 带 speaker 主播/搭档），PRD「双主持人分段并绑定音色」 */
+    val duoHost: Boolean = false,
 )
 
 @Serializable

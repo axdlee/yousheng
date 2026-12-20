@@ -142,6 +142,7 @@ class VoiceSettingsViewModel(private val settings: SettingsRepository) : ViewMod
     // ---------------------------------------------------------------- 本地 ZipVoice（ADR 0010）
 
     fun setTtsEngine(e: String) = viewModelScope.launch { settings.setTtsEngine(e) }
+    fun setThermalGuard(v: String) = viewModelScope.launch { settings.setThermalGuard(v) }
 
     fun setEnabled(on: Boolean) = viewModelScope.launch { settings.setPttEnabled(on) }
     fun setMaxSeconds(n: Int) = viewModelScope.launch { settings.setPttMaxSeconds(n) }
@@ -266,6 +267,14 @@ fun VoiceSettingsScreen(onBack: () -> Unit, onOpenVoices: () -> Unit = {}, vm: V
                         YsPill(text = label, selected = settings.ttsEngine == k, onClick = { vm.setTtsEngine(k) })
                     }
                 }
+                Hairline()
+                Text("本地合成过热保护", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("relaxed" to "宽松 · 系统报严重过热才停", "standard" to "标准", "off" to "关").forEach { (k, label) ->
+                        YsPill(text = label, selected = settings.thermalGuard == k, onClick = { vm.setThermalGuard(k) })
+                    }
+                }
+                Text("只影响本地 ZipVoice 的后台补货与前瞻合成，云端合成不受影响；系统过热会自己降频，关掉也不会损坏手机。", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                 val modelTick by vm.modelTick.collectAsState()  // 直接读 .value 不会触发重组，状态行会停在导入前的旧文案
                 // 正式包内置模型首启在后台释放：释放中显示进度，释放完（running 翻转）重算就绪状态
                 val bundle by com.yousheng.live.engine.model.BundledModels.progress.collectAsState()

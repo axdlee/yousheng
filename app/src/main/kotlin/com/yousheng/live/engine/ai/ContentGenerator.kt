@@ -155,7 +155,7 @@ class ContentGenerator(
 ${if (req.persona.isNotBlank()) "10. persona 是主播自己写的人设与语言风格，所有内容都用这个口吻与称呼，不得与之矛盾。" else ""}
 ${if (req.interpret) interpretBlock(req) else ""}
 soundScript 结构：{"categoryId":"${req.categoryId}","voiceProfileId":"","delivery":{"emotion":"","intensity":0.6,"style":"","pace":1.0},"segments":[{"type":"speech","text":"","emotion":null,"emphasis":[],"paralinguistic":null},{"type":"pause","durationMs":800},{"type":"expression","expression":"","intensity":0.6}]}；paralinguistic 只能取 laughter / sigh / breath。
-doubleSpeaker 栏目（双人对话）必须在 segments 里给 speaker（如「主播」「搭档」）。"""
+${if (req.duoHost) "本档节目是双主持（主播 = 主音色，搭档 = 第二音色）：segments 每段必须给 speaker（只能是「主播」或「搭档」），写成两人自然交替的对话式播讲：主播主讲，搭档接话、反问、感叹、补充；讲解类栏目主播为主、搭档只接话 3–6 次；不要写成一个人的独白，也不要出现第三个人。" else "doubleSpeaker 栏目（双人对话）必须在 segments 里给 speaker（如「主播」「搭档」）。"}"""
         val user = buildJsonObject {
             put("request", json.encodeToJsonElement(GenerationRequest.serializer(), req))
             put("近期已播、请勿重复的标题", JsonArray(recentTitles.take(30).map { JsonPrimitive(it) }))

@@ -61,4 +61,29 @@ class SoundScriptRendererTest {
         assertEquals(listOf("正文一。", "正文二。"), SoundScriptRenderer.partsOf(m.copy(soundScriptJson = "{broken"), kokoro).map { it.text })
         assertEquals(listOf("正文一。正文二。"), SoundScriptRenderer.partsOf(m.copy(soundScriptJson = "{broken", segmentsJson = null), kokoro).map { it.text })
     }
+
+
+    @Test
+    fun `换角色至少留600ms_同角色沿用段落停顿`() {
+        val a = com.yousheng.live.engine.tts.SpeechPart("你好", role = "主播")
+        val b = com.yousheng.live.engine.tts.SpeechPart("诶", role = "搭档")
+        val n = com.yousheng.live.engine.tts.SpeechPart("旁白")
+        org.junit.Assert.assertEquals(600L, SoundScriptRenderer.turnGapMs(a, b, duoOn = true, scale = 1f))
+        org.junit.Assert.assertEquals(600L, SoundScriptRenderer.turnGapMs(n, b, duoOn = true, scale = 1f))
+        org.junit.Assert.assertEquals(1200L, SoundScriptRenderer.turnGapMs(a, b, duoOn = true, scale = 2f))
+        org.junit.Assert.assertEquals(0L, SoundScriptRenderer.turnGapMs(b, b.copy(text = "继续"), duoOn = true, scale = 1f))
+        org.junit.Assert.assertEquals(900L, SoundScriptRenderer.turnGapMs(com.yousheng.live.engine.tts.SpeechPart("x", pauseAfterMs = 900), b, duoOn = true, scale = 1f))
+        org.junit.Assert.assertEquals(0L, SoundScriptRenderer.turnGapMs(a, b, duoOn = false, scale = 1f))
+        org.junit.Assert.assertEquals(0L, SoundScriptRenderer.turnGapMs(a, null, duoOn = true, scale = 1f))
+        // 剧本没给停顿时按标点补基础停顿：句末 350、句中 150，再乘倍率
+        org.junit.Assert.assertEquals(350L, SoundScriptRenderer.turnGapMs(com.yousheng.live.engine.tts.SpeechPart("一句。"), b.copy(role = null), duoOn = false, scale = 1f))
+        org.junit.Assert.assertEquals(525L, SoundScriptRenderer.turnGapMs(com.yousheng.live.engine.tts.SpeechPart("一句。"), b.copy(role = null), duoOn = false, scale = 1.5f))
+        org.junit.Assert.assertEquals(150L, SoundScriptRenderer.turnGapMs(com.yousheng.live.engine.tts.SpeechPart("半句，"), b.copy(role = null), duoOn = false, scale = 1f))
+        // 含角色判定：分段带角色或叙事稿切得出引号对白都算
+        val mm = Material(id = "m", title = "t", displayText = "d", speechText = "今天天气不错。", categoryId = "jokes", normalizedHash = "h", createdAt = 0)
+        val seg = mm.copy(segmentsJson = "[{\"role\":\"主播\",\"text\":\"你来了。\"},{\"role\":\"搭档\",\"text\":\"来了。\"}]", soundScriptJson = null)
+        assertTrue(SoundScriptRenderer.hasRoles(seg))
+        assertTrue(SoundScriptRenderer.hasRoles(mm.copy(soundScriptJson = null, segmentsJson = null, speechText = "我妈说：“你这记性。”我笑了。")))
+        assertTrue(!SoundScriptRenderer.hasRoles(mm.copy(soundScriptJson = null, segmentsJson = null, speechText = "今天天气不错。")))
+    }
 }

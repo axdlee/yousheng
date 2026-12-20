@@ -204,6 +204,7 @@ interface AudioCacheDao {
     @Query("DELETE FROM audio_cache WHERE id = :id") suspend fun delete(id: String)
     @Query("DELETE FROM audio_cache WHERE materialId = :materialId") suspend fun deleteByMaterial(materialId: String): Int
     @Query("DELETE FROM audio_cache WHERE voiceId = :voiceId") suspend fun deleteByVoice(voiceId: String): Int
+    @Query("DELETE FROM audio_cache") suspend fun clear(): Int
 }
 
 @Dao
