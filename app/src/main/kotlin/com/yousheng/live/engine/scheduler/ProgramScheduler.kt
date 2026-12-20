@@ -30,6 +30,8 @@ data class MaterialPool(
     val skipRate: Map<String, Float> = emptyMap(),
     /** 偏好记忆：本场之外被连续跳过 ≥2 次的素材，默认不再出现（全部被排除时放宽）。 */
     val dislikedIds: Set<String> = emptySet(),
+    /** 本场音色已有合成音频的素材 id：调度时优先播它们（本地 ZipVoice 比实时慢，播没音频的素材必然冷场，用户 2026-12-20 反馈「中间长时间只有背景音乐」） */
+    val readyAudio: Set<String> = emptySet(),
 ) {
     fun cooldownMsFor(categoryId: String): Long = (cooldownDays[categoryId] ?: 7) * 86_400_000L
 
@@ -51,8 +53,18 @@ data class ScheduleState(
     val playedThisSession: Set<String> = emptySet(),
     /** 最近成功播出的象限（F-09 滚动窗口，最新的在末尾）。 */
     val recentWindow: List<QuotaSlot> = emptyList(),
+    /** 被顶替的那条：调度选中了它但它还没有合成音频，先播一条现成的顶替，合成好后下一条优先播它。 */
+    val wanted: String? = null,
+    /** 等它合成的轮数：超过 [WANTED_MAX_TRIES] 轮还没好就放弃（合成失败/被取消时不至于一直顶替）。 */
+    val wantedTries: Int = 0,
+    /** 最近播过（含跳过）的素材 id，最新的在末尾：顶替时不挑刚播过的。 */
+    val recentIds: List<String> = emptyList(),
 ) {
     companion object {
+        /** 顶替最多连续几条：再等多半是合成失败，放弃后回到正常调度 */
+        const val WANTED_MAX_TRIES = 2
+        /** 顶替时避开最近播过的几条，防止来回就是那两条 */
+        const val RECENT_AVOID = 5
         fun of(plan: ProgramPlan, segments: List<ProgramSegment>, played: Set<String> = emptySet()) =
             ScheduleState(plan = plan, segments = segments, playedThisSession = played)
     }
@@ -133,9 +145,41 @@ class ProgramScheduler(
                         return Step.Next(item, st, events)
                     }
                     SegmentKind.SPEECH -> {
+                        // 0. 上一轮被顶替的那条合成好了就先播它（不再挑别的）；连续两轮还没好则放弃等待
+                        val wantedPick = st.wanted?.let { w -> pool.find(w)?.takeIf { it.deletedAt == null && it.id !in seg.excludedMaterialIds && it.categoryId == seg.categoryId && it.id in pool.readyAudio } }
+                        if (wantedPick != null) {
+                            val item = QueueItem(
+                                id = idGen(), sessionId = sessionId, planRevision = st.plan.revision,
+                                segmentId = seg.id, segmentIndex = st.segmentIndex, kind = SegmentKind.SPEECH,
+                                materialId = wantedPick.id, durationMs = wantedPick.durationMs,
+                                status = QueueItemStatus.PENDING, position = position, enqueuedAt = now,
+                            )
+                            events += ScheduleEvent.QuotaRelaxed(st.segmentIndex, seg.categoryId, "合成好了，补播「" + wantedPick.title + "」")
+                            return Step.Next(item, st.copy(wanted = null, wantedTries = 0, playedThisSession = st.playedThisSession - wantedPick.id), events)
+                        }
+                        if (st.wanted != null && st.wantedTries + 1 >= ScheduleState.WANTED_MAX_TRIES) {
+                            events += ScheduleEvent.QuotaRelaxed(st.segmentIndex, seg.categoryId, "等「" + (pool.find(st.wanted!!)?.title ?: st.wanted!!) + "」合成两轮未成，放弃等待")
+                            st = st.copy(wanted = null, wantedTries = 0)
+                        }
                         val pick = pickMaterial(seg, pool, st.playedThisSession, st.loopCursor, now, st.recentWindow)
                         if (pick != null) {
-                            val (material, cursor, relaxed, quotaReason, newRound) = pick
+                            var (material, cursor, relaxed, quotaReason, newRound) = pick
+                            var wanted: String? = st.wanted
+                            var tries = st.wantedTries + (if (st.wanted != null) 1 else 0)
+                            // 选中的那条还没音频：先拿一条已合成、最近没播过的顶替，给它留合成时间；下一轮优先补播它。
+                            // 真机 2026-12-20：云端合成长稿要 9–60 s，当场等就是冷场
+                            // 必播不顶替：用户钉死的条目就等它当场合成
+                            if (material.id !in pool.readyAudio && !material.pinned && material.id !in seg.pinnedMaterialIds) {
+                                val sub = pool.byCategory[seg.categoryId].orEmpty()
+                                    .filter { it.id in pool.readyAudio && it.id != material.id && it.id !in st.recentIds.takeLast(ScheduleState.RECENT_AVOID) && it.id !in seg.excludedMaterialIds && it.deletedAt == null }
+                                    .minByOrNull { it.lastPlayedAt ?: Long.MIN_VALUE }
+                                if (sub != null) {
+                                    events += ScheduleEvent.QuotaRelaxed(st.segmentIndex, seg.categoryId, "顶替：先播现成的「" + sub.title + "」，「" + material.title + "」合成好下一条播")
+                                    quotaReason = "顶替"
+                                    wanted = material.id; tries = 0
+                                    material = sub
+                                }
+                            } else if (st.wanted == material.id) { wanted = null; tries = 0 }
                             if (relaxed) events += ScheduleEvent.CooldownRelaxed(st.segmentIndex, seg.categoryId)
                             if (newRound) events += ScheduleEvent.RoundRestarted(st.segmentIndex, seg.categoryId)
                             if (quotaReason != null) events += ScheduleEvent.QuotaRelaxed(st.segmentIndex, seg.categoryId, quotaReason)
@@ -146,7 +190,8 @@ class ProgramScheduler(
                                 status = QueueItemStatus.PENDING, position = position, enqueuedAt = now,
                             )
                             // 新一轮：清空本场去重，后续条目重新按冷却/最久未播挑选
-                            return Step.Next(item, if (newRound) st.copy(loopCursor = cursor, playedThisSession = emptySet()) else st.copy(loopCursor = cursor), events)
+                            val next = if (newRound && wanted == null) st.copy(loopCursor = cursor, playedThisSession = emptySet()) else st.copy(loopCursor = cursor)
+                            return Step.Next(item, next.copy(wanted = wanted, wantedTries = tries), events)
                         }
                         events += ScheduleEvent.SegmentExhausted(st.segmentIndex, seg.categoryId)
                     }
@@ -168,6 +213,7 @@ class ProgramScheduler(
         val seg = state.segments.getOrNull(state.segmentIndex) ?: return state
         val gapMs = if (seg.kind == SegmentKind.SPEECH) seg.gapSeconds * 1000L else 0L
         val played = if (item.materialId != null) state.playedThisSession + item.materialId else state.playedThisSession
+        val recent = if (item.materialId != null) (state.recentIds + item.materialId).takeLast(ScheduleState.RECENT_AVOID + 1) else state.recentIds
         val m = item.materialId?.let { pool?.find(it) }
         val window = if (!skipped && m != null) (state.recentWindow + slotOf(m, pool!!, System.currentTimeMillis())).takeLast(policy.windowSize) else state.recentWindow
         return state.copy(
@@ -175,6 +221,7 @@ class ProgramScheduler(
             completedInSegment = state.completedInSegment + (if (skipped && item.kind == SegmentKind.SPEECH) 0 else 1),
             elapsedInSegmentMs = state.elapsedInSegmentMs + durationMs + gapMs,
             playedThisSession = played,
+            recentIds = recent,
             recentWindow = window,
         )
     }
@@ -227,7 +274,10 @@ class ProgramScheduler(
         val fresh = sourced.filter { it.lastPlayedAt == null || now - it.lastPlayedAt >= cooldownMs }
         val relaxed = fresh.isEmpty()
         var candidates = if (relaxed) sourced else fresh
-        // 4. F-09 配额（循环模式按固定顺序不参与）
+        // 4. 已合成音频优先（放在配额之前：配额是软策略、库存不足本来就会放宽，而冷场一分钟比比例失真严重得多；
+        //    预合成按冷却/播放记录各 slot 都会补到）。没有现成音频才现合成
+        candidates.filter { it.id in pool.readyAudio }.takeIf { it.isNotEmpty() }?.let { candidates = it }
+        // 5. F-09 配额（循环模式按固定顺序不参与）
         var quotaReason: String? = null
         if (seg.orderMode != OrderMode.LOOP) {
             val target = QuotaTarget.resolve(seg, planOf(seg), pool.globalQuota)
@@ -246,7 +296,7 @@ class ProgramScheduler(
                 candidates = bySlot.getValue(slot)
             }
         }
-        // 5. 顺序
+        // 6. 顺序
         return when (seg.orderMode) {
             OrderMode.LOOP -> {
                 val start = (cursor[seg.categoryId] ?: 0).mod(ordered.size)

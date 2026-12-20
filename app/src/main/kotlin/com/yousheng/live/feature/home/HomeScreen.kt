@@ -162,7 +162,7 @@ fun HomeScreen(
     }
     val snackbar = remember { SnackbarHostState() }
     val plans by remember { AppGraph.db.planDao().observeAll() }.collectAsState(initial = emptyList())
-    val voices by remember { AppGraph.db.voiceProfileDao().observeAll() }.collectAsState(initial = emptyList())
+    val voices by remember { AppGraph.db.voiceProfileDao().observeActive() }.collectAsState(initial = emptyList())
     val duo by remember { AppGraph.settings.settings }.collectAsState(initial = com.yousheng.live.core.data.Settings())
     // 开播前准备：没配云端 AI 或档案还是默认值时在首页提示（引导页里跳过的在这里补）
     val llmCfg by remember { AppGraph.settings.llm }.collectAsState(initial = com.yousheng.live.engine.ai.LlmConfig())

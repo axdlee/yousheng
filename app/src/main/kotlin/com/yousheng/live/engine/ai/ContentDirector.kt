@@ -55,6 +55,12 @@ class ContentDirector(
 
     fun cancel(jobId: String) { cancelled += jobId }
 
+    /** 通知栏「全部取消」：作业表里所有「生成中」标成已取消，并让正在跑的循环在下一条之前停下 */
+    suspend fun cancelAllActive(reason: String = "已取消") = withContext(Dispatchers.IO) {
+        val now = clock()
+        jobs.active().forEach { cancelled += it.id; jobs.updateStatus(it.id, ProductionStatus.CANCELLED, now, reason) }
+    }
+
     /** 应用启动时调用：上个进程留下的「进行中」作业已不可能完成，标成失败（可重试），避免列表里堆满僵尸「生成中」。 */
     suspend fun failStaleJobs() = withContext(Dispatchers.IO) {
         val now = clock()
@@ -138,7 +144,9 @@ class ContentDirector(
             Result.success(Outcome(done, saved, result.rejected))
         } catch (e: Exception) {
             val msg = LlmClient.redact(e.message ?: e.javaClass.simpleName)
-            jobs.updateStatus(id, if (cancelled.contains(id)) ProductionStatus.CANCELLED else ProductionStatus.FAILED, clock(), msg)
+            // 被取消时 HTTP 请求返回后才抛 CancellationException，不能让协程异常文案盖掉「已取消」
+            if (cancelled.contains(id)) jobs.updateStatus(id, ProductionStatus.CANCELLED, clock(), "已取消")
+            else jobs.updateStatus(id, ProductionStatus.FAILED, clock(), msg)
             Result.failure(e)
         }
     }
@@ -192,7 +200,8 @@ class ContentDirector(
                     knowledgeFacts = facts, persona = persona, topics = com.yousheng.live.core.model.BroadcasterProfileRuntime.current.topics, forbiddenTopics = forbidden, styles = styles,
                     interpret = true, sourceTitle = src.title, sourceText = src.speechText, timeOfDay = timeOfDay(),
                 )
-                val result = runCatching { generator.generate(base, config, live + savedAll, recentTitles = recentTitles) { logs += it } }
+                // runCatching 连 CancellationException 一起吞：作业被取消时必须原样抛出，否则会把「取消」记成「失败」
+                val result = try { Result.success(generator.generate(base, config, live + savedAll, recentTitles = recentTitles) { logs += it }) } catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (t: Throwable) { Result.failure(t) }
                 result.getOrNull()?.let { r ->
                     if (r.items.isNotEmpty()) explained += src.id
                     r.items.forEach { m -> savedAll += m.copy(tags = (m.tags.split(',').filter { it.isNotBlank() } + "解读").distinct().joinToString(","), author = src.author?.takeIf { it.isNotBlank() && it != "AI" } ?: "AI", factRefs = listOfNotNull("解读自：" + src.title, m.factRefs).joinToString("；")) }
@@ -219,7 +228,9 @@ class ContentDirector(
             Result.success(Outcome(done, saved, rejectedAll))
         } catch (e: Exception) {
             val msg = LlmClient.redact(e.message ?: e.javaClass.simpleName)
-            jobs.updateStatus(id, if (cancelled.contains(id)) ProductionStatus.CANCELLED else ProductionStatus.FAILED, clock(), msg)
+            // 被取消时 HTTP 请求返回后才抛 CancellationException，不能让协程异常文案盖掉「已取消」
+            if (cancelled.contains(id)) jobs.updateStatus(id, ProductionStatus.CANCELLED, clock(), "已取消")
+            else jobs.updateStatus(id, ProductionStatus.FAILED, clock(), msg)
             Result.failure(e)
         }
     }

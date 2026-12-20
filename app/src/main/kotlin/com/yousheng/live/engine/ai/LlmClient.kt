@@ -56,19 +56,25 @@ class LlmException(message: String, val httpCode: Int? = null, val retryable: Bo
 interface HttpTransport {
     data class Response(val code: Int, val body: String)
     fun post(url: String, headers: Map<String, String>, body: String, timeoutMs: Int): Response
+    /**
+     * 流式 POST（SSE）：连接最多等 connectMs，两段数据之间最多等 stallMs（服务端卡住不发字就按超时失败，而不是把整段时间当一次读超时）；
+     * 每读到一行回传 onLine。不支持的实现退回一次性 post，调用方按普通 JSON 解析。
+     */
+    fun postStream(url: String, headers: Map<String, String>, body: String, connectMs: Int, stallMs: Int, onLine: (String) -> Unit): Response = post(url, headers, body, connectMs + stallMs)
     /** 拉模型列表用；不需要的假实现可不覆写 */
     fun get(url: String, headers: Map<String, String>, timeoutMs: Int): Response = throw UnsupportedOperationException("GET not supported")
 }
 
 class UrlHttpTransport : HttpTransport {
     override fun post(url: String, headers: Map<String, String>, body: String, timeoutMs: Int): HttpTransport.Response = send("POST", url, headers, body, timeoutMs)
-    override fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpTransport.Response = send("GET", url, headers, null, timeoutMs)
+    override fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpTransport.Response = send("GET", url, headers, null, timeoutMs, timeoutMs, null)
+    override fun postStream(url: String, headers: Map<String, String>, body: String, connectMs: Int, stallMs: Int, onLine: (String) -> Unit): HttpTransport.Response = send("POST", url, headers, body, connectMs, stallMs, onLine)
 
-    private fun send(method: String, url: String, headers: Map<String, String>, body: String?, timeoutMs: Int): HttpTransport.Response {
+    private fun send(method: String, url: String, headers: Map<String, String>, body: String?, connectMs: Int, readMs: Int, onLine: ((String) -> Unit)?): HttpTransport.Response {
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = method
-            connectTimeout = timeoutMs
-            readTimeout = timeoutMs
+            connectTimeout = connectMs
+            readTimeout = readMs
             doOutput = body != null
             if (body != null) setRequestProperty("Content-Type", "application/json")
             setRequestProperty("Accept", "application/json")
@@ -78,7 +84,9 @@ class UrlHttpTransport : HttpTransport {
             if (body != null) conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { r -> r.readText() } ?: ""
+            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { r ->
+                if (onLine == null) r.readText() else { val sb = StringBuilder(); while (true) { val line = r.readLine() ?: break; sb.append(line).append('\n'); onLine(line) }; sb.toString() }
+            } ?: ""
             return HttpTransport.Response(code, text)
         } finally {
             conn.disconnect()

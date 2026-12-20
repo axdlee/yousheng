@@ -60,3 +60,8 @@ description: 一加 Ace 3 真机调试流程（无线 adb、亮屏保活、探�
 - Gboard 弹「Try out your stylus」促销层后，`input text` / KEYCODE / AdbIME 广播全部到不了 Compose 输入框，Cancel 无效，BACK 直接退出 App。
 - 解法：`adb -s emulator-5554 shell ime disable com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME`，无软键盘后硬键直达焦点字段：`input tap x y` 再 `input text 'a%sb'`（仅 ASCII，%s = 空格）；测完 `ime enable` + `ime set` 恢复。
 - `uiautomator dump` 的 EditText `text` 即 Compose 输入值；引导流程完整走法见 docs/testing/首次引导-实现记录.md §4。
+## 慢 mock 与通知栏自动化（2026-12-20）
+- `YS_MOCK_DELAY_MS=30000 nohup python3 tools/testing/mock-llm.py 8787 &` 让每次模型调用延迟 30 s，用来验证统一等待态横幅、后台作业通知、取消链路；测完记得不带延迟重启。
+- 通知栏：`cmd statusbar expand-notifications` 后 `uiautomator dump` 只列展开态的通知；IMPORTANCE_LOW 通知要先 `input tap 964 1218`（行尾箭头）展开，再用 `/tmp/uitap.py tap=全部取消`；用完 `cmd statusbar collapse`。
+- 验证服务与通知用 `dumpsys activity services <pkg> | grep -E 'AiJobService|isForeground='`、`dumpsys notification --noredact | grep -E 'android.text=String \(AI|id=2005|id=2006'`；作业状态拉库 `run-as … cat databases/yousheng.db(-wal)` 后 `sqlite3 … select status,message from generation_jobs`。
+- Python 内联脚本里正则别用 raw 字符串配双反斜杠（`r'\\d+'` 匹配不到数字），写成文件再执行。

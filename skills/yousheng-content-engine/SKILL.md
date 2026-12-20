@@ -62,3 +62,15 @@ description: 有声小筑的素材生成与内容引擎：Mac 端 chinese-poetry
 - `defaultLength` 用「500-900」区间字串，与 `GenerationRequest.lengthRange` / `ContentSpec` 同格式；解析失败 `ContentGenerator` 回退 `ContentSpec`。
 - AI 建议新栏目（`CategoryDraft`）顺带给 purpose / tone / example / music，入库时写进新栏目；mock-llm 有 `category_rule` 分支（`请给出这个栏目的规则`）。
 
+## 生成后台作业与取消语义（2026-12-20，用户要求「耗时长的生成要能后台跑」）
+- 创作室生成 / 改写、素材页整库「AI 写成节目稿」、首次引导初始化都走 `engine/ai/AiJobRunner.submit(tag, label) { … }`：进程级作用域，页面退出 / 切后台不中断；运行期间 `feature/ai/AiJobService`（dataSync 前台服务）挂通知「AI 正在…」+「全部取消」；作业清空自动停服务并补「AI 任务完成」通知。播放服务补货不走它（本就在服务作用域）。
+- 同一 tag 重复提交会取消上一个；页面忙态 = 页面内短操作 ∨ `AiJobRunner.tasks` 非空（StudioViewModel.busy / MaterialViewModel.aiBusy 已合并）。
+- 取消：`cancelAll()` 把作业表「生成中」标 CANCELLED「已取消」、取消协程、**立刻**停服务撤通知；正在飞的 HTTP 打断不了，返回后被丢弃。
+- 坑：`runCatching` 会吞 `CancellationException`——作业循环里调用模型必须显式 `catch (c: CancellationException) { throw c }`（ContentDirector.rewrite / ContentGenerator 扩写已改），否则「取消」会记成「失败」；`ContentGenerator` 文件里有自己的 `data class Result`，`kotlin.Result` 要写全名。
+- 验证方法：`YS_MOCK_DELAY_MS=30000` 起 mock-llm → 开始生成 → Home → `dumpsys activity services com.yousheng.live.debug | grep AiJobService` 看 `isForeground=true types=0x1`；通知 IMPORTANCE_LOW 是折叠态，「全部取消」要先点行尾箭头展开（坐标约 964,1218）再 `uitap tap=全部取消`。
+
+## 改写短稿保留（2026-12-20，ADR 0013）
+
+- 篇幅区间（ContentSpec，讲解类 700–1200 字）是写稿目标，不是硬校验：`ContentGenerator.parse` 只拒绝低于栏目可播下限（简注阈值）或超上限的条目；只是篇幅不足、其余校验都过的条目交给扩写一次，**不记拒绝**。
+- 扩写失败（超时 / 截断 / 无效 JSON）或扩写稿没过校验 → 保留原稿入库，日志 `expand:<栏目> 扩写失败，保留原稿：…`；扩写 `maxOutputTokens` 8000（整条 JSON 含 segments + 声音剧本，正文会再带一遍，4000 真机截断）。
+- 真机 12-20 12:30–13:10 的改写作业「拒绝 1–3 条」全是「长度 574–699 字超出 700–1200」或「过短且扩写失败：模型返回的不是有效 JSON」，这是旧口径。

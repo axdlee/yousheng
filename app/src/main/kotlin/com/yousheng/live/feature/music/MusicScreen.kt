@@ -119,7 +119,7 @@ fun MusicScreen(onBack: () -> Unit) {
     }
 
     pendingUri?.let { uri ->
-        var title by remember(uri) { mutableStateOf("") }
+        var title by remember(uri) { mutableStateOf(vm.suggestedTitle(uri)) }
         var category by remember(uri) { mutableStateOf(MusicViewModel.CATEGORIES.first()) }
         AlertDialog(onDismissRequest = { pendingUri = null }, title = { Text("导入音频") }, text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

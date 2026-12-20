@@ -4,9 +4,11 @@
 运行：python3 tools/testing/mock-llm.py [端口]   设备侧 AI 设置填 http://127.0.0.1:<端口>（先 adb reverse tcp:<端口> tcp:<端口>）
 """
 import json
+import os
 import re
 import random
 import sys
+import time
 import zlib
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -58,6 +60,10 @@ class H(BaseHTTPRequestHandler):
 
     def do_POST(self):
         raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        # 模拟真实云端耗时（验证后台作业 / 统一等待态用）：YS_MOCK_DELAY_MS=8000 启动
+        delay = float(os.environ.get("YS_MOCK_DELAY_MS") or 0)
+        if delay > 0:
+            time.sleep(delay / 1000.0)
         try:
             req = json.loads(raw)
         except Exception:

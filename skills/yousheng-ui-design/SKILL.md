@@ -104,3 +104,9 @@ description: 有声小筑（YouSheng）的 UI 设计规范与 Compose 实现约�
 - 初始化清单项：`Row` = 20dp 状态点（等待：金 35% 描边空心圆；进行中：16dp CircularProgressIndicator 金；完成：金底 ✓ 墨色；失败：Danger 底 –）+ 标题 titleMedium + 说明 bodySmall onSurfaceVariant + 右侧状态字 labelMedium（等待 / 进行中 / 完成 / 跳过）；项间 `HorizontalDivider(0x33FFFFFF)`；整张清单放在一张 `YsCard` 里，不卡片套卡片。
 - 结果反馈一律就地文本（测试连接成功 = primary 金、失败 = Danger），不用 Toast。
 - 首页「开播前准备」卡只在 AI 未配置或档案为空时出现；两项都就绪时不占位。
+## 音色禁用态（2026-12-20，用户：不想用但不想删）
+- 每张音色卡操作行末尾固定一枚「禁用」芯片（禁用组里是「启用」），即使音色不可用（云端未配 Key / 本地模型缺失）也能点；其余芯片仍按 usable 置灰。
+- 页面分组顺序：本地克隆 → 模型自带示例 → 云端 → 「已禁用 · N 个」（YsSectionLabel 带 ? 说明「禁用的音色不参与固定音色、随机池、AI 搭配和遥控选音色；不删除，随时点「启用」恢复」）。
+- 禁用卡片的说明行用 onSurfaceVariant（不是 error 红）：「已禁用 · 不参与选声音，点「启用」恢复」；snackbar：「已禁用「X」，不再参与选音色；想用回来点「启用」」/「已启用「X」」。
+- 选音色面板（VoicePickerSheet）、首页 / 编排页音色选项、服务端随机池 / AI 搭配 / 遥控列表都只含启用中的（读表走 `observeActive()` / `allActive()`）；主音色或对话第二音色被禁用时自动清空为「未选」/「无」。
+- 自动化定位文案：「禁用」「启用」「已禁用 · N 个」「已启用「X」」。

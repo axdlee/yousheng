@@ -9,7 +9,8 @@ data class CategoryStock(val categoryId: String, val readyMs: Long, val targetMs
     val deficient: Boolean get() = readyMs < targetMs
 }
 
-data class InventoryReport(val totalReadyMs: Long, val targetMs: Long, val categories: List<CategoryStock>) {
+/** textReadyMs：按文字估算的可播时长（不含简注）——决定要不要再让 LLM 写稿；totalReadyMs 是已合成音频，只驱动合成 */
+data class InventoryReport(val totalReadyMs: Long, val targetMs: Long, val categories: List<CategoryStock>, val textReadyMs: Long = 0L) {
     val sufficient: Boolean get() = totalReadyMs >= targetMs && categories.none { it.deficient }
 }
 
@@ -28,7 +29,11 @@ class InventoryManager(private val targetMinutes: Int = 30) {
             val ready = mats.sumOf { cachedMs[it.id] ?: 0L }
             CategoryStock(cat, ready, per, mats.count { it.id !in cachedMs })
         }
-        return InventoryReport(stocks.sumOf { it.readyMs }, targetMs, stocks)
+        // 文字库存：可播（非简注）素材的估算时长；AudioCache 已有的用真实时长
+        val textMs = cats.sumOf { cat ->
+            pool[cat].orEmpty().filterNot { com.yousheng.live.engine.ai.ContentSpec.isSketch(it) }.sumOf { cachedMs[it.id] ?: (it.durationMs ?: com.yousheng.live.core.data.TextNormalizer.estimateSpeechMs(it.speechText)) }
+        }
+        return InventoryReport(stocks.sumOf { it.readyMs }, targetMs, stocks, textMs)
     }
 
     /** 下一步该补哪些素材：优先当前栏目，其次最缺的栏目；每次最多 limit 条，按冷却/播放记录排序让老素材先补。 */

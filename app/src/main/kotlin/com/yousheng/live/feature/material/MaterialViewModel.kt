@@ -6,6 +6,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.yousheng.live.core.data.AppGraph
 import com.yousheng.live.engine.ai.ContentSpec
+import com.yousheng.live.engine.ai.AiJobRunner
 import com.yousheng.live.engine.ai.LlmClient
 import com.yousheng.live.engine.ai.LlmConfig
 import com.yousheng.live.core.data.ImportRow
@@ -106,7 +107,8 @@ class MaterialViewModel(private val repo: MaterialRepository) : ViewModel() {
 
     // ---- 就地 AI：把简注写成节目稿（列表批量 / 编辑器单条），与创作室、服务补货走同一条 ContentDirector 链路 ----
     private val _aiBusy = MutableStateFlow(false)
-    val aiBusy: StateFlow<Boolean> = _aiBusy.asStateFlow()
+    /** 本页单条起草 + 应用级后台作业（整库写成节目稿）任一在进行即为忙 */
+    val aiBusy: StateFlow<Boolean> = combine(_aiBusy, AiJobRunner.tasks) { b, t -> b || t.isNotEmpty() }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
     private val _aiMsg = MutableStateFlow<String?>(null)
     val aiMsg: StateFlow<String?> = _aiMsg.asStateFlow()
     private val _styles = MutableStateFlow<List<String>>(emptyList())
@@ -127,7 +129,9 @@ class MaterialViewModel(private val repo: MaterialRepository) : ViewModel() {
         val cfg = aiConfig(); if (!cfg.isConfigured) return@launch
         val names = repo.categories().associate { it.id to it.name }
         val cats = categoryId?.let { listOf(it) } ?: names.keys.filter { it in ContentSpec.interpretive }
-        _aiBusy.value = true; _aiMsg.value = "正在写成节目稿，每条约一分钟…"
+        // 整库逐条写很慢：走应用级后台作业，退出素材页、切后台都不中断（通知栏有进度与「全部取消」）
+        AiJobRunner.submit("material-explain", "写成节目稿") {
+        _aiMsg.value = "正在后台写成节目稿，每条约一分钟，可以先去做别的…"
         var ok = 0
         val failed = ArrayList<String>()
         for (c in cats) {
@@ -136,7 +140,7 @@ class MaterialViewModel(private val repo: MaterialRepository) : ViewModel() {
         }
         _aiMsg.value = (if (ok > 0) "已写成 " + ok + " 条节目稿" + (if (autoReview.value) "，已入库" else "，在「未审核」里确认后开播") else "没有需要讲解的素材") +
             (if (failed.isNotEmpty()) "；" + failed.joinToString("，") else "")
-        _aiBusy.value = false
+        }
     }
 
     /** 编辑器单条：以当前这条为底稿起草节目稿，只回填编辑器，保存与否由用户决定 */
@@ -263,7 +267,8 @@ class MaterialViewModel(private val repo: MaterialRepository) : ViewModel() {
         if (picked.isEmpty()) { _message.emit("当前筛选下没有可抽取的素材"); return@launch }
         // 抽取试听走试听播放器（不进直播队列、不打断节目）；播放服务没起来时 send 会自动拉起
         val r = PlaybackLink.send(AppGraph.appCtx, Command(CommandAction.PREVIEW, CommandSource.UI, ApplyMode.NOW, mapOf("materialId" to picked.joinToString(",") { it.id })))
-        if (r.status != CommandStatus.APPLIED) _message.emit("试听失败：" + r.message)
+        // QUEUED = 服务已接单、合成好自动开播，不是失败（真机走查 12-20：曾把「正在合成试听…」显示成「试听失败」）
+        if (r.status == CommandStatus.FAILED) _message.emit("试听失败：" + r.message) else if (r.status != CommandStatus.APPLIED) _message.emit(r.message)
     }
 
     companion object {

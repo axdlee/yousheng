@@ -64,6 +64,16 @@ class VoiceProfileViewModel(private val db: YouShengDatabase, private val settin
     fun setPauseScale(percent: Int) = viewModelScope.launch { settings.setPauseScale(percent) }
     fun toggleFavorite(v: VoiceProfile) = viewModelScope.launch { db.voiceProfileDao().setFavorite(v.id, !v.favorite) }
 
+    /** 禁用 / 启用（用户要求：不想用但不想删）：禁用的不参与固定音色、随机池、AI 搭配与遥控；若是当前主音色 / 对话音色则一并清掉 */
+    fun setDisabled(v: VoiceProfile, on: Boolean) = viewModelScope.launch {
+        db.voiceProfileDao().setDisabled(v.id, on)
+        if (on) {
+            if (settings.settings.first().voiceId == v.id) settings.setVoice("")
+            if (settings.settings.first().duoVoiceId == v.id) settings.setDuoVoiceId("")
+            message.emit("已禁用「" + v.displayName + "」，不再参与选音色；想用回来点「启用」")
+        } else message.emit("已启用「" + v.displayName + "」")
+    }
+
     /** 复制为可编辑预设：内置音色只能复制后改，不改种子数据。 */
     fun copy(v: VoiceProfile) = viewModelScope.launch {
         val uuid = java.util.UUID.randomUUID().toString().take(8)
@@ -88,7 +98,9 @@ class VoiceProfileViewModel(private val db: YouShengDatabase, private val settin
         // 内置音色只允许改速度与表演参数预设，不改 speakerId / engineId / modelVersion
         val n = if (current.builtin) current.copy(speed = v.speed.coerceIn(0.7f, 1.3f), params = v.params, tags = v.tags) else v.copy(speed = v.speed.coerceIn(0.7f, 1.3f))
         db.voiceProfileDao().upsert(n)
-        message.emit("已保存「" + n.displayName + "」（下一条生效）")
+        // 语速参与合成：改了语速，这个音色已合成的音频全部作废（缓存键只有素材+音色）
+        val cleared = if (current.speed != n.speed) db.audioCacheDao().deleteByVoice(n.id) else 0
+        message.emit("已保存「" + n.displayName + "」（下一条生效" + (if (cleared > 0) "，语速变了，已作废 " + cleared + " 条旧音频" else "") + "）")
     }
 
     fun delete(v: VoiceProfile) = viewModelScope.launch {

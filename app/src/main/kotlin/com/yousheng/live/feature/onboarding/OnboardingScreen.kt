@@ -164,7 +164,7 @@ private fun AiStep(vm: OnboardingViewModel) {
         val fetching by vm.fetchingModels.collectAsState()
         val modelMsg by vm.modelMsg.collectAsState()
         var picking by remember { mutableStateOf(false) }
-        YsField(ai.model, { v -> vm.ai.value = ai.copy(model = v, preset = "") }, placeholder = "模型名，如 glm-5.3-flash", label = "模型", trailing = if (models.isEmpty()) null else ({ TextAction("选") { picking = true } }))
+        YsField(ai.model, { v -> vm.ai.value = ai.copy(model = v, preset = "") }, placeholder = "模型名，如 glm-5.3-flash", label = "模型", trailing = if (models.isEmpty()) null else ({ TextAction("选", { picking = true }) }))
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             YsSecondaryButton(if (fetching) "拉取中…" else "拉取模型列表", onClick = vm::fetchModels, enabled = !fetching && ai.configured)
             modelMsg?.let { Text(it, fontSize = 12.sp, lineHeight = 17.sp, color = if (it.startsWith("已拉取")) GoldPrimary else Danger, modifier = Modifier.weight(1f)) }

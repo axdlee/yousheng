@@ -18,11 +18,13 @@ import com.yousheng.live.core.model.MaterialOrigin
 import com.yousheng.live.core.model.ReviewStatus
 import com.yousheng.live.engine.ai.ContentDirector
 import com.yousheng.live.engine.ai.CreativeAssistant
+import com.yousheng.live.engine.ai.AiJobRunner
 import com.yousheng.live.engine.ai.LlmClient
 import com.yousheng.live.engine.ai.PlanGenerator
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -54,7 +56,8 @@ class StudioViewModel(
     private val _message = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val message = _message
     private val _busy = MutableStateFlow(false)
-    val busy = _busy
+    /** 页面内短操作（方案草案 / 建议栏目等）或应用级后台作业（写节目稿 / 改写）任一在进行即为忙；后台作业由 AiJobRunner 承载，退出页面也继续 */
+    val busy = combine(_busy, AiJobRunner.tasks) { b, t -> b || t.isNotEmpty() }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
 
     data class Form(
         val mode: GenerationMode = GenerationMode.MANUAL,
@@ -65,17 +68,15 @@ class StudioViewModel(
         val style: String = "",
     )
 
-    fun generate(form: Form) = viewModelScope.launch {
-        _busy.value = true
-        try {
-            val cfg = settings.llmConfig()
-            val review = settings.aiSettings.first().autoReview
-            val r = director.refresh(
-                form.mode, form.categoryId.ifBlank { null }, form.theme.ifBlank { null }, form.goal.ifBlank { null },
-                form.count, sessionId = null, config = cfg, style = form.style.ifBlank { null }, autoReview = review,
-            )
-            _message.emit(r.fold({ it.job.message ?: "已完成" }, { "生成失败：" + LlmClient.redact(it.message) }))
-        } finally { _busy.value = false }
+    /** 生成走应用级后台作业：退出创作室、切后台都不中断，通知栏有进度与「全部取消」 */
+    fun generate(form: Form) = AiJobRunner.submit("studio-generate", "写节目稿") {
+        val cfg = settings.llmConfig()
+        val review = settings.aiSettings.first().autoReview
+        val r = director.refresh(
+            form.mode, form.categoryId.ifBlank { null }, form.theme.ifBlank { null }, form.goal.ifBlank { null },
+            form.count, sessionId = null, config = cfg, style = form.style.ifBlank { null }, autoReview = review,
+        )
+        _message.emit(r.fold({ it.job.message ?: "已完成" }, { "生成失败：" + LlmClient.redact(it.message) }))
     }
 
     fun setAutoReview(on: Boolean) = viewModelScope.launch { settings.setAutoReview(on) }
@@ -88,11 +89,10 @@ class StudioViewModel(
     fun rewrite(categoryId: String, count: Int, styleName: String?) = viewModelScope.launch {
         if (categoryId.isBlank()) { _message.emit("请先选择栏目"); return@launch }
         if (!configured.value) { _message.emit("尚未配置 AI 服务，请先到 AI 设置填写"); return@launch }
-        _busy.value = true
-        try {
+        AiJobRunner.submit("studio-rewrite", "改写讲解稿") {
             val r = director.rewrite(categoryId, count.coerceIn(1, 10), settings.llmConfig(), settings.aiSettings.first().autoReview, styleName?.takeIf { it.isNotBlank() })
             _message.emit(r.fold({ it.job.message ?: "已完成" }, { "改写失败：" + LlmClient.redact(it.message) }))
-        } finally { _busy.value = false }
+        }
     }
 
 

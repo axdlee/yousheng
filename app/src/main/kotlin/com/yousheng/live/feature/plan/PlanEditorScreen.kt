@@ -84,7 +84,7 @@ fun PlanEditorScreen(
     LaunchedEffect(planId) { vm.open(planId) }
     val st by vm.editor.collectAsState()
     val categoryNames by vm.categoryNames.collectAsState()
-    val voices by remember { AppGraph.db.voiceProfileDao().observeAll() }.collectAsState(initial = emptyList())
+    val voices by remember { AppGraph.db.voiceProfileDao().observeActive() }.collectAsState(initial = emptyList())
     val snackbar = remember { SnackbarHostState() }
     var editingIndex by remember { mutableStateOf<Int?>(null) }
     var confirmBack by remember { mutableStateOf(false) }

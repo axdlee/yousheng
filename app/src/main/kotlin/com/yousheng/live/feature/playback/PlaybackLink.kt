@@ -12,6 +12,8 @@ import com.yousheng.live.core.model.CommandSource
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -57,7 +59,9 @@ object PlaybackLink {
     internal fun attach(d: CommandDispatcher) { dispatcher.value = d }
     internal fun detach(d: CommandDispatcher) { dispatcher.compareAndSet(d, null) }
 
-    suspend fun dispatch(c: Command): CommandResult? = dispatcher.value?.dispatch(c)?.also { emitResult(it) }
+    // 控制动作会直接碰 ExoPlayer（必须在主线程）：副机遥控在 socket 线程、探针在 IO 线程调用，统一切到主线程再分发
+    // （真机 12-20：遥控 STOP 报 Player is accessed on the wrong thread）
+    suspend fun dispatch(c: Command): CommandResult? = withContext(Dispatchers.Main) { dispatcher.value?.dispatch(c) }?.also { emitResult(it) }
 
     /**
      * UI 投递入口：服务没在跑就先把它拉起来（只预加载引擎，不开会话），最多等 4 秒再投递。
@@ -69,7 +73,7 @@ object PlaybackLink {
             val t0 = android.os.SystemClock.uptimeMillis()
             while (dispatcher.value == null && android.os.SystemClock.uptimeMillis() - t0 < 4_000) kotlinx.coroutines.delay(100)
         }
-        val r = dispatcher.value?.dispatch(c)
+        val r = withContext(Dispatchers.Main) { dispatcher.value?.dispatch(c) }
             ?: CommandResult(c.id, com.yousheng.live.core.model.CommandStatus.FAILED, "播放服务没能启动：请回到首页点一次「开始」，再到「运行诊断」看日志")
         emitResult(r)
         return r

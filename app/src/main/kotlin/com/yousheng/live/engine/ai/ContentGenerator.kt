@@ -105,11 +105,22 @@ class ContentGenerator(
         for (item in short) {
             val name = item.title.ifBlank { item.speechText.take(16) }
             val (sys, usr) = expandPrompt(req, json.encodeToString(GeneratedItem.serializer(), item), spec)
-            val out = runCatching { client.chatJson(genCfg, sys, usr, "expand:" + req.categoryId, config.model, maxOutputTokens = 4_000, onCall = onCall) }
-                .getOrElse { e -> rejected += name to ("过短且扩写失败：" + LlmClient.redact(e.message ?: e.javaClass.simpleName)); null } ?: continue
-            val again = parse(req.copy(count = 1), out.toString(), existing + accepted)
+            // runCatching 会吞掉 CancellationException：作业被取消时必须原样抛出
+            // 扩写要把整条 JSON（正文 + segments + 声音剧本，正文会再带一遍）重写一遍，4000 token 真机实测被截断成无效 JSON，给 8000
+            val out = try { kotlin.Result.success(client.chatJson(genCfg, sys, usr, "expand:" + req.categoryId, config.model, maxOutputTokens = 8_000, onCall = onCall)) }
+                catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (t: Throwable) { kotlin.Result.failure(t) }
+                .getOrElse { e -> AiLog.log("expand:" + req.categoryId + " 扩写失败，保留原稿：" + LlmClient.redact(e.message?.take(120) ?: e.javaClass.simpleName)); null }
+            // 扩写不是目的，稿子能播才是：扩写没拿到结果就用原稿（parse 已保证不低于可播下限）。真机 2026-12-20：改写 0 条拒绝 2 条全是 574–699 字差几十字不到 700
+            if (out == null) { accepted += toMaterial(item, req, CategoryDirections.of(req.categoryId)); continue }
+            // 第二次 parse 同样接住「仍偏短」的条目：否则既不进 items 也不进 rejected，日志原因就是空的（真机 12-20 14:06）
+            val stillShort = ArrayList<GeneratedItem>()
+            val again = parse(req.copy(count = 1), out.toString(), existing + accepted) { stillShort += it }
             if (again.items.isNotEmpty()) { accepted += again.items; rejected.removeAll { it.first == name } }
-            else rejected += again.rejected.map { it.first + "（扩写后）" to it.second }
+            else {
+                accepted += toMaterial(item, req, CategoryDirections.of(req.categoryId))
+                val why = if (stillShort.isNotEmpty()) "扩写后仍只有 " + stillShort.first().speechText.length + " 字（栏目下限 " + spec.minChars + "）" else again.rejected.joinToString("；") { it.second }.ifBlank { "模型没返回可用条目" }
+                AiLog.log("expand:" + req.categoryId + " 扩写稿未通过校验，保留原稿：" + why)
+            }
         }
         return Result(accepted, rejected)
     }
@@ -211,8 +222,8 @@ doubleSpeaker 栏目（双人对话）必须在 segments 里给 speaker（如「
             val reason = validate(item, req, range, seenHashes, seenSigs)
             if (reason != null) {
                 val name = item.title.ifBlank { item.speechText.take(16) }
-                // 只是篇幅不足、其余校验都过的条目交给 generate() 扩写一次，不在这里直接丢
-                if (onShort != null && range != null && reason.startsWith("长度") && TextNormalizer.normalize(item.speechText).length < range.first && validate(item, req, null, seenHashes, seenSigs) == null) onShort(item)
+                // 只是篇幅不足、其余校验都过的条目交给 generate() 扩写一次，不在这里直接丢（扩写失败 generate() 会保留原稿）
+                if (onShort != null && range != null && reason.startsWith("长度") && TextNormalizer.normalize(item.speechText).length < range.first && validate(item, req, null, seenHashes, seenSigs) == null) { onShort(item); continue }
                 rejected += name to reason; continue
             }
             val mat = toMaterial(item, req, d)

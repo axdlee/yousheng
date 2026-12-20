@@ -202,6 +202,8 @@ interface AudioCacheDao {
     @Query("SELECT * FROM audio_cache ORDER BY lastUsedAt") suspend fun all(): List<AudioCache>
     @Query("UPDATE audio_cache SET lastUsedAt = :at WHERE id = :id") suspend fun touch(id: String, at: Long)
     @Query("DELETE FROM audio_cache WHERE id = :id") suspend fun delete(id: String)
+    @Query("DELETE FROM audio_cache WHERE materialId = :materialId") suspend fun deleteByMaterial(materialId: String): Int
+    @Query("DELETE FROM audio_cache WHERE voiceId = :voiceId") suspend fun deleteByVoice(voiceId: String): Int
 }
 
 @Dao
@@ -214,6 +216,10 @@ interface VoiceProfileDao {
     @androidx.room.Delete suspend fun delete(item: VoiceProfile)
     @Query("DELETE FROM voice_profiles WHERE id = :id") suspend fun deleteById(id: String)
     @Query("UPDATE voice_profiles SET favorite = :on WHERE id = :id") suspend fun setFavorite(id: String, on: Boolean)
+    @Query("UPDATE voice_profiles SET disabled = :on WHERE id = :id") suspend fun setDisabled(id: String, on: Boolean)
+    /** 启用中的音色：选音色、随机池、AI 搭配、遥控都只从这里取 */
+    @Query("SELECT * FROM voice_profiles WHERE disabled = 0 ORDER BY builtin DESC, speakerId") suspend fun allActive(): List<VoiceProfile>
+    @Query("SELECT * FROM voice_profiles WHERE disabled = 0 ORDER BY builtin DESC, speakerId") fun observeActive(): Flow<List<VoiceProfile>>
     @Query("SELECT COUNT(*) FROM voice_profiles") suspend fun count(): Int
     /** ADR 0008：Kokoro 已移除，升级时清掉它种下的音色行 */
     @Query("DELETE FROM voice_profiles WHERE id LIKE 'kokoro-%' OR engineId LIKE 'kokoro%'") suspend fun deleteKokoro(): Int

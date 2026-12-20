@@ -4,6 +4,7 @@ import com.yousheng.live.core.model.AudioState
 import com.yousheng.live.core.model.Material
 import com.yousheng.live.core.model.ProgramPlan
 import com.yousheng.live.core.model.ProgramSegment
+import com.yousheng.live.core.model.OrderMode
 import com.yousheng.live.core.model.SegmentKind
 import com.yousheng.live.engine.scheduler.MaterialPool
 import com.yousheng.live.engine.scheduler.ProgramScheduler
@@ -13,6 +14,7 @@ import com.yousheng.live.engine.scheduler.Step
 import kotlin.random.Random
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -74,6 +76,69 @@ class SchedulerTest {
         assertEquals(0, st.completedInSegment); assertTrue(st.playedThisSession.contains(s1.item.materialId))
         val s2 = scheduler.next(st, pool, now, "s", 1) as Step.Next
         assertNotEquals(s1.item.materialId, s2.item.materialId)
+    }
+
+    @Test
+    fun 已有合成音频的素材优先() {
+        val a = listOf(mat("a1", "a", 1), mat("a2", "a", 2), mat("a3", "a", 3))
+        for (mode in listOf(OrderMode.SMART, OrderMode.RANDOM, OrderMode.LOOP)) {
+            val pool = MaterialPool(mapOf("a" to a), readyAudio = setOf("a3"))
+            val seg = ProgramSegment(id = "a4", categoryId = "a", value = 1, orderMode = mode)
+            val s = scheduler.next(ScheduleState.of(plan(), listOf(seg)), pool, now, "s", 0) as Step.Next
+            assertEquals("a3", s.item.materialId)
+        }
+        // 没有任何现成音频时行为不变：照常放出素材
+        val plain = scheduler.next(ScheduleState.of(plan(), listOf(segA2)), MaterialPool(mapOf("a" to a)), now, "s", 0) as Step.Next
+        assertTrue(plain.item.materialId in setOf("a1", "a2", "a3"))
+    }
+
+    @Test
+    fun 必播仍高于已合成音频() {
+        val a = listOf(mat("a1", "a", 1), mat("a2", "a", 2, pinned = true), mat("a3", "a", 3))
+        val pool = MaterialPool(mapOf("a" to a), readyAudio = setOf("a3"))
+        val s = scheduler.next(ScheduleState.of(plan(), listOf(segA2)), pool, now, "s", 0) as Step.Next
+        assertEquals("a2", s.item.materialId)
+    }
+
+    @Test
+    fun 没音频的先用现成的顶替_合成好后补播() {
+        // a1 现成音频（1 小时前播过，在冷却期内）、a2/a3 还没合成：选中 a2/a3 时先播 a1 顶替，下一条补播被顶替的那条
+        val a = listOf(mat("a1", "a", 1, lastPlayedAt = now - 3_600_000), mat("a2", "a", 2), mat("a3", "a", 3))
+        val seg = ProgramSegment(id = "s3", categoryId = "a", value = 3)
+        val pool = MaterialPool(mapOf("a" to a), readyAudio = setOf("a1"))
+        val s1 = scheduler.next(ScheduleState.of(plan(), listOf(seg)), pool, now, "s", 0) as Step.Next
+        assertEquals("a1", s1.item.materialId)
+        assertTrue(s1.events.any { it is ScheduleEvent.QuotaRelaxed && it.reason.startsWith("顶替") })
+        val wanted = s1.state.wanted!!
+        assertTrue(wanted in setOf("a2", "a3"))
+        val st = scheduler.onItemFinished(s1.state, skipped = false, item = s1.item, durationMs = 10_000)
+        assertEquals(listOf("a1"), st.recentIds)
+        // 顶替的那条播了也不能把被顶替的记成「已播」
+        assertTrue(!st.playedThisSession.contains(wanted))
+
+        // 合成好了：下一条就是它，不再挑别的
+        val ready = MaterialPool(mapOf("a" to a), readyAudio = setOf("a1", wanted))
+        val s2 = scheduler.next(st, ready, now, "s", 1) as Step.Next
+        assertEquals(wanted, s2.item.materialId)
+        assertNull(s2.state.wanted)
+        assertTrue(s2.events.any { it is ScheduleEvent.QuotaRelaxed && it.reason.contains("补播") })
+    }
+
+    @Test
+    fun 顶替不重复刚播过的_两轮没合成好就放弃等待() {
+        val a = listOf(mat("a1", "a", 1, lastPlayedAt = now - 3_600_000), mat("a2", "a", 2), mat("a3", "a", 3))
+        val seg = ProgramSegment(id = "s3", categoryId = "a", value = 3)
+        val pool = MaterialPool(mapOf("a" to a), readyAudio = setOf("a1"))
+        val s1 = scheduler.next(ScheduleState.of(plan(), listOf(seg)), pool, now, "s", 0) as Step.Next
+        assertEquals("a1", s1.item.materialId)
+        val st1 = scheduler.onItemFinished(s1.state, skipped = false, item = s1.item, durationMs = 10_000)
+        // 唯一现成的 a1 刚播过：不再拿它顶替，照常放出（服务当场合成）
+        val s2 = scheduler.next(st1, pool, now, "s", 1) as Step.Next
+        assertTrue(s2.item.materialId != "a1")
+        assertTrue(s2.events.none { it is ScheduleEvent.QuotaRelaxed && it.reason.startsWith("顶替") })
+        val st2 = scheduler.onItemFinished(s2.state, skipped = false, item = s2.item, durationMs = 10_000)
+        val s3 = scheduler.next(st2, pool, now, "s", 2) as Step.Next
+        assertTrue(s3.events.any { it is ScheduleEvent.QuotaRelaxed && it.reason.contains("放弃等待") })
     }
 
     @Test

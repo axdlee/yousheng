@@ -221,6 +221,8 @@ data class VoiceProfile(
     /** 模型支持的表演能力（逗号分隔：emotion,instruction,paralinguistic,emphasis） */
     val capabilities: String = "",
     val favorite: Boolean = false,
+    /** 用户禁用（12-20 要求）：不删除但不参与固定音色 / 随机池 / AI 搭配 / 遥控选音色，随时可启用 */
+    val disabled: Boolean = false,
 )
 
 @Entity(tableName = "music_assets")

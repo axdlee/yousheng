@@ -1,0 +1,9 @@
+# 素材页试听链路：随机抽取 3 条试听 → 提示文案 → 下半页
+launch
+tap=素材
+tap=随机抽取 3 条试听
+wait=2500
+shot=materials-preview-v2
+scroll
+shot=materials-lower-v2
+back

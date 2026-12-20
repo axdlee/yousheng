@@ -34,10 +34,11 @@ class MusicViewModel(private val db: YouShengDatabase, private val ctx: Context)
         importing.value = true
         try {
             withContext(Dispatchers.IO) {
-                val name = (title.ifBlank { uri.lastPathSegment?.substringAfterLast("/") ?: "music" }) + "_" + UUID.randomUUID().toString().take(6)
-                val ext = ctx.contentResolver.getType(uri)?.substringAfterLast('/')?.let { if (it == "mpeg") "mp3" else it } ?: "mp3"
+                val name = (title.ifBlank { suggestedTitle(uri) }) + "_" + UUID.randomUUID().toString().take(6)
+                // 真机 12-20：ColorOS 媒体库 URI 给的 mime 是 audio/x-wav、lastPathSegment 是「audio:1000024835」——扩展名与文件名都要规整，否则 MediaMetadataRetriever 读不到时长
+                val ext = extensionOf(ctx.contentResolver.getType(uri))
                 val dir = File(ctx.filesDir, "music").apply { mkdirs() }
-                val file = File(dir, name + "." + ext)
+                val file = File(dir, name.replace(Regex("[^\\p{L}\\p{N}_-]"), "_") + "." + ext)
                 ctx.contentResolver.openInputStream(uri)?.use { ins ->
                     // 先看文档提供者报的大小，再在拷贝时硬性截断：两条路都卡 50 MB
                     val declared = runCatching {
@@ -70,8 +71,24 @@ class MusicViewModel(private val db: YouShengDatabase, private val ctx: Context)
     fun delete(m: MusicAsset) = viewModelScope.launch(Dispatchers.IO) { db.musicAssetDao().delete(m); if (!m.builtin) File(m.path).delete() }
     fun consume() { message.value = null }
 
+    /** 导入对话框预填的名称：文档显示名 → 去掉扩展名；拿不到时用 URI 末段并去掉「audio:12345_」这类前缀。 */
+    fun suggestedTitle(uri: Uri): String {
+        val shown = runCatching {
+            ctx.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        }.getOrNull()?.trim().orEmpty()
+        val raw = shown.ifEmpty { uri.lastPathSegment?.substringAfterLast('/') ?: "" }
+        return raw.replace(Regex("^[a-z]+:\\d+_?"), "").substringBeforeLast('.', raw).ifBlank { "music" }
+    }
+
     companion object {
         val CATEGORIES = listOf("轻音乐", "古风", "环境", "欢快", "钢琴", "其他")
+        /** mime 子类型 → 文件扩展名（wav/x-wav → wav，mpeg → mp3 …） */
+        fun extensionOf(mime: String?): String = when (mime?.substringAfterLast('/')?.lowercase()) {
+            "mpeg", "mp3" -> "mp3"; "wav", "x-wav", "wave" -> "wav"; "mp4", "x-m4a", "m4a" -> "m4a"; "aac" -> "aac"; "flac", "x-flac" -> "flac"; "ogg" -> "ogg"; "amr" -> "amr"; "3gpp" -> "3gp"
+            else -> "mp3"
+        }
         /** 单个导入文件上限（用户 12-20 定：50 MB） */
         const val MAX_IMPORT_BYTES = 50L * 1024 * 1024
         fun mb(bytes: Long) = String.format(java.util.Locale.US, "%.1f", bytes / 1024.0 / 1024.0)

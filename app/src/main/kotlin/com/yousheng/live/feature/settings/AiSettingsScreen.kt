@@ -141,11 +141,11 @@ fun AiSettingsScreen(onBack: () -> Unit, vm: AiSettingsViewModel = viewModel(fac
                 Lab("额外请求头（每行 Key: Value）")
                 TextArea(value = headers, onValueChange = { headers = it }, placeholder = "X-Title: YouSheng")
                 Lab("主模型（原创生成）")
-                YsField(value = model, onValueChange = { model = it }, placeholder = "", trailing = if (models.isEmpty()) null else ({ TextAction("选") { pickTarget = 0 } }))
+                YsField(value = model, onValueChange = { model = it }, placeholder = "", trailing = if (models.isEmpty()) null else ({ TextAction("选", { pickTarget = 0 }) }))
                 Lab("轻量模型（标签/纠音/复杂指令，可空=用主模型）")
-                YsField(value = lightModel, onValueChange = { lightModel = it }, placeholder = "", trailing = if (models.isEmpty()) null else ({ TextAction("选") { pickTarget = 1 } }))
+                YsField(value = lightModel, onValueChange = { lightModel = it }, placeholder = "", trailing = if (models.isEmpty()) null else ({ TextAction("选", { pickTarget = 1 }) }))
                 Lab("备用模型（429/5xx 后切换，可空）")
-                YsField(value = fallbackModel, onValueChange = { fallbackModel = it }, placeholder = "", trailing = if (models.isEmpty()) null else ({ TextAction("选") { pickTarget = 2 } }))
+                YsField(value = fallbackModel, onValueChange = { fallbackModel = it }, placeholder = "", trailing = if (models.isEmpty()) null else ({ TextAction("选", { pickTarget = 2 }) }))
                 // 用户 2026-12-20：服务商支持拉模型列表的就不让用户手写模型名；结果缓存，下次进来直接选
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     YsSecondaryButton(if (fetching) "拉取中…" else "拉取模型列表", onClick = { vm.fetchModels(build()) }, enabled = !fetching && baseUrl.isNotBlank())

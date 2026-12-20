@@ -68,6 +68,11 @@ class MaterialRepository(private val db: YouShengDatabase) {
     /** 保存（新建或编辑）：补齐哈希/指纹，写主表并同步 FTS。 */
     suspend fun save(m: Material): Material {
         val now = System.currentTimeMillis()
+        // 稿子（正文/分段/声音剧本）变了，旧音频就不能再播：按素材清掉所有音色的缓存，下一条播到时重新合成
+        val old = db.materialDao().byId(m.id)
+        if (old != null && (old.speechText != m.speechText || old.segmentsJson != m.segmentsJson || old.soundScriptJson != m.soundScriptJson)) {
+            db.audioCacheDao().deleteByMaterial(m.id)
+        }
         val ready = m.copy(
             displayText = m.displayText.ifBlank { m.title },
             speechText = m.speechText.ifBlank { m.displayText.ifBlank { m.title } },

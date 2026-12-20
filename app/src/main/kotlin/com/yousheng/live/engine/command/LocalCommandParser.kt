@@ -68,7 +68,7 @@ class LocalCommandParser(val lexicon: Lexicon = Lexicon.builtin()) {
     /** 「换成 X」里 X 是这些泛词时不是音色名 */
     private val GENERIC_WORDS = listOf("方案", "风格", "话题", "内容", "节目", "电台", "模式", "阶段", "栏目", "声音", "音色")
 
-    private val RESUME_PHRASES = setOf("继续", "接着说", "接着播", "接着讲", "恢复播放", "恢复", "播放", "继续播放", "继续讲", "接着讲下去")
+    private val RESUME_PHRASES = setOf("继续", "接着说", "接着播", "接着讲", "恢复播放", "恢复", "播放", "继续播放", "继续讲", "接着讲下去", "开始", "开始播放", "开始播", "开始播讲", "开播", "起播", "重新开始")
 
     private val composable = setOf(CommandAction.INSERT_SEGMENT, CommandAction.ADJUST_PLAN, CommandAction.SET_VOICE, CommandAction.SET_PRESET)
 

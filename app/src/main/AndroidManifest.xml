@@ -6,6 +6,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <!-- POC-02：Android 14+ 后台应用只有在「前台启动 + microphone 类型 FGS」下才允许持续录音，见 ProbeMicService / PttMicService -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <!-- AI 生成作业：用户 2026-12-20 要求生成能当后台任务跑，页面退出 / 切后台不中断（ColorOS 会冻结后台应用，需要前台服务） -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
@@ -67,6 +69,12 @@
             android:name=".feature.overlay.PttMicService"
             android:exported="false"
             android:foregroundServiceType="microphone" />
+
+        <!-- AI 生成作业前台服务：由 AiJobRunner 在有作业时启动，作业清空自动停止 -->
+        <service
+            android:name=".feature.ai.AiJobService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
     </application>
 
 </manifest>

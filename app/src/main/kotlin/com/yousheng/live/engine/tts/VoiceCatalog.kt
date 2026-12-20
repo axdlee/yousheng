@@ -90,6 +90,7 @@ object VoiceCatalog {
      * @param localUsable 本地参考文本可用（不含英文）；非本地音色忽略
      */
     fun unavailableReason(v: VoiceProfile, ttsEngine: String, localReady: Boolean, cloudReady: Boolean, localUsable: Boolean = true): String? {
+        if (v.disabled) return "已禁用"
         val family = familyOf(v.engineId)
         if (family != FAMILY_LOCAL && family != FAMILY_CLOUD) return "来自已停用的引擎，用不了"
         if (ttsEngine == "zipvoice" && family != FAMILY_LOCAL) return "云端音色 · 当前设置为「只用本地」"

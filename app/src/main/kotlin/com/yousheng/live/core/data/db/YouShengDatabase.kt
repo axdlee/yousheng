@@ -35,7 +35,7 @@ import com.yousheng.live.core.model.VoiceProfile
         BlockedMaterial::class, CommandLog::class, PlanRevision::class, MaterialFts::class,
         AiCallLog::class, GenerationJob::class, KnowledgeItem::class, com.yousheng.live.core.model.PlatformMetric::class,
     ],
-    version = 7, // 与 companion VERSION 同步（注解参数不能用伴生常量）
+    version = 8, // 与 companion VERSION 同步（注解参数不能用伴生常量）
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -85,7 +85,14 @@ abstract class YouShengDatabase : RoomDatabase() {
             }
         }
         const val NAME = "yousheng.db"
-        const val VERSION = 7
+        const val VERSION = 8
+
+        /** v7→v8：音色禁用态（用户要求「不想用但不想删」），旧行默认启用。 */
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE voice_profiles ADD COLUMN `disabled` INTEGER NOT NULL DEFAULT 0")
+            }
+        }
 
         /** v1→v2：方案级 AI 比例/新鲜度默认值；新增屏蔽表、命令日志、方案修订历史、trigram 全文索引。段级新字段存于 segmentsJson，无需改表。 */
         val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -124,6 +131,6 @@ abstract class YouShengDatabase : RoomDatabase() {
 
         fun build(context: Context): YouShengDatabase =
             Room.databaseBuilder(context.applicationContext, YouShengDatabase::class.java, NAME)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7).build()
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8).build()
     }
 }

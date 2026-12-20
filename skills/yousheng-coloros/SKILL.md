@@ -25,3 +25,7 @@ description: ColorOS（一加 Ace 3 / Ace 3 Pro，Android 16）上后台运行�
 - 直播结束后同一操作正常识别（「继续播放」成功）。反向（本应用先占麦、抖音后开直播）未测。
 - 策略：直播中语音不可用是系统限制，不是 bug；浮窗在静音态显示「直播占麦中 · 按住重试」，用户改用浮窗按钮 / 系统媒体卡片 / 副机遥控 / 文字指令。不要为了抢麦去申请 `AUDIO_SETTINGS` 或改音频源，会伤直播。
 - 抖音直播全程不申请音频焦点（只在开屏短视频申请一次）；本应用每条素材条目边界的 abandon→request 焦点不影响直播声音（POC-01 通过）。
+## AI 生成 dataSync 前台服务（2026-12-20，模拟器已验证，真机待验）
+- `AiJobService` 用 `FOREGROUND_SERVICE_TYPE_DATA_SYNC`（权限 FOREGROUND_SERVICE_DATA_SYNC），只为了生成在后台不被冻结；模拟器 API 36 上 `startForegroundService` 从后台启动被允许（`Background started FGS: Allowed`），服务 `isForeground=true foregroundId=2005 types=0x1`。
+- 通知渠道 IMPORTANCE_LOW → ColorOS / 原生都在折叠区，操作按钮「全部取消」藏在展开箭头里；`uiautomator dump` 列不出折叠态通知文字，自动化要点坐标展开。
+- 待真机确认：ColorOS 16 退到桌面 / 锁屏 10 分钟后 dataSync 服务是否被限制、自启动管理对它的影响、通知呈现。

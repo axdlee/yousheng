@@ -106,14 +106,17 @@ fun VoiceProfileScreen(onBack: () -> Unit, vm: VoiceProfileViewModel = viewModel
     var showEngine by remember { mutableStateOf(false) }
     val preview by vm.previewResult.collectAsStateWithLifecycle()
     val entries = rememberVoiceEntries(voices, prefs.ttsEngine)
+    // 禁用的音色单独放最后一组：上面的组与选音色面板只列启用中的
+    val enabledEntries = entries.filterNot { it.profile.disabled }
+    val disabledEntries = entries.filter { it.profile.disabled }
     val localReady = remember { ZipVoiceTtsEngine.isModelReady(context) }
 
     LaunchedEffect(Unit) { vm.message.collect { snackbar.showSnackbar(it) } }
 
     // 三组：本地克隆（用户导入）/ 模型示例 / 云端；顺序固定，用户一眼知道声音从哪来
-    val localClones = entries.filter { it.meta.family == VoiceCatalog.FAMILY_LOCAL && !it.meta.sample }
-    val samples = entries.filter { it.meta.sample }
-    val cloud = entries.filter { it.meta.family == VoiceCatalog.FAMILY_CLOUD }
+    val localClones = enabledEntries.filter { it.meta.family == VoiceCatalog.FAMILY_LOCAL && !it.meta.sample }
+    val samples = enabledEntries.filter { it.meta.sample }
+    val cloud = enabledEntries.filter { it.meta.family == VoiceCatalog.FAMILY_CLOUD }
 
     YsScaffold(
         title = "音色管理",
@@ -194,25 +197,31 @@ fun VoiceProfileScreen(onBack: () -> Unit, vm: VoiceProfileViewModel = viewModel
             if (localClones.isNotEmpty()) {
                 item { YsSectionLabel("本地克隆 · " + localClones.size + " 个", more = "可改名 / 删") }
                 items(localClones, key = { it.profile.id }) { e ->
-                    VoiceCard(e, onFavorite = { vm.toggleFavorite(e.profile) }, onPreview = { previewing = e.profile }, onEdit = { editing = e.profile }, onDelete = { vm.deleteLocal(e.profile.id) }, onSetMain = { vm.setFixed(e.profile.id) })
+                    VoiceCard(e, onFavorite = { vm.toggleFavorite(e.profile) }, onPreview = { previewing = e.profile }, onEdit = { editing = e.profile }, onDelete = { vm.deleteLocal(e.profile.id) }, onSetMain = { vm.setFixed(e.profile.id) }, onToggleDisabled = { vm.setDisabled(e.profile, true) })
                 }
             }
             if (samples.isNotEmpty()) {
                 item { YsSectionLabel("模型自带示例", help = "只作对照基准，不用于正式播讲") }
                 items(samples, key = { it.profile.id }) { e ->
-                    VoiceCard(e, onFavorite = { vm.toggleFavorite(e.profile) }, onPreview = { previewing = e.profile }, onEdit = null, onDelete = null, onSetMain = { vm.setFixed(e.profile.id) })
+                    VoiceCard(e, onFavorite = { vm.toggleFavorite(e.profile) }, onPreview = { previewing = e.profile }, onEdit = null, onDelete = null, onSetMain = { vm.setFixed(e.profile.id) }, onToggleDisabled = { vm.setDisabled(e.profile, true) })
                 }
             }
             item { YsSectionLabel("云端 · CosyVoice2" + if (cloudReady) "" else "（未配置）", help = "配置 API Key 后由播放服务自动同步；也可以去「克隆」里借云端的声音到本地") }
             items(cloud, key = { it.profile.id }) { e ->
-                VoiceCard(e, onFavorite = { vm.toggleFavorite(e.profile) }, onPreview = { previewing = e.profile }, onEdit = { editing = e.profile }, onDelete = null, onCopy = { vm.copy(e.profile) }, onSetMain = { vm.setFixed(e.profile.id) })
+                VoiceCard(e, onFavorite = { vm.toggleFavorite(e.profile) }, onPreview = { previewing = e.profile }, onEdit = { editing = e.profile }, onDelete = null, onCopy = { vm.copy(e.profile) }, onSetMain = { vm.setFixed(e.profile.id) }, onToggleDisabled = { vm.setDisabled(e.profile, true) })
+            }
+            if (disabledEntries.isNotEmpty()) {
+                item { YsSectionLabel("已禁用 · " + disabledEntries.size + " 个", help = "禁用的音色不参与固定音色、随机池、AI 搭配和遥控选音色；不删除，随时点「启用」恢复") }
+                items(disabledEntries, key = { it.profile.id }) { e ->
+                    VoiceCard(e, onFavorite = { vm.toggleFavorite(e.profile) }, onPreview = { previewing = e.profile }, onEdit = { editing = e.profile }, onDelete = null, onSetMain = { vm.setFixed(e.profile.id) }, onToggleDisabled = { vm.setDisabled(e.profile, false) })
+                }
             }
         }
     }
 
     if (pickingFixed) {
         VoicePickerSheet(
-            title = "固定音色", entries = entries, selectedId = prefs.voiceId, allowNone = false,
+            title = "固定音色", entries = enabledEntries, selectedId = prefs.voiceId, allowNone = false,
             onPick = { vm.setFixed(it); pickingFixed = false }, onManage = { pickingFixed = false }, onDismiss = { pickingFixed = false },
         )
     }
@@ -260,8 +269,9 @@ fun VoiceProfileScreen(onBack: () -> Unit, vm: VoiceProfileViewModel = viewModel
     }
 
     // 试听成功不弹对话框（声音本身就是反馈），失败/需确认才弹
-    preview?.let { r -> if (r.status == CommandStatus.APPLIED) LaunchedEffect(r) { snackbar.showSnackbar(r.message); vm.dismissPreview() } }
-    preview?.takeIf { it.status != CommandStatus.APPLIED }?.let { r ->
+    // APPLIED 与 QUEUED（已接单、合成好自动开播）都用 snackbar；只有失败/需确认才弹对话框
+    preview?.let { r -> if (r.status == CommandStatus.APPLIED || r.status == CommandStatus.QUEUED) LaunchedEffect(r) { snackbar.showSnackbar(r.message); vm.dismissPreview() } }
+    preview?.takeIf { it.status != CommandStatus.APPLIED && it.status != CommandStatus.QUEUED }?.let { r ->
         AlertDialog(
             onDismissRequest = { vm.dismissPreview() },
             title = { Text(if (r.status == CommandStatus.NEED_CONFIRM) "直播进行中" else "试听") },
@@ -359,7 +369,7 @@ private fun CloneSheet(vm: VoiceProfileViewModel, cloudReady: Boolean, onDismiss
 @Composable
 private fun VoiceCard(
     e: VoiceEntry, onFavorite: () -> Unit, onPreview: () -> Unit, onEdit: (() -> Unit)?, onDelete: (() -> Unit)?,
-    onCopy: (() -> Unit)? = null, onSetMain: () -> Unit,
+    onCopy: (() -> Unit)? = null, onSetMain: () -> Unit, onToggleDisabled: (() -> Unit)? = null,
 ) {
     val v = e.profile
     val meta = e.meta
@@ -377,7 +387,8 @@ private fun VoiceCard(
             }
             YsPill(if (v.favorite) "已收藏" else "收藏", v.favorite, onFavorite, icon = Icons.Outlined.Star)
         }
-        e.reason?.let { Text("不可用：" + it, style = MaterialTheme.typography.labelSmall.copy(lineHeight = 18.sp), color = cs.error) }
+        if (v.disabled) Text("已禁用 · 不参与选声音，点「启用」恢复", style = MaterialTheme.typography.labelSmall.copy(lineHeight = 18.sp), color = cs.onSurfaceVariant)
+        else e.reason?.let { Text("不可用：" + it, style = MaterialTheme.typography.labelSmall.copy(lineHeight = 18.sp), color = cs.error) }
         // 操作行：等宽文字芯片，一行放下，不换行（图标 + 长文案会把「删除」挤到第二行）
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             val actions = listOfNotNull(
@@ -386,9 +397,11 @@ private fun VoiceCard(
                 onCopy?.let { "复制" to it },
                 onEdit?.let { "编辑" to it },
                 onDelete?.let { "删除" to it },
+                onToggleDisabled?.let { (if (v.disabled) "启用" else "禁用") to it },
             )
             actions.forEach { (label, onClick) ->
-                VoiceActionChip(label, onClick, enabled = e.usable, modifier = Modifier.weight(1f))
+                // 「启用 / 禁用」在音色不可用时也要能点（禁用的音色本身 usable=false）
+                VoiceActionChip(label, onClick, enabled = e.usable || label == "启用" || label == "禁用", modifier = Modifier.weight(1f))
             }
         }
     }

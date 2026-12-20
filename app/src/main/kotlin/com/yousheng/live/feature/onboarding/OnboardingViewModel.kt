@@ -11,6 +11,7 @@ import com.yousheng.live.core.model.Category
 import com.yousheng.live.core.model.GenerationMode
 import com.yousheng.live.core.model.KnowledgeItem
 import com.yousheng.live.core.model.ProgramPlan
+import com.yousheng.live.engine.ai.AiJobRunner
 import com.yousheng.live.engine.ai.LlmConfig
 import com.yousheng.live.engine.ai.LlmPreset
 import com.yousheng.live.engine.ai.LlmProtocol
@@ -68,8 +69,9 @@ class OnboardingViewModel : ViewModel() {
     val drafting = MutableStateFlow(false)
     val draft = MutableStateFlow<ProfileAssistant.Draft?>(null)
     val profileForm = MutableStateFlow(ProfileForm())
-    val items = MutableStateFlow<List<InitItem>>(emptyList())
-    val initRunning = MutableStateFlow(false)
+    // 初始化跑在应用级后台作业里，进度放在类级别：中途离开引导页再回来，看到的还是同一份进度
+    val items = initItemsState
+    val initRunning = initRunningState
     val message = MutableStateFlow<String?>(null)
 
     /** 服务商预设（OpenAI / Anthropic 格式都支持，见 LlmProviders） */
@@ -166,7 +168,11 @@ class OnboardingViewModel : ViewModel() {
     }
 
     /** 一键初始化：栏目 / 知识库 / 风格 / 方案草案 / 第一批素材，逐项落库并显示状态；没配 AI 时各项标为跳过。 */
-    private fun startInit() = viewModelScope.launch {
+    private fun startInit() = AiJobRunner.submit("onboard-init", "首次初始化") {
+        try { runInit() } finally { initRunning.value = false }
+    }
+
+    private suspend fun runInit() {
         initRunning.value = true
         val cfg = withContext(Dispatchers.IO) { settings.llmConfig() }
         val aiOk = cfg.isConfigured
@@ -229,7 +235,6 @@ class OnboardingViewModel : ViewModel() {
             }
             (okCount > 0) to (if (okCount == 0) "没生成出来，可到创作室重试" else okCount.toString() + " 条，可直接播")
         }
-        initRunning.value = false
     }
 
     fun toDone() { step.value = OnboardStep.DONE }
@@ -240,6 +245,8 @@ class OnboardingViewModel : ViewModel() {
     fun browseFirst() = viewModelScope.launch { settings.setOnboarded(true) }
 
     companion object {
+        private val initRunningState = MutableStateFlow(false)
+        private val initItemsState = MutableStateFlow<List<InitItem>>(emptyList())
         fun factory() = viewModelFactory { initializer { OnboardingViewModel() } }
 
         /** 主题按顿号 / 逗号 / 分号 / 空白拆分。 */

@@ -73,4 +73,40 @@ class LlmClientTest {
         try { c.chatJson(cfg, "s", "u", "p"); fail("should throw") } catch (e: LlmException) { assertFalse(e.retryable) }
         assertEquals(3, t.calls.size)
     }
+
+    @Test fun anthropicProtocol_sendsMessagesRequestAndParsesTextBlocks() {
+        val t = Scripted(mutableListOf({ HttpTransport.Response(200, """{"id":"msg_1","type":"message","role":"assistant","model":"claude-x","content":[{"type":"text","text":"你好"},{"type":"tool_use","id":"x"}],"stop_reason":"end_turn","usage":{"input_tokens":7,"output_tokens":2}}""") }))
+        val client = LlmClient(t, backoffBaseMs = 1)
+        val c = cfg.copy(protocol = LlmProtocol.ANTHROPIC, baseUrl = "https://api.anthropic.com", path = "/v1/messages")
+        val r = runBlocking { client.chat(c, listOf("system" to "S", "user" to "U1", "user" to "U2", "assistant" to "A"), purpose = "t") }
+        assertEquals("你好", r.content)
+        assertEquals(7, r.promptTokens)
+        assertEquals(2, r.completionTokens)
+        assertEquals("claude-x", r.model)
+        val (url, body) = t.calls.first()
+        assertEquals("https://api.anthropic.com/v1/messages", url)
+        assertTrue(body.contains("\"system\":\"S\""))
+        assertTrue(body.contains("\"max_tokens\""))
+        assertFalse(body.contains("\"role\":\"system\""))
+        // 连续两条 user 合成一条
+        assertTrue(body.contains("\"content\":\"U1\\n\\nU2\""))
+        assertEquals("sk-abcd1234", t.sentHeaders.first()["x-api-key"])
+        assertEquals("2023-06-01", t.sentHeaders.first()["anthropic-version"])
+        assertFalse(t.sentHeaders.first().containsKey("Authorization"))
+    }
+
+    @Test fun listModels_readsOpenAiModelsEndpointAndSorts() {
+        val t = Scripted(mutableListOf())
+        val r = runBlocking { LlmClient(t, 1).listModels(cfg) }
+        assertEquals(listOf("a-model", "b-model"), r)
+        assertEquals("https://api.example.com/v1/models", t.gets.first().first)
+        assertEquals("Bearer sk-abcd1234", t.gets.first().second["Authorization"])
+    }
+
+    @Test fun listModels_anthropicUsesApiKeyHeaderAndVersionedPath() {
+        val t = Scripted(mutableListOf())
+        runBlocking { LlmClient(t, 1).listModels(cfg.copy(protocol = LlmProtocol.ANTHROPIC, baseUrl = "https://api.deepseek.com/anthropic", path = "/v1/messages")) }
+        assertEquals("https://api.deepseek.com/anthropic/v1/models?limit=1000", t.gets.first().first)
+        assertEquals("sk-abcd1234", t.gets.first().second["x-api-key"])
+    }
 }

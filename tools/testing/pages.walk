@@ -36,6 +36,7 @@ back
 tap=遥控
 shot=remote
 back
+scroll
 tap=AI 设置
 shot=ai-settings
 back
@@ -60,7 +61,6 @@ shot=materials
 tap=随机抽取 3 条试听
 wait=2500
 shot=materials-preview
-back
 scroll
 shot=materials-lower
 back
