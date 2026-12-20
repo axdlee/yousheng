@@ -769,6 +769,13 @@ class PlaybackService : MediaSessionService() {
     private var cloudBridgeCount = 0
     /** 方案可播内容耗尽后已垫场的次数：调度出下一条就归零；超过上限才真正结束会话 */
     private var exhaustedWaits = 0
+
+    /** 方案耗尽、底乐垫场期间，补货状态前面带上垫场说明，否则用户只看到「生成 0 条」不知道在等什么 */
+    private fun bedPrefix(): String = when {
+        exhaustedWaits > MAX_EXHAUSTED_WAITS -> "方案可播内容已播完，垫场 " + MAX_EXHAUSTED_WAITS * EXHAUSTED_WAIT_MIN + " 分钟仍没有新内容，播讲结束 · "
+        exhaustedWaits > 0 && session != null -> "方案可播内容已播完，底乐垫场中（第 " + exhaustedWaits + "/" + MAX_EXHAUSTED_WAITS + " 次）· "
+        else -> ""
+    }
     /** 上一次进入冷却的原因（冷却期内每次垫场都提示） */
     private var cloudLastFault: String = ""
     /** 本地 ZipVoice 的冷却与上次失败原因（ADR 0010） */
@@ -1189,7 +1196,7 @@ class PlaybackService : MediaSessionService() {
         if (refreshing()) return true
         refreshJob?.cancel()
         refreshJob = scope.launch {
-            statusText = if (mode == GenerationMode.REPLENISH) (if (sketches) "正在把简注写成节目稿…" else "正在补充库存…") else "正在准备新内容…"
+            statusText = bedPrefix() + if (mode == GenerationMode.REPLENISH) (if (sketches) "正在把简注写成节目稿…" else "正在补充库存…") else "正在准备新内容…"
             publish()
             try {
                 val r = if (sketches && categoryId != null) {
@@ -1199,7 +1206,7 @@ class PlaybackService : MediaSessionService() {
                     count = count.coerceIn(1, 10), sessionId = session?.id, config = config, autoReview = settings.aiAutoReview,
                 )
                 r.onSuccess { out ->
-                    statusText = out.job.message ?: ""
+                    statusText = bedPrefix() + (out.job.message ?: "")
                     log("REFRESH", "生成完成", mapOf("mode" to mode, "got" to out.items.size, "rejected" to out.rejected.size, "job" to out.job.id))
                     if (out.items.isNotEmpty() && out.items.all { it.reviewStatus == ReviewStatus.APPROVED }) {
                         var ready = false
@@ -1213,11 +1220,11 @@ class PlaybackService : MediaSessionService() {
                         if (ready) poolDirty = true
                     }
                 }.onFailure { e ->
-                    statusText = if (e.message == "已取消") "已取消准备新内容" else "准备新内容失败：" + (e.message ?: e.javaClass.simpleName)
+                    statusText = bedPrefix() + if (e.message == "已取消") "已取消准备新内容" else "准备新内容失败：" + (e.message ?: e.javaClass.simpleName)
                     log("REFRESH", "失败", mapOf("mode" to mode, "error" to com.yousheng.live.engine.ai.LlmClient.redact(e.message ?: "")))
                 }
             } catch (e: Exception) {
-                statusText = "准备新内容失败：" + (e.message ?: e.javaClass.simpleName)
+                statusText = bedPrefix() + "准备新内容失败：" + (e.message ?: e.javaClass.simpleName)
                 log("REFRESH", "异常", mapOf("error" to com.yousheng.live.engine.ai.LlmClient.redact(e.message ?: "")))
             }
             publish()
