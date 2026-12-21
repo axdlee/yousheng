@@ -340,7 +340,8 @@ private fun InitStep(vm: OnboardingViewModel) {
             }
         }
         Spacer(Modifier.height(18.dp))
-        YsPrimaryButton(if (running) "正在生成…" else "下一步", onClick = { if (!running) vm.toDone() }, enabled = !running)
+        val canContinue = items.isNotEmpty() && items.all { it.status == ItemStatus.DONE }
+        YsPrimaryButton(if (running) "正在生成…" else "下一步", onClick = { if (canContinue) vm.toDone() }, enabled = !running && canContinue)
         Text(
             "可以随时离开，进度会保留；某项失败时点那一行的「重试」",
             fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,

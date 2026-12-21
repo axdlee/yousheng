@@ -289,12 +289,17 @@ class PlaybackService : MediaSessionService() {
         // 一次性初始化独立于设置流：collectLatest 会在新值到来时取消上一个块，放在里面的话用户启动期间改任何设置
         // 都会把恢复/补货初始化打断且不再重跑，restored 永远不完成 → 之后点「开始」永远卡在待命（真机 2026-12-20 复现）
         scope.launch {
-            val s = AppGraph.settings.settings.first()
-            settings = s; cloudCfg = AppGraph.settings.cloudTts.first()
-            com.yousheng.live.core.model.BroadcasterProfileRuntime.current = s.profile
-            applyVolumes(); publish()
-            purgeLegacyVoices(); syncCloudPresetVoices(); restoreIfPossible(); startReplenish()
-            restored.complete(Unit)
+            try {
+                val s = AppGraph.settings.settings.first()
+                settings = s; cloudCfg = AppGraph.settings.cloudTts.first()
+                com.yousheng.live.core.model.BroadcasterProfileRuntime.current = s.profile
+                applyVolumes(); publish()
+                purgeLegacyVoices(); syncCloudPresetVoices(); restoreIfPossible(); startReplenish()
+            } catch (t: Throwable) {
+                Log.e(TAG, "播放服务初始化失败", t)
+            } finally {
+                if (!restored.isCompleted) restored.complete(Unit)
+            }
         }
         Log.i(TAG, "onCreate")
     }

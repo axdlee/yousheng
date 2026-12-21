@@ -130,3 +130,10 @@ description: 有声小筑（YouSheng）的 UI 设计规范与 Compose 实现约�
 - VM 写法：`private val pager = LimitPager(30)`；`val list = pager.flow { dao.observeRecent(it) }…`；`val total = dao.observeCount()…`；`fun loadMore() = pager.more()`。
 - UI：列表末尾 `if (list.isNotEmpty() && list.size < total) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) { TextAction("加载更多（还有 " + (total - list.size) + " 条）") { vm.loadMore() } }`；会话时间轴是本地 state 先显 40 条 + 「显示更多（还有 N 条）」。
 - 现用：创作室 生成任务 30/页、最近调用 30/页；AI 设置 最近调用 30/页；播放历史 60 场/页。汇总数字别拿已加载列表算（今日 token 用 `observeTokensSince` 的 SUM 查询）。
+
+## 交互全方位复审（2026-12-21）
+- 通知权限不要在首页首次组合时请求；延后到用户明确点「开始」时，避免把系统弹窗变成首屏拦截。
+- 首页音色选择器的「管理」应直达音色管理页，不要先落到「更多」根页。
+- 说明问号的触控区可放大到 36dp，但语义角色必须是 `Role.Button`，contentDescription 使用「打开说明」。
+- 清理缓存、恢复备份、重置数据属于破坏性操作：先停播，等待应用级 AI 作业退出，再改文件或数据库。
+- 引导初始化未全部完成时，不允许进入完成页；WAITING/FAILED 必须留在当前步骤并提供重试。

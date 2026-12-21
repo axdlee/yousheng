@@ -33,6 +33,7 @@ import com.yousheng.live.core.model.CommandAction
 import com.yousheng.live.core.model.CommandSource
 import com.yousheng.live.core.model.CommandStatus
 import com.yousheng.live.engine.command.Command
+import com.yousheng.live.engine.ai.AiJobRunner
 import com.yousheng.live.feature.playback.PlaybackLink
 import com.yousheng.live.ui.components.YsCard
 import com.yousheng.live.ui.components.YsCardTitleStyle
@@ -105,6 +106,12 @@ fun DataScreen(onBack: () -> Unit) {
                     scope.launch {
                         // 2026-12-21 闭环审计 B2：这三个操作会删音频文件或换数据库，执行前先停播（会话/队列不能指向旧库）
                         val wasPlaying = haltPlaybackIfRunning()
+                        if (PlaybackLink.isAttached && !wasPlaying) {
+                            msg = "未能停止当前播讲，未执行「" + which + "」"
+                            return@launch
+                        }
+                        // 数据库/音频变更前取消后台 AI 作业，避免旧作业完成后把数据写回。
+                        AiJobRunner.cancelAllAndWait()
                         when (which) {
                             "清理缓存" -> {
                                 cache -= withContext(Dispatchers.IO) { mgr.clearCache() }

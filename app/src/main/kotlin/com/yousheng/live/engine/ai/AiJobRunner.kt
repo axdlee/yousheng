@@ -66,8 +66,15 @@ object AiJobRunner {
 
     /** 通知栏「全部取消」 */
     fun cancelAll() {
-        scope.launch { runCatching { AppGraph.director.cancelAllActive("已取消") } }
-        jobs.values.toList().forEach { it.cancel() }
+        scope.launch { cancelAllAndWait() }
+    }
+
+    /** 数据清理/恢复前使用：等待正在运行的协程退出，再停止前台服务，避免旧结果写回新数据。 */
+    suspend fun cancelAllAndWait() {
+        val snapshot = jobs.values.toList()
+        snapshot.forEach { it.job.cancel() }
+        snapshot.forEach { runCatching { it.job.join() } }
+        runCatching { AppGraph.director.cancelAllActive("已取消") }
         AiJobService.stop(AppGraph.appCtx)
     }
 }

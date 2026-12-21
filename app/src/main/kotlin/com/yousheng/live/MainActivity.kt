@@ -233,6 +233,7 @@ class MainActivity : ComponentActivity() {
                                 onOpenAiSettings = { backStack.add(AiSettingsRoute) },
                                 onOpenProfile = { backStack.add(ProfileRoute) },
                                 onOpenVoiceSettings = { backStack.add(VoiceSettingsRoute) },
+                                onOpenVoices = { backStack.add(VoiceProfilesRoute) },
                                 onOpenOnboarding = { start -> backStack.add(OnboardingRoute(start)) },
                             )
                         }

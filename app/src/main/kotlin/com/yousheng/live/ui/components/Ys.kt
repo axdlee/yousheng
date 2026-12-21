@@ -272,7 +272,7 @@ fun YsHelpTip(text: String, modifier: Modifier = Modifier) {
         Box(
             // 视觉是 18dp 小圆，触控区用 padding 撑到 36dp（原先只有 18dp，手指点不中）
             Modifier.clip(CircleShape).clickableNoRipple { open = true }.padding(9.dp)
-                .semantics { role = Role.Image; contentDescription = "说明" },
+                .semantics { role = Role.Button; contentDescription = "打开说明" },
             contentAlignment = Alignment.Center,
         ) {
             Box(Modifier.size(18.dp).border(1.dp, cs.onSurfaceVariant.copy(alpha = 0.55f), CircleShape), contentAlignment = Alignment.Center) {

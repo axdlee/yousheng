@@ -149,6 +149,7 @@ fun HomeScreen(
     onOpenAiSettings: () -> Unit = {},
     onOpenProfile: () -> Unit = {},
     onOpenVoiceSettings: () -> Unit = {},
+    onOpenVoices: () -> Unit = {},
     onOpenOnboarding: (String?) -> Unit = {},
     onPlans: () -> Unit = {},
     onMaterials: () -> Unit = {},
@@ -186,8 +187,13 @@ fun HomeScreen(
     val allMaterials by remember { AppGraph.materials.observeAll() }.collectAsState(initial = emptyList())
     val libraryEmpty = allMaterials.none { it.deletedAt == null } || plans.isEmpty()
 
+    // 通知权限延后到用户第一次开始播讲时请求，首次打开首页不打断探索。
     val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
-    LaunchedEffect(Unit) { if (android.os.Build.VERSION.SDK_INT >= 33) notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS) }
+    fun requestNotificationIfNeeded() {
+        if (android.os.Build.VERSION.SDK_INT >= 33 && androidx.core.content.ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
     LaunchedEffect(Unit) { PlaybackLink.results.collect { r -> snackbar.showSnackbar(r.message) } }
     // 首页快捷键：浮窗显示/隐藏（未授权时直接跳系统授权页，回来即显示）
     val overlayShown by FloatingWindow.shown.collectAsState()
@@ -211,7 +217,7 @@ fun HomeScreen(
             selectedId = if (pick == VoicePick.MAIN) snap.voiceId.ifBlank { duo.voiceId } else duo.duoVoiceId,
             allowNone = pick == VoicePick.DUO,
             onPick = { id -> if (pick == VoicePick.MAIN) send(CommandAction.SET_VOICE, "id" to id) else send(CommandAction.SET_VOICE, "id" to id, "role" to "duo"); pickingVoice = null },
-            onManage = { pickingVoice = null; onOpenMore() },
+            onManage = { pickingVoice = null; onOpenVoices() },
             onDismiss = { pickingVoice = null },
         )
     }
@@ -276,7 +282,7 @@ fun HomeScreen(
                     onPlay = {
                         // 圆钮兼播放/暂停：待命/停止 → 开始（有未结束会话则恢复）；播讲/只听音乐/留白中 → 暂停；其余 → 继续
                         when (snap.phase) {
-                            SessionState.IDLE, SessionState.STOPPED -> PlaybackLink.start(context)
+                            SessionState.IDLE, SessionState.STOPPED -> { requestNotificationIfNeeded(); PlaybackLink.start(context) }
                             SessionState.PLAYING, SessionState.MUSIC_ONLY, SessionState.SILENCE -> send(CommandAction.PAUSE)
                             else -> send(CommandAction.RESUME)
                         }
