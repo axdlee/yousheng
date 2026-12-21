@@ -103,3 +103,9 @@ description: 有声小筑的素材生成与内容引擎：Mac 端 chinese-poetry
 - 知识库「一句话口述 → AI 帮我写成一条知识」：`KnowledgeViewModel.draftKnowledge`（purpose `knowledge_draft`，回填 title/content/category，保存才入库）。
 - **新增任何 AI 入口都要 `onCall = { logs += it }` 收集 `AiCallLog` 并在 finally 里 insert**，否则不进「最近调用」和今日 token 用量。
 - 方案编辑器页顶「一句话重排这份方案」（PlanViewModel.rearrange，可撤销/保存）；mock-llm.py 已有 suggest_categories / knowledge_draft 分支。
+
+## 简注兜底（2026-12-21）
+
+- `PlaybackService.loadPool` 过滤简注后，**过滤后为空但原本有素材的栏目会把简注放回来**：示例包全是「原文 + 一句话」简注（craft 38–57 字 < 250、诗词 < 300），全挡会让点灯直接掉进「只听音乐」，用户以为播放坏了。
+- 写了讲解稿后正式稿优先（调度器 `readyAudio` / 篇幅优先），简注自然被挤出；日志 `YS/POOL 简注不播 count=N 放行为空栏目兜底=M`。
+- 空库点灯不再静默：`startSession` 找不到方案时向 `PlaybackLink.results` 发 `FAILED` 回执「还没有节目方案：先在首页放入示例内容，或到 AI 创作室建一个节目」，浮窗消息区与首页 snackbar 都显示。

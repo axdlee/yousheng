@@ -278,8 +278,13 @@ object FloatingWindow {
             background = goldCore(); elevation = dp(2).toFloat(); setPadding(dp(16), dp(16), dp(16), dp(16))
             imageTintList = ColorStateList.valueOf(INK)
             layoutParams = LinearLayout.LayoutParams(dp(56), dp(56)).apply { marginEnd = dp(10) }
+            // 与首页播放钮同一套口径：待命/已停止 = 开播（走 ACTION_START，进前台并等崩溃恢复）；播放中 = 暂停；其余 = 继续
             setOnClickListener {
-                PlaybackLink.dispatchBlocking(if (snap.phase == SessionState.PLAYING || snap.phase == SessionState.MUSIC_ONLY || snap.phase == SessionState.SILENCE) CommandAction.PAUSE else CommandAction.RESUME)
+                when (snap.phase) {
+                    SessionState.IDLE, SessionState.STOPPED -> PlaybackLink.start(context)
+                    SessionState.PLAYING, SessionState.MUSIC_ONLY, SessionState.SILENCE -> PlaybackLink.dispatchBlocking(CommandAction.PAUSE)
+                    else -> PlaybackLink.dispatchBlocking(CommandAction.RESUME)
+                }
             }
         }
         row1.addView(transport)

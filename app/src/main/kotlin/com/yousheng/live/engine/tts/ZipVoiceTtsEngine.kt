@@ -28,7 +28,7 @@ import kotlin.math.abs
  * 模型目录 files/models/zipvoice-distill-int8（或 getExternalFilesDir 同名目录，便于 adb push）；
  * 音色目录 files/voices/<id>.wav|.txt|.name；模型包自带的 test_wavs 只作测试基准。
  */
-class ZipVoiceTtsEngine(private val context: Context, private val numThreads: Int = DEFAULT_THREADS, private val numSteps: Int = DEFAULT_STEPS) : TtsEngine {
+class ZipVoiceTtsEngine(private val context: Context, private val numThreads: Int = DEFAULT_THREADS, private val numSteps: Int = DEFAULT_STEPS) : TtsEngine, FaultReportingTtsEngine {
     override val id = ID
     override val modelVersion = MODEL_VERSION
     private var tts: OfflineTts? = null
@@ -36,9 +36,9 @@ class ZipVoiceTtsEngine(private val context: Context, private val numThreads: In
 
     /** sherpa-onnx 2.0.4 的 OfflineTts 没有 stop()：generate 回调返回 0 表示停止、1 表示继续（与旧 C API 相反）。 */
     @Volatile private var cancelRequested = false
-    @Volatile var lastFaultAt = 0L
+    @Volatile override var lastFaultAt = 0L
         private set
-    @Volatile var lastFault: String? = null
+    @Volatile override var lastFault: String? = null
         private set
     @Volatile var lastWallMs = 0L
         private set

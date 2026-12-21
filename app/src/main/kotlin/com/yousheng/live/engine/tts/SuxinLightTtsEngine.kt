@@ -12,15 +12,15 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 /** Suxin-Light 的 sherpa VITS 适配器。生命周期/输出协议与其他本地引擎一致，前端通过模型词典复用。 */
-class SuxinLightTtsEngine(private val context: Context, private val numThreads: Int = DEFAULT_THREADS) : TtsEngine {
+class SuxinLightTtsEngine(private val context: Context, private val numThreads: Int = DEFAULT_THREADS) : TtsEngine, FaultReportingTtsEngine {
     override val id = ID
     override val modelVersion = MODEL_VERSION
     private var tts: OfflineTts? = null
     override val isPrepared get() = tts != null
     @Volatile private var cancelRequested = false
-    @Volatile var lastFaultAt = 0L
+    @Volatile override var lastFaultAt = 0L
         private set
-    @Volatile var lastFault: String? = null
+    @Volatile override var lastFault: String? = null
         private set
 
     override suspend fun prepare() = withContext(Dispatchers.IO) {

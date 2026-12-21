@@ -26,6 +26,10 @@ object ModelPackages {
         "zipvoice", "本地 TTS · ZipVoice-Distill INT8", ZipVoiceTtsEngine.MODEL_DIR,
         listOf("encoder.int8.onnx", "decoder.int8.onnx", "vocos_24khz.onnx", "lexicon.txt", "tokens.txt"),
     )
+    val SUXIN_LIGHT = ModelPackage(
+        "suxin-light", "本地 TTS · Suxin-Light INT8", "suxin-light",
+        listOf("model.int8.onnx", "tokens.txt", "lexicon.txt")
+    )
     val PARAFORMER = ModelPackage(
         "paraformer", "离线 ASR · Paraformer-Small int8", ModelStore.PARAFORMER_DIR.removePrefix("models/"),
         listOf("model.int8.onnx", "tokens.txt"),
@@ -34,7 +38,7 @@ object ModelPackages {
         "sensevoice", "离线 ASR · SenseVoiceSmall int8（回退）", ModelStore.SENSEVOICE_DIR.removePrefix("models/"),
         listOf("model.int8.onnx", "tokens.txt"),
     )
-    val all = listOf(ZIPVOICE, PARAFORMER, SENSEVOICE)
+    val all = listOf(ZIPVOICE, SUXIN_LIGHT, PARAFORMER, SENSEVOICE)
     fun byDirName(name: String) = all.firstOrNull { it.dirName == name }
 }
 

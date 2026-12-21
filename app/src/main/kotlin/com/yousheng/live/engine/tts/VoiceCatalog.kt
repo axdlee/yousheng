@@ -38,7 +38,7 @@ object VoiceCatalog {
     data class Meta(val name: String, val original: String?, val family: String, val note: String, val sample: Boolean)
 
     fun familyOf(engineId: String): String = when {
-        engineId.startsWith("zv") || engineId.startsWith(FAMILY_LOCAL) -> FAMILY_LOCAL
+        engineId.startsWith("zv") || engineId.startsWith(FAMILY_LOCAL) || engineId.startsWith(SuxinLightTtsEngine.ID) -> FAMILY_LOCAL
         engineId.startsWith(FAMILY_CLOUD) -> FAMILY_CLOUD
         else -> engineId
     }

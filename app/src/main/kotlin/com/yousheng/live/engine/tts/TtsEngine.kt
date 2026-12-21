@@ -44,6 +44,11 @@ data class SynthesisResult(val file: File, val durationMs: Long, val sampleRate:
 class TtsException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
 /** F-15 TtsEngine 契约：云端 TTS 按此接口接入（本地引擎已于 ADR 0009 移除，接口保留便于日后换服务商或再接入）。 */
+interface FaultReportingTtsEngine {
+    val lastFaultAt: Long
+    val lastFault: String?
+}
+
 interface TtsEngine {
     val id: String
     val modelVersion: String

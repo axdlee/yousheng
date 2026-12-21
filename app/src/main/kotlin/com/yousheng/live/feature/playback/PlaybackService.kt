@@ -65,6 +65,7 @@ import com.yousheng.live.engine.tts.CloudTtsEngine
 import com.yousheng.live.engine.tts.PcmDecoder
 import com.yousheng.live.engine.tts.PolyphoneFixer
 import com.yousheng.live.engine.tts.SoundScriptRenderer
+import com.yousheng.live.engine.tts.SuxinLightTtsEngine
 import com.yousheng.live.engine.tts.SpeechPart
 import com.yousheng.live.engine.tts.TtsCapabilities
 import com.yousheng.live.engine.tts.TtsEngine
@@ -145,6 +146,7 @@ class PlaybackService : MediaSessionService() {
     private var engine: TtsEngine? = null
     /** 本地与云端引擎各自一个实例：补货与按需合成可能同时用不同引擎，不能互相释放 */
     private var zipInst: ZipVoiceTtsEngine? = null
+    private var suxinInst: SuxinLightTtsEngine? = null
     private var cloudInst: CloudTtsEngine? = null
     /** 云端音色表变了（音色管理页克隆 / 删除了云端音色）：下次取云端引擎时丢掉缓存实例，重新拉 voice/list */
     @Volatile private var cloudVoicesStale = false
@@ -374,7 +376,14 @@ class PlaybackService : MediaSessionService() {
     private suspend fun startSession(planId: String?) {
         val s = settings
         val p = withContext(Dispatchers.IO) { (planId ?: s.lastPlanId).let { db.planDao().byId(it) } ?: db.planDao().all().firstOrNull() }
-            ?: return log("PLAN", "没有可用方案")
+            ?: run {
+                // 点灯却没方案：必须给浮窗/首页一个明确回执，不能静默停在「待命」（2026-12-21 模拟器：用户以为播放按钮坏了）
+                log("PLAN", "没有可用方案")
+                statusText = ""
+                publish()
+                PlaybackLink.emitResult(CommandResult("", com.yousheng.live.core.model.CommandStatus.FAILED, "还没有节目方案：先在首页放入示例内容，或到 AI 创作室建一个节目"))
+                return
+            }
         val segs = PlanCodec.decodeSegments(p.segmentsJson)
         plan = p; segments = segs
         pool = loadPool(segs)
@@ -445,8 +454,12 @@ class PlaybackService : MediaSessionService() {
         val categories = withContext(Dispatchers.IO) { db.categoryDao().all() }
         // 简注（只有原文/一句话的诗词、典故）不进播讲池：用户 2026-12-20「没有讲解的诗词不要播」；人工固定的放行
         var sketches = 0
+        var sketchFallback = 0
         withContext(Dispatchers.IO) { for (c in cats) { val all = db.materialDao().byCategory(c); sketches += all.count { ContentSpec.isSketch(it) && !it.pinned }; by[c] = all.filter { !ContentSpec.isSketch(it) || it.pinned } } }
-        if (sketches > 0) log("POOL", "简注不播", mapOf("count" to sketches))
+        // 栏目里只剩简注（刚「放入示例内容」、还没写讲解稿）：一条不播会让点灯直接掉进「只听音乐」，用户以为播放坏了（2026-12-21 模拟器复现）。
+        // 这种栏目退一步按原文播，状态行说明是简注；写了讲解稿后正式稿优先、简注自然被挤出去。
+        for (c in cats) { val full = withContext(Dispatchers.IO) { db.materialDao().byCategory(c) }; if (by[c].orEmpty().isEmpty() && full.isNotEmpty()) { by[c] = full; sketchFallback += full.size } }
+        if (sketches > 0) log("POOL", "简注不播", mapOf("count" to sketches, "放行为空栏目兜底" to sketchFallback))
         categoryNames = categories.associate { it.id to it.name }
         val stats = withContext(Dispatchers.IO) { db.playEventDao().categorySkipStats() }
         val disliked = withContext(Dispatchers.IO) { db.playEventDao().repeatedlySkipped(2).toSet() }
@@ -818,6 +831,8 @@ class PlaybackService : MediaSessionService() {
     /** 本地 ZipVoice 的冷却与上次失败原因（ADR 0010） */
     private var zipCooldownUntil = 0L
     private var zipLastFault: String = ""
+    private var suxinCooldownUntil = 0L
+    private var suxinLastFault: String = ""
     private var zipFailLogged = false
 
     /**
@@ -828,10 +843,10 @@ class PlaybackService : MediaSessionService() {
         val t0 = System.currentTimeMillis()
         val gen = synthGen.get()
         lastSynthError = null
-        for (useCloud in engineOrder()) {
-            val eng = if (useCloud) cloudEngine() else zipEngine()
+        for (engineId in engineOrder()) {
+            val eng = acquireEngine(engineId)
             if (eng == null) {
-                if (lastSynthError == null) lastSynthError = if (useCloud) cloudUnavailableReason() else zipUnavailableReason()
+                if (lastSynthError == null) lastSynthError = unavailableReason(engineId)
                 continue
             }
             val r = synthesizeWith(eng, mat)
@@ -918,8 +933,8 @@ class PlaybackService : MediaSessionService() {
 
     /** 按设置与温控选一个就绪引擎（试听等单次合成用） */
     private suspend fun acquireEngine(): TtsEngine? {
-        for (useCloud in engineOrder()) {
-            val eng = if (useCloud) cloudEngine() else zipEngine()
+        for (engineId in engineOrder()) {
+            val eng = acquireEngine(engineId)
             if (eng != null) return eng
         }
         return null
