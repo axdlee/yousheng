@@ -22,7 +22,7 @@ class CommandDispatcher(private val control: PlaybackControl) {
     /** 尚未实现的动作（按 PRD 属于后续阶段）返回 FAILED 并说明，而不是假装成功。 */
     private val laterStage: Map<CommandAction, String> = mapOf(
     )
-    private val internal = setOf(CommandAction.SET_FAVORITE, CommandAction.UNBLOCK, CommandAction.PREVIEW)
+    private val internal = setOf(CommandAction.SET_FAVORITE, CommandAction.UNBLOCK, CommandAction.PREVIEW, CommandAction.PRE_SYNTH)
     val supported: Set<CommandAction> = CommandAction.entries.toSet() - laterStage.keys - internal
     private val afterItemAllowed = setOf(
         CommandAction.SET_PRESET, CommandAction.INSERT_SEGMENT, CommandAction.ADJUST_PLAN, CommandAction.PLAN_PATCH,
@@ -32,6 +32,9 @@ class CommandDispatcher(private val control: PlaybackControl) {
     private val seen = LinkedHashMap<String, Long>()
     private val afterItem = LinkedHashMap<String, Command>()
     private val undoable = HashMap<String, Command>()
+
+    /** 音色管理页克隆 / 删除云端音色后调用：只置标记，不进命令队列（没有对应的 CommandAction） */
+    suspend fun invalidateCloudVoices() = control.invalidateCloudVoices()
 
     suspend fun dispatch(command: Command): CommandResult = mutex.withLock {
         if (seen.put(command.id, command.at) != null) {
@@ -123,7 +126,7 @@ class CommandDispatcher(private val control: PlaybackControl) {
                     ?: c.args["categoryId"]?.takeIf { it.isNotBlank() }?.let { cat -> control.pickMaterials(cat, c.args["count"]?.toIntOrNull() ?: 1).map { it.id } }
                     ?: return fail(c, "需要 materialId 或 categoryId")
                 val now = c.args["when"] == "now" || c.args["now"] == "true"
-                if (materialIds.isEmpty()) return fail(c, "栏目「" + (SeedData.categories.firstOrNull { it.id == c.args["categoryId"] }?.name ?: c.args["categoryId"]) + "」还没有可用素材，先到素材库或创作室添加")
+                if (materialIds.isEmpty()) return fail(c, "栏目「" + (LocalCommandParser.categoryNameOf(c.args["categoryId"] ?: "") ?: c.args["categoryId"]) + "」还没有可用素材，先到素材库或创作室添加")
                 val n = control.insertItems(materialIds, now)
                 if (n <= 0) fail(c, "现在没有在播讲，插播不了：先到首页点「开始」") else ok(c, if (now) "已插播 " + n + " 条" else "已排在当前内容之后：" + n + " 条")
             }
@@ -162,12 +165,18 @@ class CommandDispatcher(private val control: PlaybackControl) {
             ok(c, if (restore) "已恢复" else "已结束")
         }
         CommandAction.SET_STAGE -> {
-            val key = c.args["stage"] ?: com.yousheng.live.core.model.CraftStage.SELECT.key
+            val key = c.args["stage"] ?: com.yousheng.live.core.model.StageRules.DEFAULT_KEY
             val rule = control.stageRule(key)
             if (rule == null) fail(c, "没有「" + key + "」这个直播阶段") else {
                 val applied = control.setStage(key)
                 if (applied) ok(c, "已切到「" + rule.label + "」阶段：" + rule.note) else ok(c, "已记住「" + rule.label + "」阶段，开始播放后生效：" + rule.note)
             }
+        }
+        CommandAction.PRE_SYNTH -> {
+            val ids = (c.args["ids"] ?: "").split(',').map { it.trim() }.filter { it.isNotEmpty() }
+            if (ids.isEmpty()) return fail(c, "预合成需要素材 ids")
+            val (status, msg) = control.preSynthesize(ids)
+            CommandResult(c.id, status, msg)
         }
         CommandAction.PREVIEW -> {
             c.args["materialId"]?.takeIf { it.isNotBlank() }?.let { id ->
@@ -236,7 +245,7 @@ class CommandDispatcher(private val control: PlaybackControl) {
     private fun fail(c: Command, message: String) = CommandResult(c.id, CommandStatus.FAILED, message)
     /** 给用户看的命令说明（排队 / 去重 / 未实现提示用），不暴露枚举名 */
     private fun describe(c: Command): String {
-        val cat = c.args["categoryId"]?.let { id -> SeedData.categories.firstOrNull { it.id == id }?.name } ?: ""
+        val cat = c.args["categoryId"]?.let { id -> LocalCommandParser.categoryNameOf(id) } ?: ""
         return when (c.action) {
             CommandAction.INSERT_SEGMENT -> "插播 " + (c.args["count"]?.let { "$it 条" } ?: c.args["minutes"]?.let { "$it 分钟" } ?: "1 条") + cat
             CommandAction.ADJUST_PLAN -> (if (c.args["delta"]?.startsWith("-") == true) "少一点" else "多讲一些") + cat

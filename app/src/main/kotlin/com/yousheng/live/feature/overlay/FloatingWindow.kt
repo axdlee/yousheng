@@ -330,7 +330,7 @@ object FloatingWindow {
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> { pttDownY = ev.rawY; v.alpha = 0.7f; PttController.press(context); true }
                 MotionEvent.ACTION_MOVE -> { if (ev.rawY < pttDownY - dp(120)) PttController.requestCancel(context); true }
-                MotionEvent.ACTION_UP -> { v.alpha = 1f; PttController.release(context); true }
+                MotionEvent.ACTION_UP -> { v.alpha = 1f; v.performClick(); PttController.release(context); true }
                 MotionEvent.ACTION_CANCEL -> { v.alpha = 1f; PttController.requestCancel(context); true }
                 else -> false
             }

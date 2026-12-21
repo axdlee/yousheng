@@ -14,6 +14,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
@@ -40,6 +42,7 @@ import com.yousheng.live.ui.components.YsHelpTip
 import com.yousheng.live.ui.components.YsPill
 import com.yousheng.live.ui.components.YsPrimaryButton
 import com.yousheng.live.ui.components.YsScaffold
+import com.yousheng.live.ui.components.YsSecondaryButton
 import com.yousheng.live.ui.components.YsStatusPill
 import com.yousheng.live.ui.theme.GoldPrimary
 
@@ -118,6 +121,21 @@ private fun EditDialog(item: KnowledgeItem, vm: KnowledgeViewModel) {
         title = { Text(if (item.title.isEmpty()) "新增知识" else "编辑知识") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (category != "style") {
+                    var line by rememberSaveable { mutableStateOf("") }
+                    val drafting by vm.draftingKnowledge.collectAsStateWithLifecycle()
+                    InField("一句话口述（你的经历、做法或常被问的问题）") {
+                        YsField(value = line, onValueChange = { line = it }, placeholder = "", singleLine = false, maxLines = 4)
+                    }
+                    YsSecondaryButton(
+                        if (drafting) "AI 正在整理…" else "AI 帮我写成一条知识",
+                        { vm.draftKnowledge(line) { tt, cc, cat -> title = tt; content = cc; category = cat } },
+                        enabled = line.isNotBlank() && !drafting,
+                        icon = Icons.Outlined.AutoAwesome,
+                        modifier = Modifier.fillMaxWidth(),
+                        fill = true,
+                    )
+                }
                 InField("标题") { YsField(value = title, onValueChange = { title = it }, placeholder = "") }
                 InField(if (category == "style") "风格提示词（写给模型看：口吻、节奏、情绪、适合的时段与素材）" else "内容（事实描述，可含参数与价格）") {
                     YsField(value = content, onValueChange = { content = it }, placeholder = "", singleLine = false, maxLines = 10)

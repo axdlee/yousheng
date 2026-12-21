@@ -29,6 +29,11 @@ import androidx.compose.ui.unit.dp
 import com.yousheng.live.feature.plan.TextAction
 import com.yousheng.live.core.data.AppGraph
 import com.yousheng.live.core.data.BackupManager
+import com.yousheng.live.core.model.CommandAction
+import com.yousheng.live.core.model.CommandSource
+import com.yousheng.live.core.model.CommandStatus
+import com.yousheng.live.engine.command.Command
+import com.yousheng.live.feature.playback.PlaybackLink
 import com.yousheng.live.ui.components.YsCard
 import com.yousheng.live.ui.components.YsCardTitleStyle
 import com.yousheng.live.ui.components.YsHelpTip
@@ -63,7 +68,7 @@ fun DataScreen(onBack: () -> Unit) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("备份与恢复", style = YsCardTitleStyle())
                     Spacer(Modifier.width(6.dp))
-                    YsHelpTip("备份包含素材、方案、知识库、播放历史与非敏感偏好；不含 API Key 与遥控配对。恢复会覆盖当前数据")
+                    YsHelpTip("备份包含素材、方案、知识库、播放历史，以及主播档案、多音字规则、引擎与语音等非敏感偏好；不含 API Key、AI 服务商与云端 TTS 配置、遥控配对。恢复会覆盖当前数据")
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     YsSecondaryButton("备份到文件", onClick = { exportLauncher.launch("yousheng-backup.zip") }, icon = Icons.Outlined.Upload, modifier = Modifier.weight(1f), fill = true)
@@ -89,8 +94,8 @@ fun DataScreen(onBack: () -> Unit) {
             title = { Text(when (confirm) { "重置" -> "重置全部数据？"; "恢复" -> "从备份恢复？"; else -> confirm }) },
             // 真机 12-20：恢复对话框把「恢复会覆盖当前数据，继续？」又套进「确定执行「…」？」，变成一句话问两遍
             text = { Text(when (confirm) {
-                "重置" -> "删除所有素材、方案、历史与设置（含 Key），恢复到首次安装状态。此操作不可撤销，建议先备份。"
-                "恢复" -> "选一个备份文件，用它覆盖当前的素材、方案、知识库、播放历史与偏好。备份里不含 API Key 与遥控配对，这些保持不变。"
+                "重置" -> "删除所有素材、方案、历史与设置（含 Key），恢复到首次安装状态；内置模型与本地克隆音色保留。此操作不可撤销，建议先备份。"
+                "恢复" -> "选一个备份文件，用它覆盖当前的素材、方案、知识库、播放历史与偏好（含主播档案、多音字规则、引擎参数）。备份里不含 API Key、AI 服务商与云端 TTS 配置、遥控配对，这些保持不变。"
                 else -> "删除已合成的音频与临时文件；下次播放时重新合成，不影响素材和设置。"
             }) },
             confirmButton = {
@@ -98,14 +103,23 @@ fun DataScreen(onBack: () -> Unit) {
                 TextAction("确定", {
                     val which = confirm; confirm = ""
                     scope.launch {
+                        // 2026-12-21 闭环审计 B2：这三个操作会删音频文件或换数据库，执行前先停播（会话/队列不能指向旧库）
+                        val wasPlaying = haltPlaybackIfRunning()
                         when (which) {
-                            "清理缓存" -> cache -= withContext(Dispatchers.IO) { mgr.clearCache() }
+                            "清理缓存" -> {
+                                cache -= withContext(Dispatchers.IO) { mgr.clearCache() }
+                                if (wasPlaying) msg = "已停止播讲并清理缓存，点「开始」可重新播讲"
+                            }
                             "恢复" -> importLauncher.launch(arrayOf("application/zip", "application/octet-stream"))
                             "重置" -> withContext(Dispatchers.IO) {
+                                AppGraph.settings.clearAll()
                                 val target = ctx.getDatabasePath(com.yousheng.live.core.data.db.YouShengDatabase.NAME)
                                 AppGraph.rebuildDb { close -> close(); target.delete(); java.io.File(target.absolutePath + "-wal").delete(); java.io.File(target.absolutePath + "-shm").delete() }
                                 ctx.cacheDir.deleteRecursively(); java.io.File(ctx.filesDir, "audio").deleteRecursively()
-                                AppGraph.settings.clearAll()
+                                // 内置模型属于安装包、不是用户数据：重置不动 filesDir/models；万一有缺失按 APK 清单补回（debug 包没有内置模型）
+                                if (com.yousheng.live.BuildConfig.BUNDLE_MODELS) com.yousheng.live.engine.model.BundledModels.ensure(ctx)
+                                // 通知界面：引导页回到欢迎、返回栈回首页（否则会复用上一次引导的「已完成」进度）
+                                AppGraph.resetEpoch.value += 1
                             }
                         }
                     }
@@ -114,4 +128,11 @@ fun DataScreen(onBack: () -> Unit) {
             dismissButton = { TextAction("取消", { confirm = "" }, color = cs.onSurface) },
         )
     }
+}
+
+/** 播讲中执行清理缓存/恢复/重置前先停播：走同一条命令通道，返回时会话已结束、播放器已释放。未在播讲返回 false。 */
+private suspend fun haltPlaybackIfRunning(): Boolean {
+    if (!PlaybackLink.isAttached) return false
+    val r = runCatching { PlaybackLink.dispatch(Command(CommandAction.STOP, CommandSource.UI)) }.getOrNull()
+    return r?.status == CommandStatus.APPLIED
 }

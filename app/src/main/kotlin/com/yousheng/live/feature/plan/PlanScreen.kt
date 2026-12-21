@@ -39,6 +39,7 @@ import com.yousheng.live.ui.components.YsHelpTip
 import com.yousheng.live.ui.components.YsIconButton
 import com.yousheng.live.ui.components.YsPrimaryButton
 import com.yousheng.live.ui.components.YsScaffold
+import com.yousheng.live.ui.components.YsEmptyGuide
 import com.yousheng.live.ui.components.YsScrollColumn
 import com.yousheng.live.ui.components.YsSecondaryButton
 import com.yousheng.live.ui.components.YsStatusPill
@@ -49,7 +50,7 @@ import java.util.Date
 
 /** F-08 方案库（根页）：品牌页头 + 说明段 + 每方案一张卡（标题行 / 状态胶囊 / 摘要 / 缺库存 / 版本 / 播放与编辑）；无库存栏目给修复入口；使用 = 记住并播放/条目结束后切换。 */
 @Composable
-fun PlanScreen(vm: PlanViewModel = viewModel(factory = PlanViewModel.factory()), onEdit: (String?) -> Unit, onOpenMaterials: () -> Unit, onOpenCategories: () -> Unit = {}, bottomBar: @Composable () -> Unit = {}) {
+fun PlanScreen(vm: PlanViewModel = viewModel(factory = PlanViewModel.factory()), onEdit: (String?) -> Unit, onOpenMaterials: () -> Unit, onOpenCategories: () -> Unit = {}, onOpenStudio: () -> Unit = {}, bottomBar: @Composable () -> Unit = {}) {
     val context = LocalContext.current
     val rows by vm.rows.collectAsState()
     val playback by PlaybackLink.state.collectAsState()
@@ -77,6 +78,12 @@ fun PlanScreen(vm: PlanViewModel = viewModel(factory = PlanViewModel.factory()),
                 },
             )
             ComposeCard(vm, categoryNames)
+            if (rows.isEmpty()) YsEmptyGuide(
+                "还没有节目方案", "方案 = 一组栏目的播放顺序。可以让 AI 按一句话编排（上方），或先放入示例方案再改。",
+                icon = Icons.Outlined.AutoAwesome,
+                primary = "导入示例方案" to { vm.importSample() },
+                secondary = "去 AI 创作室" to onOpenStudio,
+            )
             rows.forEach { row ->
                 val current = active && playback.planId == row.plan.id
                 YsCard {

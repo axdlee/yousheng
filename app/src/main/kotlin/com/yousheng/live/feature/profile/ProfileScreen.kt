@@ -1,6 +1,11 @@
 package com.yousheng.live.feature.profile
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -18,12 +23,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.yousheng.live.core.model.BroadcasterProfile
+import com.yousheng.live.core.model.Category
+import com.yousheng.live.core.model.StageRule
+import com.yousheng.live.core.model.StageRules
 import com.yousheng.live.ui.components.YsCard
 import com.yousheng.live.ui.components.YsCardTitleStyle
 import com.yousheng.live.ui.components.YsField
@@ -36,6 +46,8 @@ import com.yousheng.live.ui.components.YsScaffold
 import com.yousheng.live.ui.components.YsScrollColumn
 import com.yousheng.live.ui.components.YsSecondaryButton
 import com.yousheng.live.ui.components.YsStatusPill
+import com.yousheng.live.ui.components.YsSwitchRow
+import java.util.UUID
 
 /**
  * 主播设定（更多 → 直播）：一句话介绍 → AI 填档案；档案字段可改可存；
@@ -50,12 +62,14 @@ fun ProfileScreen(onBack: () -> Unit, onOpenKnowledge: () -> Unit, onOpenAiSetti
     val knowledgeDraft by vm.knowledgeDraft.collectAsState()
     val styleDraft by vm.styleDraft.collectAsState()
     val planDraft by vm.planDraft.collectAsState()
+    val categories by vm.categories.collectAsState()
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(Unit) { vm.message.collect { snackbar.showSnackbar(it) } }
 
     var sentence by remember { mutableStateOf("") }
     var form by remember { mutableStateOf(profile) }
-    LaunchedEffect(profile) { form = profile }
+    // 没定义过阶段时给通用四段（不含主题词、不绑栏目），保存时一并写进档案
+    LaunchedEffect(profile) { form = if (profile.stages.isEmpty()) profile.copy(stages = StageRules.DEFAULTS) else profile }
     // AI 草稿到达：直接填进表单，使用者改完再保存
     LaunchedEffect(draft) {
         val d = draft ?: return@LaunchedEffect
@@ -102,11 +116,30 @@ fun ProfileScreen(onBack: () -> Unit, onOpenKnowledge: () -> Unit, onOpenAiSetti
                 YsField(form.background, { form = form.copy(background = it) }, "做了十年手工银饰，从爱好变成职业……", singleLine = false, maxLines = 5, label = "背景介绍")
                 YsField(form.specialties.joinToString("、"), { form = form.copy(specialties = it.split('、', ',', '，').map { s -> s.trim() }.filter { s -> s.isNotEmpty() }) }, "焊接、镶嵌、聊聊材料真假", singleLine = false, maxLines = 2, label = "特长 / 拿手话题")
                 YsField(form.tone, { form = form.copy(tone = it) }, "温柔慢聊，偶尔幽默", singleLine = false, maxLines = 2, label = "语气与风格")
-                YsField(form.audience, { form = form.copy(audience = it) }, "25–40 岁、喜欢手作的上班族", singleLine = false, maxLines = 2, label = "观众是谁")
+                YsField(form.audience, { form = form.copy(audience = it) }, "25–40 岁、对这个主题感兴趣的普通人", singleLine = false, maxLines = 2, label = "观众是谁")
                 YsField(form.avoid.joinToString("、"), { form = form.copy(avoid = it.split('、', ',', '，').map { s -> s.trim() }.filter { s -> s.isNotEmpty() }) }, "竞品、政治、价格以外的隐私", singleLine = false, maxLines = 2, label = "不要提到的")
                 YsPrimaryButton("保存档案", { vm.save(form) }, enabled = !busy)
-                YsSecondaryButton("恢复默认（" + BroadcasterProfile.DEFAULT.topicLine() + "）", { vm.resetToDefault() }, enabled = !profile.isDefault)
+                YsSecondaryButton("清空档案", { vm.resetToDefault() }, enabled = !profile.isDefault)
                 Text("预览：" + form.personaBlock().replace("\n", " / "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 4, overflow = TextOverflow.Ellipsis)
+            }
+
+            // 直播阶段：首页的「直播阶段」胶囊来自这里；默认通用四段，可改名称、偏向栏目、多留白
+            YsCard {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("直播阶段", style = YsCardTitleStyle(), color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
+                    YsHelpTip("直播中可随时切换的阶段（首页胶囊，或说「切到正题阶段」）。每个阶段可以偏向几个栏目（调高它们在当前方案里的比重），也可以多留白；改完点上面的「保存档案」。")
+                }
+                form.stages.forEachIndexed { i, st ->
+                    StageEditor(
+                        st = st,
+                        categories = categories,
+                        onChange = { next -> form = form.copy(stages = form.stages.toMutableList().also { it[i] = next }) },
+                        onDelete = if (form.stages.size > 1) ({ form = form.copy(stages = form.stages.filterIndexed { j, _ -> j != i }) }) else null,
+                    )
+                }
+                YsSecondaryButton("添加阶段", {
+                    form = form.copy(stages = form.stages + StageRule("st-" + UUID.randomUUID().toString().take(6), "新阶段", emptyList(), ""))
+                }, modifier = Modifier.fillMaxWidth())
             }
 
             YsCard {
@@ -143,5 +176,30 @@ fun ProfileScreen(onBack: () -> Unit, onOpenKnowledge: () -> Unit, onOpenAiSetti
             }
             if (busy) YsStatusPill("AI 正在生成，通常十几秒", live = true)
         }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun StageEditor(st: StageRule, categories: List<Category>, onChange: (StageRule) -> Unit, onDelete: (() -> Unit)?) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            YsField(st.label, { onChange(st.copy(label = it.take(8))) }, "阶段名", modifier = Modifier.weight(1f), label = "阶段名")
+            if (onDelete != null) Text(
+                "删除", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.clip(CircleShape).clickable(onClick = onDelete).padding(horizontal = 12.dp, vertical = 12.dp),
+            )
+        }
+        YsField(st.note, { onChange(st.copy(note = it)) }, "这一阶段想怎么播（可选）", label = "提示")
+        if (categories.isNotEmpty()) {
+            Text("偏向的栏目（可不选）", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                categories.forEach { c ->
+                    val on = c.id in st.categories
+                    YsPill(c.name, selected = on, onClick = { onChange(st.copy(categories = if (on) st.categories - c.id else st.categories + c.id)) })
+                }
+            }
+        }
+        YsSwitchRow("多留白", "这个阶段多留白，少打断手上的事", st.moreSilence, { onChange(st.copy(moreSilence = it)) })
     }
 }

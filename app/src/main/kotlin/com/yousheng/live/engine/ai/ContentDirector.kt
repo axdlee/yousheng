@@ -49,6 +49,8 @@ class ContentDirector(
 
     /** 最近作业（含进行中），供 UI 显示「正在准备新内容…」与取消按钮。 */
     fun recentJobs(limit: Int = 20): Flow<List<GenerationJob>> = jobs.recent(limit)
+    /** 作业总数：创作室「生成任务」分页用（已加载数 < 总数 才显示「加载更多」）。 */
+    fun jobCount(): Flow<Int> = jobs.observeCount()
     suspend fun hasActive(): Boolean = jobs.active().isNotEmpty()
     suspend fun findJob(id: String): GenerationJob? = jobs.byId(id)
     suspend fun lastJob(): GenerationJob? = jobs.recent(1).first().firstOrNull()

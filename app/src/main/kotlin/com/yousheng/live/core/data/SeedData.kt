@@ -1,17 +1,19 @@
 package com.yousheng.live.core.data
 
+import com.yousheng.live.core.data.db.YouShengDatabase
 import com.yousheng.live.core.model.Material
 import com.yousheng.live.core.model.MaterialSegment
 import com.yousheng.live.core.model.OrderMode
 import com.yousheng.live.core.model.ProgramPlan
 import com.yousheng.live.core.model.ProgramSegment
 import com.yousheng.live.core.model.SegmentKind
-import com.yousheng.live.core.model.SegmentUnit
 
 /**
- * 随包种子内容（阶段 01「初始精选可断网播放」）。
- * 原则：只用公版原文（唐诗宋词、成语典故、民间谜语）与本项目自写的原创短文；
- * 作品故事类仅为示例占位，明确标注可替换，不编造事实。阶段 02 开放导入后由用户素材替换。
+ * 示例内容包（2026-12-20 起不再随包自动种入，ADR 0019）。
+ * 新用户首次引导时由 AI 按主播档案生成栏目/方案/素材；没配 AI 或想先听听的用户可以在
+ * 素材库 / 方案页空态、引导最后一步选择「导入示例内容包」。内容只用公版原文（唐诗宋词、成语典故、
+ * 民间谜语）与本项目自写的通用短文，不含任何行业（原「葫芦文化 / 工艺知识 / 作品故事」已删除）。
+ * 栏目 id 沿用历史值（craft 现在是「生活小知识」），老库升级时按 id 对账。
  */
 object SeedData {
 
@@ -19,28 +21,28 @@ object SeedData {
 
     val categories: List<com.yousheng.live.core.model.Category> = listOf(
         Cat("poetry", "诗词", "公版唐诗宋词与一句话感悟", cooldownDays = 1, sortOrder = 1),
-        Cat("craft", "手作知识", "打磨、上色、养护与耐心的小常识", sortOrder = 2),
+        Cat("craft", "生活小知识", "做饭、收纳、日常的小窍门", sortOrder = 2),
         Cat("thoughts", "生活感悟", "关于慢下来、留白与日常的短文", sortOrder = 3),
         Cat("nostalgia", "怀旧故事", "旧物件与旧时光的记忆片段", sortOrder = 4),
         Cat("warm", "温暖寄语", "给直播间每一位的温暖话语", sortOrder = 5),
         Cat("jokes", "笑话", "一两分钟的家庭-friendly 小笑话", sortOrder = 6),
         Cat("riddles", "猜谜", "谜面、停顿、答案为一组", sortOrder = 7),
-        Cat("dialogue", "双人对话", "主播与小葫芦的轻松对答", sortOrder = 8),
+        Cat("dialogue", "双人对话", "主播与搭档的轻松对答", sortOrder = 8),
         Cat("aesthetics", "东方美学", "留白、器物与四季之美", sortOrder = 9),
         Cat("history", "历史典故", "成语背后的故事与道理", sortOrder = 10),
-        Cat("gourd-culture", "葫芦文化", "葫芦的寓意与民俗", sortOrder = 11),
-        Cat("gourd-craft", "工艺知识", "葫芦种植、晾晒与加工的通用知识", sortOrder = 12),
-        Cat("work-story", "作品故事", "每件手作背后的故事（示例，可替换）", sortOrder = 13),
     ).map { com.yousheng.live.core.model.Category(id = it.id, name = it.name, description = it.description, cooldownDays = it.cooldownDays, sortOrder = it.sortOrder, builtin = true) }
+
+    /** 已下线的内置栏目 id：老库里若已空（没有未删除的素材且没被方案引用）就在升级时删行 */
+    val retiredCategoryIds = setOf("gourd-culture", "gourd-craft", "work-story")
 
     /** 解读风格默认库（用户 2026-12-19 方向调整）；首次启动种进知识库 category=style，已确认，可在知识库改/删/加 */
     val stylePresets: List<Pair<String, String>> = listOf(
         "意境漫步" to "从一句画面感最强的地方切入，慢慢展开，多留白；语速偏慢，声音压低一点，像带观众走进诗里的那个场景。",
-        "生活感悟" to "把作品和普通人的工作、家庭、中年心境连起来说，真诚、不鸡汤；用自己的经历或直播间常见的小事举例，让人觉得「说的就是我」。",
+        "生活感悟" to "把内容和普通人的工作、家庭、中年心境连起来说，真诚、不鸡汤；用自己的经历或直播间常见的小事举例，让人觉得「说的就是我」。",
         "轻松拆解" to "接地气、有梗但不油腻；用现代人的说法去讲古人的事，允许自嘲和反差，包袱前停顿一下再说。",
         "深情治愈" to "温柔、缓慢、共情为主，像深夜电台；句子短，多呼吸感，结尾留一句能让人安心的话。适合晚上和深夜。",
         "冷知识趣谈" to "从一个大家不知道的小知识切入，节奏明快，层层递进，有「原来如此」的爽感；事实要可靠，不编。",
-        "手作人视角" to "以一个做葫芦手作的人的眼光去看作品：手上的活、材料的脾气、慢工出细活，比喻和类比自然出现，不牵强。",
+        "从业者视角" to "以一个真正干这行的人的眼光去讲：手上的活、行业的门道、外行不知道的细节，比喻和类比自然出现，不牵强；只用主播档案里写的主题和特长，不要编造经历。",
         "人生哲理" to "讲得有点深度但不说教：先讲故事或场景，再轻轻点出感悟，最后一句留白让观众自己想。",
         "互动聊天" to "像和直播间里的朋友聊天：多提问、多邀请留言，语气词自然，段落短，随时能把话头交回给观众。",
     )
@@ -72,8 +74,8 @@ object SeedData {
         // ---------- 诗词（公版原文 + 自写一句话感悟） ----------
         poem("静夜思", "唐·李白", "床前明月光，疑是地上霜。举头望明月，低头思故乡。", "千年过去，月光还是那片月光，想家的心情也没有变。", "唐诗,思乡"),
         poem("春晓", "唐·孟浩然", "春眠不觉晓，处处闻啼鸟。夜来风雨声，花落知多少。", "一夜风雨，花落了多少没人去数，这大概就是春天的随意。", "唐诗,春天"),
-        poem("登鹳雀楼", "唐·王之涣", "白日依山尽，黄河入海流。欲穷千里目，更上一层楼。", "想看得更远，就再往上走一层，手作也是这样。", "唐诗,励志"),
-        poem("悯农", "唐·李绅", "锄禾日当午，汗滴禾下土。谁知盘中餐，粒粒皆辛苦。", "一饭一粥都来得不容易，手上的作品也一样。", "唐诗,惜物"),
+        poem("登鹳雀楼", "唐·王之涣", "白日依山尽，黄河入海流。欲穷千里目，更上一层楼。", "想看得更远，就再往上走一层，做事也是这样。", "唐诗,励志"),
+        poem("悯农", "唐·李绅", "锄禾日当午，汗滴禾下土。谁知盘中餐，粒粒皆辛苦。", "一饭一粥都来得不容易，手里的东西也一样。", "唐诗,惜物"),
         poem("咏鹅", "唐·骆宾王", "鹅，鹅，鹅，曲项向天歌。白毛浮绿水，红掌拨清波。", "七岁孩子眼里的一只鹅，也能流传一千多年。", "唐诗,童趣"),
         poem("江雪", "唐·柳宗元", "千山鸟飞绝，万径人踪灭。孤舟蓑笠翁，独钓寒江雪。", "天地都安静下来的时候，一个人也可以很从容。", "唐诗,冬日,孤独"),
         poem("相思", "唐·王维", "红豆生南国，春来发几枝。愿君多采撷，此物最相思。", "小小一颗红豆，装的是最长的牵挂。", "唐诗,思念"),
@@ -88,19 +90,19 @@ object SeedData {
         poem("如梦令", "宋·李清照", "常记溪亭日暮，沉醉不知归路。兴尽晚回舟，误入藕花深处。争渡，争渡，激起一滩鸥鹭。", "玩到忘了回家路，这种快乐今天也一样。", "宋词,夏日"),
         poem("忆江南", "唐·白居易", "江南好，风景旧曾谙。日出江花红胜火，春来江水绿如蓝。能不忆江南？", "红胜火，绿如蓝，白居易把江南的颜色记了一辈子。", "唐诗,江南"),
 
-        // ---------- 手作知识（通用常识，不编造具体数据） ----------
-        M("craft", "打磨的顺序", "打磨木作或者葫芦，一般从粗目数砂纸开始，一步步换到细目数。每一道砂纸都要把上一道留下的划痕磨掉，再换下一道。跳号省时间，但成品摸上去总会有一点不顺。打磨这件事，急不来。", "打磨,木作,葫芦", tone = "plain"),
-        M("craft", "上色前先试一试", "不管是在木头上还是在葫芦上，正式上色前，先在背面或者边角试一小块。同样的颜料，在不同底子上颜色会差很多。试这一小块，能省下后面很多后悔。", "上色,颜料", tone = "plain"),
-        M("craft", "让胶干透", "粘东西的时候，最难的其实是等。胶没干透就搬动，看起来是粘上了，其实里面还是软的，过几天就开。宁可多等一个晚上，也别少等一个小时。", "胶水,耐心", tone = "plain"),
-        M("craft", "工具要干净", "刻刀、画笔、砂纸，用完随手擦干净再收起来。工具干净，下次拿起来就能直接用；工具脏了，第一件事就是先清理，手作的兴致往往就凉在这一步。", "工具,习惯", tone = "plain"),
-        M("craft", "给作品留一点余地", "做东西的时候，不要总想着做到满分。留一点不完美的地方，作品反而更耐看，也更像一个真正被人做出来的东西。机器才追求一模一样。", "心态,手作", tone = "warm"),
+        // ---------- 生活小知识（通用常识，不编造具体数据） ----------
+        M("craft", "烧水别急着开大火", "水快开的时候先把火调小一点，既不会扑锅，也省气。做饭这种事，很多都是早一步想到就不慌。", "厨房,小窍门", tone = "plain"),
+        M("craft", "切洋葱不流泪", "切洋葱前把它放进冰箱冷藏十分钟，切的时候刺激眼睛的东西挥发得少，眼泪自然就少。一个小办法，省得一边做饭一边抹眼泪。", "厨房,小窍门", tone = "plain"),
+        M("craft", "白鞋边为什么发黄", "白鞋洗完别直接晒太阳，用纸巾包住鞋边再晾，黄得慢一些。阳光晒到的胶边最容易变黄，包一层纸就挡住了。", "收纳,衣物", tone = "plain"),
+        M("craft", "手机随用随充就好", "手机不必等到没电再充，随用随充对电池更友好；长时间放着不用，留一半电最合适。", "数码,常识", tone = "plain"),
+        M("craft", "暖水瓶里的水垢", "暖水瓶用久了有一层白垢，倒点白醋加水泡一晚上，第二天冲干净就好。别用硬东西去刮，容易刮伤内壁。", "家居,清洁", tone = "plain"),
 
         // ---------- 生活感悟（原创） ----------
-        M("thoughts", "慢一点，没关系", "很多人一开始做手作，是想让生活慢下来，结果做着做着，又开始追求做得多、做得快。其实慢一点没关系，一个晚上只磨一个小葫芦，也是很好的一个晚上。", "慢生活,手作", tone = "warm"),
+        M("thoughts", "慢一点，没关系", "很多人一开始想让生活慢下来，结果做着做着，又开始追求做得多、做得快。其实慢一点没关系，一个晚上只做一件小事，也是很好的一个晚上。", "慢生活,心态", tone = "warm"),
         M("thoughts", "留白的地方", "画画的人都知道，纸上要留白。日子也是，不要把每一分钟都排满，留一点什么也不做的空，才装得下新的东西。", "留白,生活", tone = "calm"),
         M("thoughts", "旧物件的温度", "家里的旧椅子、旧杯子，用久了会有一种说不出的顺手。东西用久了，就有了人的温度，这也是为什么很多人舍不得换。", "旧物,惜物", tone = "calm"),
         M("thoughts", "做完比做好更重要", "很多人卡在“要做好”上，于是一直不敢开始。其实先做一个不太好的出来，再一点点改，才是真的路。做完比做好更重要。", "开始,行动", tone = "warm"),
-        M("thoughts", "一个小角落", "不必有专门的工作室，桌上一个小角落，放上一盏灯、一把刀、一块布，坐下来就能开始。角落越小，越容易坐下来。", "工作台,日常", tone = "plain"),
+        M("thoughts", "一个小角落", "不必有专门的工作室，桌上一个小角落，放上一盏灯、一杯茶，坐下来就能开始。角落越小，越容易坐下来。", "日常,习惯", tone = "plain"),
 
         // ---------- 怀旧故事（原创） ----------
         M("nostalgia", "外婆的针线盒", "小时候外婆有一个铁皮针线盒，打开来总有一股旧布料的味道。盒子里的线轴五颜六色，但最常用的永远是那卷黑线和白线。现在看到针线盒，还是会想起那个味道。", "童年,外婆", tone = "calm"),
@@ -109,7 +111,7 @@ object SeedData {
         M("nostalgia", "巷口的修鞋匠", "巷口以前有个修鞋匠，一个小摊，一把伞，一坐就是一天。鞋跟断了、开胶了，到他手里都是几分钟的事。现在很难再见到这样的小摊了。", "旧时光,手艺人", tone = "calm"),
 
         // ---------- 温暖寄语（原创） ----------
-        M("warm", "晚上好", "晚上好，来到小筑的每一位。不管你今天过得怎么样，坐下来歇一会儿，手里有活儿的继续干，没有活儿的就听听。这里不着急。", "问候,晚安", tone = "warm"),
+        M("warm", "晚上好", "晚上好，来到直播间的每一位。不管你今天过得怎么样，坐下来歇一会儿，手里有活儿的继续干，没有活儿的就听听。这里不着急。", "问候,晚安", tone = "warm"),
         M("warm", "给加班的你", "如果现在还在加班，记得喝一口水，肩膀放松一下。活是干不完的，但身体是自己的。做完这一件，就早点休息。", "加班,关心", tone = "warm"),
         M("warm", "给睡不着的人", "睡不着的时候，不要逼自己睡。听点轻的，让脑子慢下来，困意自己会来。今晚就让我陪你一会儿。", "失眠,晚安", tone = "calm"),
         M("warm", "周末愉快", "周末到了，放下手机，出门走走，或者就在家里做点小东西。时间是自己安排的，别让它在刷屏里悄悄溜走。", "周末,休息", tone = "bright"),
@@ -132,22 +134,22 @@ object SeedData {
         riddle("谜语·靠墙角", "千只脚，万只脚，站不住，靠墙角。", "扫把", "扫把的枝条像很多脚，平时就靠在墙角。"),
         riddle("谜语·摇头", "一个老头，不跑不走，请他睡觉，他就摇头。", "不倒翁", "你把它按倒，它一摇头又站起来了。"),
 
-        // ---------- 双人对话（原创） ----------
-        dialogue("茶馆·今天做什么",
-            "主播" to "小葫芦，今天咱们做点什么？",
-            "小葫芦" to "我看您桌子上有半个葫芦，不如就磨它。",
-            "主播" to "行，那边角先打磨，你来帮我换砂纸。",
-            "小葫芦" to "好嘞，粗的换细的，细的换更细的，今晚就交给它了。"),
-        dialogue("茶馆·手酸了",
-            "主播" to "小葫芦，我手酸了，刻了一下午。",
-            "小葫芦" to "那您歇十分钟，我来给大家讲个谜语。",
+        // ---------- 双人对话（原创，主播与搭档） ----------
+        dialogue("对答·今天聊什么",
+            "主播" to "搭档，今天咱们聊点什么？",
+            "搭档" to "我看大家刚进来，不如先来一个谜语热热场。",
+            "主播" to "行，你来出题，我喝口水。",
+            "搭档" to "好嘞，麻屋子红帐子，大家猜猜是什么？"),
+        dialogue("对答·嗓子干了",
+            "主播" to "搭档，我讲了一下午，嗓子有点干。",
+            "搭档" to "那您歇十分钟，我来给大家讲个谜语。",
             "主播" to "你讲，我喝口水。",
-            "小葫芦" to "千条线万条线，掉到水里看不见——大家猜猜是什么？"),
-        dialogue("茶馆·第一次做坏了",
-            "主播" to "我第一次做葫芦，刻穿了一个洞。",
-            "小葫芦" to "后来呢？",
-            "主播" to "后来我把那个洞做成了一个小口，当笔筒用了。",
-            "小葫芦" to "这叫化腐朽为神奇，手作人的基本操作。"),
+            "搭档" to "千条线万条线，掉到水里看不见——大家猜猜是什么？"),
+        dialogue("对答·第一次做坏了",
+            "主播" to "我第一次做东西，做坏了一个，直接扔了。",
+            "搭档" to "后来呢？",
+            "主播" to "后来才知道，很多做坏的，改一改还能用。",
+            "搭档" to "这叫化腐朽为神奇，谁都有第一次。"),
 
         // ---------- 东方美学（原创） ----------
         M("aesthetics", "留白", "中国画里，常常只画一叶小舟，四周全是空白。但你看久了，会觉得那空白就是水，就是雾，就是天。留白不是没画，是让你自己去画。", "留白,国画", tone = "calm"),
@@ -167,20 +169,6 @@ object SeedData {
         story("画蛇添足", "几个人分一壶酒，约定谁先在地上画好蛇谁喝。一人先画完，又给蛇添了四只脚。另一人说，蛇没有脚，你画的是别的东西，于是把酒喝了。画蛇添足，多此一举。"),
         story("自相矛盾", "卖矛和盾的人说，我的盾什么都刺不穿；又说我的矛什么都能刺穿。有人问：用你的矛刺你的盾呢？他答不上来。自相矛盾，说的是前后说法打架。"),
         story("滥竽充数", "齐宣王爱听三百人一起吹竽，南郭先生不会吹也混在里面。齐湣王继位后喜欢听一个一个独奏，南郭先生只好连夜跑了。滥竽充数，混得了一时，混不了一世。"),
-
-        // ---------- 葫芦文化（公版民俗常识） ----------
-        M("gourd-culture", "福禄谐音", "葫芦的“葫”和“福”音近，“芦”和“禄”音近，所以民间常把葫芦当作福禄的象征，挂在门口或者摆在桌上，图个吉利。", "葫芦,寓意", tone = "plain"),
-        M("gourd-culture", "悬壶济世", "古时候行医的人常背一个葫芦装药，“悬壶济世”说的就是医生。葫芦口小肚大，装东西方便，也成了医药的代名词。", "葫芦,典故,医药", tone = "plain"),
-        M("gourd-culture", "八仙的葫芦", "八仙里的铁拐李，背着一个大葫芦。民间故事里，这个葫芦能装酒，也能装药，还能救人。葫芦在传统形象里，常常和仙道连在一起。", "葫芦,八仙,民俗", tone = "plain"),
-
-        // ---------- 工艺知识（通用知识） ----------
-        M("gourd-craft", "去皮", "葫芦摘下来之后，表面有一层青皮。要把外皮刮掉，里面才不容易发霉，颜色也更均匀。去皮要趁新鲜，干了就难刮了。", "葫芦,去皮", tone = "plain"),
-        M("gourd-craft", "晾晒", "刮好皮的葫芦要放在通风的地方慢慢阴干，不要暴晒。晒得太急，表皮会裂，颜色也会发黑。晾上几个月，等它彻底干透，敲起来声音清脆，就可以动手了。", "葫芦,晾晒", tone = "plain"),
-        M("gourd-craft", "开口与封口", "做葫芦笔筒或者容器，开口要慢，用小刀一点一点扩，不要一刀到位。用完的葫芦口可以加个木塞，既防尘，也好看。", "葫芦,开口", tone = "plain"),
-
-        // ---------- 作品故事（示例占位，明确标注可替换） ----------
-        M("work-story", "示例·第一只葫芦笔筒", "这是一段示例作品故事，可以在素材页替换成你自己的。第一只葫芦笔筒做得很粗糙，口开歪了，但它一直在桌上，装着最常用的几支笔。", "示例,葫芦", tone = "warm"),
-        M("work-story", "示例·给女儿的小木船", "这是一段示例作品故事，可以在素材页替换成你自己的。一只小木船磨了三个晚上，最后船底还是不平，放在水里会打转，但它被放在窗台上很久。", "示例,木作", tone = "warm"),
     ).map { it.toEntity() }
 
     private fun M.toEntity(): Material {
@@ -188,8 +176,8 @@ object SeedData {
         return Material(
             id = "seed-" + cat + "-" + TextNormalizer.sha256(title).take(10),
             title = title, displayText = title, speechText = fullText, categoryId = cat, tags = tags,
-            origin = if (cat == "poetry" || cat == "history" || cat == "riddles" || cat == "gourd-culture") com.yousheng.live.core.model.MaterialOrigin.CURATED else com.yousheng.live.core.model.MaterialOrigin.CURATED,
-            author = author, sourceUrl = null, rightsStatus = if (author != null || cat == "riddles" || cat == "gourd-culture") "public-domain" else "original",
+            origin = com.yousheng.live.core.model.MaterialOrigin.CURATED,
+            author = author, sourceUrl = null, rightsStatus = if (author != null || cat == "riddles") "public-domain" else "original",
             emotion = tone, tone = tone, durationMs = TextNormalizer.estimateSpeechMs(fullText),
             voiceHint = voiceHint, musicHint = musicHint,
             normalizedHash = TextNormalizer.sha256(fullText), similaritySignature = TextNormalizer.simhash(fullText).toString(),
@@ -202,13 +190,13 @@ object SeedData {
         ProgramSegment(id = id, categoryId = cat, orderMode = order, value = count, gapSeconds = gap, musicHint = music)
 
     private fun minutes(id: String, kind: SegmentKind, value: Int, music: String? = null) =
-        ProgramSegment(id = id, kind = kind, unit = SegmentUnit.MINUTES, value = value, musicHint = music)
+        ProgramSegment(id = id, kind = kind, unit = com.yousheng.live.core.model.SegmentUnit.MINUTES, value = value, musicHint = music)
 
-    /** PRD ch.07 五种内置方案；AI 智能编排属于阶段 03。 */
+    /** 四张示例方案（PRD ch.07 五种内置方案去掉行业专属的「葫芦小课堂」）；AI 编排属于阶段 03。 */
     val plans: List<ProgramPlan> = listOf(
         ProgramPlan(
-            id = "plan-calm", name = "静享手作", description = "古诗、手作知识、音乐留白、感悟，语速偏慢", speed = 0.95f,
-            segmentsJson = PlanCodec.encodeSegments(listOf(seg("calm-poem", "poetry", 2, music = "古风"), seg("calm-craft", "craft", 2, gap = 2), minutes("calm-music", SegmentKind.MUSIC, 4, "古风"), seg("calm-thought", "thoughts", 2, gap = 2))),
+            id = "plan-calm", name = "安静时光", description = "诗词、生活小知识、音乐留白、感悟，语速偏慢", speed = 0.95f,
+            segmentsJson = PlanCodec.encodeSegments(listOf(seg("calm-poem", "poetry", 2, music = "古风"), seg("calm-tips", "craft", 2, gap = 2), minutes("calm-music", SegmentKind.MUSIC, 4, "古风"), seg("calm-thought", "thoughts", 2, gap = 2))),
             createdAt = 1_700_000_000_000L, updatedAt = 1_700_000_000_000L,
         ),
         ProgramPlan(
@@ -226,13 +214,26 @@ object SeedData {
             segmentsJson = PlanCodec.encodeSegments(listOf(seg("guofeng-poem", "poetry", 3, music = "古风"), seg("guofeng-aes", "aesthetics", 2), seg("guofeng-history", "history", 2), minutes("guofeng-music", SegmentKind.MUSIC, 3, "古风"))),
             createdAt = 1_700_000_000_300L, updatedAt = 1_700_000_000_300L,
         ),
-        ProgramPlan(
-            id = "plan-gourd", name = "葫芦小课堂", description = "葫芦文化、工艺知识、作品故事、留白", speed = 1.0f,
-            segmentsJson = PlanCodec.encodeSegments(listOf(seg("gourd-culture", "gourd-culture", 3), seg("gourd-craft", "gourd-craft", 3), seg("gourd-work", "work-story", 1), minutes("groud-silence", SegmentKind.SILENCE, 2))),
-            createdAt = 1_700_000_000_400L, updatedAt = 1_700_000_000_400L,
-        ),
     )
 
     /** 内置底乐库（Kevin MacLeod，CC BY 4.0）：曲目与署名见 BuiltinMusic */
     val music: List<com.yousheng.live.core.model.MusicAsset> = BuiltinMusic.tracks.map { it.toAsset() }
+
+    /**
+     * 导入示例内容包（栏目 + 素材 + 方案，幂等：素材/方案按 id 忽略已存在的，栏目同 id 不覆盖）。
+     * 供三处调用：引导没配 AI 的最后一步、素材库空态、方案页空态。返回新导入的素材数。
+     */
+    suspend fun importInto(db: YouShengDatabase): Int {
+        val before = db.materialDao().count()
+        val existingCats = db.categoryDao().all().map { it.id }.toSet()
+        // 示例素材可能在回收站里（首启清理或用户删过）：放回示例时一并恢复，而不是当成「已存在」跳过
+        val trashed = materials.mapNotNull { m -> db.materialDao().byId(m.id)?.takeIf { it.deletedAt != null }?.id }
+        if (trashed.isNotEmpty()) db.materialDao().restoreAll(trashed)
+        db.seedDao().importSeed(
+            categories.filter { it.id !in existingCats }, materials.filter { db.materialDao().byId(it.id) == null }, plans.filter { db.planDao().byId(it.id) == null },
+            emptyList(), emptyList(), db.categoryDao(), db.materialDao(), db.planDao(), db.voiceProfileDao(), db.musicAssetDao(),
+        )
+        if (db.materialFtsDao().count() != db.materialDao().count()) MaterialRepository(db).rebuildFts()
+        return db.materialDao().count() - before
+    }
 }

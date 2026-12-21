@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.yousheng.live.core.data.AppGraph
+import com.yousheng.live.core.data.LimitPager
 import com.yousheng.live.core.data.SettingsRepository
 import com.yousheng.live.core.data.db.AiCallLogDao
 import com.yousheng.live.engine.ai.LlmClient
@@ -23,10 +24,15 @@ class AiSettingsViewModel(private val settings: SettingsRepository, private val 
 
     val config = settings.llm.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), LlmConfig())
     val autoReview = settings.aiSettings.map { it.autoReview }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
-    val callLog = calls.recent(30).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-    val todayTokens = callLog.map { list ->
-        val day = java.util.Calendar.getInstance().apply { set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0); set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0) }.timeInMillis
-        list.filter { it.at >= day }.sumOf { it.promptTokens + it.completionTokens }
+    /** 调用记录分页（每页 30 条）：点「加载更多」把 LIMIT 调大一页重新查 */
+    private val callPager = LimitPager(30)
+    val callLog = callPager.flow { calls.recent(it) }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val callTotal = calls.observeCount().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
+    fun loadMoreCalls() = callPager.more()
+    /** 今日已用 token：按 ai_call_log 全天精确求和（原先只统计最近 30 条调用记录，调用多了会少算）。 */
+    val todayTokens = callLog.map {
+        val day = java.time.LocalDate.now().atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        calls.tokensSince(day)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0L)
 
     private val _message = MutableSharedFlow<String>(extraBufferCapacity = 4)

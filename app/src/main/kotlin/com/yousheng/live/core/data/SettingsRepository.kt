@@ -2,7 +2,7 @@ package com.yousheng.live.core.data
 
 import android.content.Context
 import com.yousheng.live.core.model.BroadcasterProfile
-import com.yousheng.live.core.model.CraftStage
+import com.yousheng.live.core.model.StageRules
 import com.yousheng.live.engine.ai.KeystoreSecretStore
 import com.yousheng.live.engine.ai.LlmConfig
 import com.yousheng.live.engine.ai.LlmProtocol
@@ -30,7 +30,7 @@ private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(na
 
 /** 用户偏好（F-18：记住上次方案/音量/音色/自动补货）。服务是写入者，UI 只读。 */
 data class Settings(
-    val lastPlanId: String = "plan-calm",
+    val lastPlanId: String = "",
     val voiceId: String = "",
     val voiceVolume: Float = 0.75f,
     val musicVolume: Float = 0.20f,
@@ -42,8 +42,8 @@ data class Settings(
     /** 副机遥控开关与已配对设备的令牌（sha256） */
     val remoteEnabled: Boolean = false,
     val remoteTokens: Set<String> = emptySet(),
-    /** 当前手作阶段（CraftStage.key） */
-    val craftStage: String = CraftStage.SELECT.key,
+    /** 当前直播阶段 key（StageRules.DEFAULT_KEY 或档案自定义阶段） */
+    val craftStage: String = StageRules.DEFAULT_KEY,
     /** F-16 音色选择：fixed 固定 / random 收藏随机池 / ai 按标签搭配 */
     val voiceMode: String = "fixed",
     /** 播讲引擎（ADR 0010）：auto 本地 ZipVoice 优先、云端兜底 / zipvoice 只用本地 / cloud 只用云端 */
@@ -52,12 +52,14 @@ data class Settings(
     val thermalGuard: String = "relaxed",
     /** 本地 ZipVoice 合成线程数（用户 12-20：想让用户指定用几个核）；真机实测见 docs/testing/阶段00-真机测试记录.md */
     val zipThreads: Int = 4,
-    /** ZipVoice flow 步数：2 快速（比实时快）/ 4 标准 / 8 精细，真机基准见 阶段00记录「ZipVoice 线程数与步数基准」 */
-    val zipSteps: Int = 2,
+    /** ZipVoice flow 步数：2 快速 / 3 均衡（默认）/ 4 稳。2026-12-20 用户要求默认 2→3：Mac 回环评测 3 步 CER 2.0% 优于 2 步 3.7%、相似度 0.881 对 0.865、大跳变 22/s 对 29/s */
+    val zipSteps: Int = 3,
     /** 已应用的多音字规则版本（PolyphoneFixer.VERSION）：不一致时播放服务作废全部音频缓存 */
     val pronVersion: Int = 0,
     /** 停顿倍率（%）：作用于剧本停顿与段落间静音 */
     val pauseScale: Int = 150,
+    /** 示例内容包的一次性升级清理是否已做（ADR 0019） */
+    val sampleUpgradeDone: Boolean = false,
     /** 主播档案：主题/背景/特长/语气/观众/禁忌/直播阶段，云端 LLM 的上下文来源 */
     val profile: BroadcasterProfile = BroadcasterProfile.DEFAULT,
     /** 首次引导是否已完成（含「先逛逛」）；false 时启动进引导页 */
@@ -66,6 +68,8 @@ data class Settings(
     val polyphoneFix: Boolean = true,
     /** 用户自定义多音字规则，JSON [{from,to}]，见 PolyphoneFixer */
     val polyphoneRules: String = "[]",
+    /** 上次作废音频缓存时的读法签名（内置开关 + 自定义规则）；变了缓存就作废重合成（ADR 0019） */
+    val polySig: String = "",
 )
 
 /** 语音控制（F-20）：PTT 默认关闭，直到 POC-02 真机确认与直播麦克风不冲突；单次录音默认 30 秒（V1.2）。 */
@@ -94,6 +98,7 @@ class SettingsRepository(private val context: Context, private val secrets: Secr
         val zipSteps = intPreferencesKey("zip_steps")
         val pronVersion = intPreferencesKey("pron_version")
         val pauseScale = intPreferencesKey("pause_scale")
+        val sampleUpgradeDone = booleanPreferencesKey("sample_upgrade_done")
         val remoteEnabled = booleanPreferencesKey("remote_enabled")
         val remoteTokens = stringSetPreferencesKey("remote_tokens")
         val craftStage = stringPreferencesKey("craft_stage")
@@ -101,6 +106,7 @@ class SettingsRepository(private val context: Context, private val secrets: Secr
         val onboarded = booleanPreferencesKey("onboarded")
         val polyphoneFix = booleanPreferencesKey("polyphone_fix")
         val polyphoneRules = stringPreferencesKey("polyphone_rules")
+    val polySig = stringPreferencesKey("poly_sig")
         val llmBaseUrl = stringPreferencesKey("llm_base_url")
         val llmPath = stringPreferencesKey("llm_path")
         val llmProtocol = stringPreferencesKey("llm_protocol")
@@ -121,11 +127,13 @@ class SettingsRepository(private val context: Context, private val secrets: Secr
         val llmTimeout = stringPreferencesKey("llm_timeout_sec")
         val llmConcurrency = stringPreferencesKey("llm_concurrency")
         val llmDailyLimit = stringPreferencesKey("llm_daily_token_limit")
+        /** 一次性迁移：旧默认 2048/60 抬到 20480/120（2026-12-20） */
+        val llmDefaultsV2 = booleanPreferencesKey("llm_defaults_v2")
     }
 
     val settings: Flow<Settings> = context.dataStore.data.map { p ->
         Settings(
-            lastPlanId = p[K.plan] ?: "plan-calm",
+            lastPlanId = p[K.plan] ?: "",
             voiceId = p[K.voice]?.takeUnless { isLegacyVoiceId(it) } ?: "",
             voiceVolume = p[K.voiceVolume] ?: 0.75f,
             musicVolume = p[K.musicVolume] ?: 0.20f,
@@ -137,16 +145,18 @@ class SettingsRepository(private val context: Context, private val secrets: Secr
             ttsEngine = p[K.ttsEngine] ?: "auto",
             thermalGuard = p[K.thermalGuard] ?: "relaxed",
             zipThreads = (p[K.zipThreads] ?: 4).coerceIn(1, 8),
-            zipSteps = (p[K.zipSteps] ?: 2).let { if (it == 2 || it == 3) it else 4 },
+            zipSteps = (p[K.zipSteps] ?: 3).let { if (it == 2 || it == 3) it else 4 },
             pronVersion = p[K.pronVersion] ?: 0,
             pauseScale = p[K.pauseScale] ?: 150,
             remoteEnabled = p[K.remoteEnabled] ?: false,
             remoteTokens = p[K.remoteTokens] ?: emptySet(),
-            craftStage = p[K.craftStage] ?: CraftStage.SELECT.key,
+            craftStage = p[K.craftStage] ?: StageRules.DEFAULT_KEY,
             profile = BroadcasterProfile.decode(p[K.profile]),
             onboarded = p[K.onboarded] ?: false,
             polyphoneFix = p[K.polyphoneFix] ?: true,
             polyphoneRules = p[K.polyphoneRules] ?: "[]",
+        polySig = p[K.polySig] ?: "",
+            sampleUpgradeDone = p[K.sampleUpgradeDone] ?: false,
         )
     }
 
@@ -190,6 +200,7 @@ class SettingsRepository(private val context: Context, private val secrets: Secr
     suspend fun setZipSteps(n: Int) = context.dataStore.edit { it[K.zipSteps] = n }
     suspend fun setPronVersion(v: Int) = context.dataStore.edit { it[K.pronVersion] = v }
     suspend fun setPauseScale(percent: Int) = context.dataStore.edit { it[K.pauseScale] = percent.coerceIn(50, 200) }
+    suspend fun setSampleUpgradeDone(on: Boolean) = context.dataStore.edit { it[K.sampleUpgradeDone] = on }
     suspend fun setRemoteEnabled(on: Boolean) = context.dataStore.edit { it[K.remoteEnabled] = on }
     suspend fun addRemoteToken(sha: String) = context.dataStore.edit { it[K.remoteTokens] = (it[K.remoteTokens] ?: emptySet()) + sha }
     suspend fun clearRemoteTokens() = context.dataStore.edit { it[K.remoteTokens] = emptySet() }
@@ -207,6 +218,7 @@ suspend fun setPttKeepAsr(on: Boolean) = context.dataStore.edit { it[K.pttKeepAs
 
 suspend fun setPolyphoneFix(on: Boolean) = context.dataStore.edit { it[K.polyphoneFix] = on }
 suspend fun setPolyphoneRules(json: String) = context.dataStore.edit { it[K.polyphoneRules] = json }
+suspend fun setPolySig(sig: String) = context.dataStore.edit { it[K.polySig] = sig }
 
     private val headersJson = Json { ignoreUnknownKeys = true }
     private fun decodeHeaders(s: String?): Map<String, String> = runCatching {
@@ -226,8 +238,8 @@ suspend fun setPolyphoneRules(json: String) = context.dataStore.edit { it[K.poly
             fallbackModel = p[K.llmFallback] ?: "",
             apiKey = runCatching { secrets.decrypt(p[K.llmKey] ?: "") }.getOrDefault(""),
             temperature = p[K.llmTemperature]?.toFloatOrNull() ?: 0.7f,
-            maxOutputTokens = p[K.llmMaxTokens]?.toIntOrNull() ?: 2048,
-            timeoutSec = p[K.llmTimeout]?.toIntOrNull() ?: 60,
+            maxOutputTokens = p[K.llmMaxTokens]?.toIntOrNull() ?: 20480,
+            timeoutSec = p[K.llmTimeout]?.toIntOrNull() ?: 120,
             concurrency = (p[K.llmConcurrency]?.toIntOrNull() ?: 1).coerceIn(1, 4),
             dailyTokenLimit = p[K.llmDailyLimit]?.toLongOrNull() ?: 200_000L,
         )
@@ -257,6 +269,17 @@ suspend fun setPolyphoneRules(json: String) = context.dataStore.edit { it[K.poly
     }
 
     suspend fun clearLlmKey() = context.dataStore.edit { it.remove(K.llmKey) }
+
+    /**
+     * 2026-12-20 用户要求默认 max_tokens ≥20480、超时 ≥120 s：老配置里仍是旧默认值（2048 / 60）的抬到新默认，
+     * 用户自己改过的数值不动。只做一次（llmDefaultsV2 标记）。
+     */
+    suspend fun migrateLlmDefaults() = context.dataStore.edit { p ->
+        if (p[K.llmDefaultsV2] == true) return@edit
+        if (p[K.llmMaxTokens] == "2048") p[K.llmMaxTokens] = "20480"
+        if (p[K.llmTimeout] == "60") p[K.llmTimeout] = "120"
+        p[K.llmDefaultsV2] = true
+    }
     /** 重置全部偏好（含 Key）；LlmConfig 的其他字段一并清掉。 */
     suspend fun clearAll() = context.dataStore.edit { it.clear() }
 }

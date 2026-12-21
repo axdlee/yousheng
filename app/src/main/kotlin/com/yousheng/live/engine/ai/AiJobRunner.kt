@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.UUID
 
 /**
  * 应用级 AI 作业队列（用户 2026-12-20：生成耗时长，要能当后台任务跑）。
@@ -27,12 +28,14 @@ object AiJobRunner {
     val tasks: StateFlow<List<Task>> = _tasks
     val active: Boolean get() = _tasks.value.isNotEmpty()
     fun has(tag: String): Boolean = _tasks.value.any { it.tag == tag }
-    private val jobs = HashMap<String, Job>()
+    private data class Running(val id: String, val job: Job)
+    private val jobs = java.util.concurrent.ConcurrentHashMap<String, Running>()
 
     fun submit(tag: String, label: String, block: suspend () -> Unit): Job {
-        jobs.remove(tag)?.let { it.cancel() }
+        jobs.remove(tag)?.job?.cancel()
         _tasks.value = _tasks.value.filterNot { it.tag == tag } + Task(tag, label, System.currentTimeMillis())
         AiJobService.start(AppGraph.appCtx)
+        val runId = UUID.randomUUID().toString()
         val job = scope.launch {
             var cancelledByUser = false
             try {
@@ -43,15 +46,21 @@ object AiJobRunner {
                 withContext(NonCancellable) { runCatching { AppGraph.director.cancelAllActive("已取消") } }
                 throw e
             } finally {
-                jobs.remove(tag)
-                _tasks.value = _tasks.value.filterNot { it.tag == tag }
-                // 被取消的作业不补「完成通知」；同一 tag 重新提交时新任务还在列表里，只刷新通知，不能把新任务的服务停掉
-                val tasksNow = _tasks.value
-                if (tasksNow.isEmpty()) { if (cancelledByUser) AiJobService.stop(AppGraph.appCtx) else AiJobService.finish(AppGraph.appCtx) }
-                else AiJobService.refresh(AppGraph.appCtx)
+                // 同 tag 重提时，旧作业的 finally 不能清掉新作业的任务行或停止前台服务。
+                val current = jobs[tag]
+                if (current?.id == runId) {
+                    jobs.remove(tag, current)
+                    _tasks.value = _tasks.value.filterNot { it.tag == tag }
+                    val tasksNow = _tasks.value
+                    if (tasksNow.isEmpty()) {
+                        if (cancelledByUser) AiJobService.stop(AppGraph.appCtx) else AiJobService.finish(AppGraph.appCtx)
+                    } else AiJobService.refresh(AppGraph.appCtx)
+                } else {
+                    AiJobService.refresh(AppGraph.appCtx)
+                }
             }
         }
-        jobs[tag] = job
+        jobs[tag] = Running(runId, job)
         return job
     }
 

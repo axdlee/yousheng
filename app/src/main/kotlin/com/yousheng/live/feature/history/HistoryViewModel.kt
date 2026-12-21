@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.yousheng.live.core.data.AppGraph
+import com.yousheng.live.core.data.LimitPager
 import com.yousheng.live.core.data.db.YouShengDatabase
 import com.yousheng.live.core.model.Material
 import com.yousheng.live.core.model.PlatformMetric
@@ -24,7 +25,12 @@ import kotlinx.coroutines.launch
 
 /** 播放历史 / 复盘（PRD 466/492）：本地记录会话与时间轴；平台数据手工录入；缺观众数据只展示播放质量，不编造。 */
 class HistoryViewModel(private val db: YouShengDatabase) : ViewModel() {
-    val sessions: StateFlow<List<Session>> = db.sessionDao().observeRecent(60).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    /** 会话列表分页（每页 60 场）：点「加载更多」把 LIMIT 调大一页重新查 */
+    private val sessionPager = LimitPager(60)
+    val sessions: StateFlow<List<Session>> = sessionPager.flow { db.sessionDao().observeRecent(it) }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val sessionTotal: StateFlow<Int> = db.sessionDao().observeCount().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
+    fun loadMoreSessions() = sessionPager.more()
     val planNames: StateFlow<Map<String, String>> = db.planDao().observeAll().flatMapLatest { flowOf(it.associate { p -> p.id to p.name }) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 

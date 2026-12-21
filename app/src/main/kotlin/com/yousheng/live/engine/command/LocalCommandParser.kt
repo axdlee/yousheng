@@ -1,5 +1,9 @@
 package com.yousheng.live.engine.command
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+
 import com.yousheng.live.core.data.SeedData
 import com.yousheng.live.core.model.ApplyMode
 import com.yousheng.live.core.model.CommandAction
@@ -18,11 +22,10 @@ class LocalCommandParser(val lexicon: Lexicon = Lexicon.builtin()) {
 
         companion object {
             private val planSyn = mapOf(
-                "plan-calm" to listOf("安静", "安静一点", "慢一点", "舒缓", "静享", "手作"),
+                "plan-calm" to listOf("安静", "安静一点", "慢一点", "舒缓", "静享", "安静时光"),
                 "plan-life" to listOf("人间烟火", "烟火", "生活", "温暖"),
                 "plan-joy" to listOf("开心", "热闹", "茶馆"),
                 "plan-guofeng" to listOf("国风", "古风", "雅集"),
-                "plan-gourd" to listOf("葫芦课堂", "葫芦知识", "小课堂"),
             )
             private val catSyn = mapOf(
                 "jokes" to listOf("冷笑话", "段子"),
@@ -30,21 +33,28 @@ class LocalCommandParser(val lexicon: Lexicon = Lexicon.builtin()) {
                 "riddles" to listOf("谜语", "脑筋急转弯", "谜面"),
                 "warm" to listOf("寄语", "温暖的话", "暖心话"),
                 "thoughts" to listOf("感悟", "心灵鸡汤", "人生感悟"),
-                "gourd-culture" to listOf("葫芦的寓意", "葫芦寓意"),
-                "gourd-craft" to listOf("葫芦的知识", "葫芦知识", "手艺", "打磨", "上色"),
-                "craft" to listOf("手作", "做手工"),
+                "craft" to listOf("生活小知识", "小常识", "小窍门"),
                 "history" to listOf("典故", "成语故事", "历史"),
                 "aesthetics" to listOf("东方美学", "美学", "留白"),
                 "dialogue" to listOf("对话", "聊天", "对答"),
                 "nostalgia" to listOf("怀旧", "老物件", "旧时光"),
-                "work-story" to listOf("作品"),
             )
 
+            /** 从数据库刷新的方案/栏目词条（null = 还没刷新过，用随包示例兜底）。启动对账、回前台、栏目/方案改动后刷新。 */
+            @Volatile private var dbPlans: List<com.yousheng.live.core.model.ProgramPlan>? = null
+            @Volatile private var dbCats: List<com.yousheng.live.core.model.Category>? = null
+            suspend fun loadLexicon(db: com.yousheng.live.core.data.db.YouShengDatabase) {
+                runCatching { dbPlans = db.planDao().all(); dbCats = db.categoryDao().all() }
+            }
+            fun refreshLexicon(db: com.yousheng.live.core.data.db.YouShengDatabase, scope: CoroutineScope) { scope.launch(Dispatchers.IO) { loadLexicon(db) } }
+            /** 栏目显示名：数据库优先，其次随包示例，都没有返回 null（给非 suspend 的调度器/编排页用） */
+            fun categoryNameOf(id: String): String? = dbCats?.firstOrNull { it.id == id }?.name ?: SeedData.categories.firstOrNull { it.id == id }?.name
             /** 直播阶段词表来自当前主播档案（BroadcasterProfileRuntime），所以自定义阶段也能被语音指令命中 */
             fun builtin(): Lexicon = Lexicon(
-                presets = SeedData.plans.map { Term(it.id, it.name, planSyn[it.id].orEmpty()) },
-                categories = SeedData.categories.map { Term(it.id, it.name, catSyn[it.id].orEmpty()) },
-                stages = com.yousheng.live.core.model.StageRules.of(com.yousheng.live.core.model.BroadcasterProfileRuntime.current).map { Term(it.key, it.label) },
+                presets = (dbPlans ?: SeedData.plans).map { Term(it.id, it.name, planSyn[it.id].orEmpty()) },
+                categories = (dbCats ?: SeedData.categories).map { Term(it.id, it.name, catSyn[it.id].orEmpty()) },
+        // 语音指令认当前生效的阶段：档案自定义优先，没定义时是通用四阶段（ADR 0020）
+        stages = com.yousheng.live.core.model.StageRules.of(com.yousheng.live.core.model.BroadcasterProfileRuntime.current).map { Term(it.key, it.label) }.distinctBy { it.id },
             )
         }
     }
@@ -313,6 +323,9 @@ class LocalCommandParser(val lexicon: Lexicon = Lexicon.builtin()) {
     }
 
     companion object {
+        suspend fun loadLexicon(db: com.yousheng.live.core.data.db.YouShengDatabase) = Lexicon.loadLexicon(db)
+        fun refreshLexicon(db: com.yousheng.live.core.data.db.YouShengDatabase, scope: CoroutineScope) = Lexicon.refreshLexicon(db, scope)
+        fun categoryNameOf(id: String): String? = Lexicon.categoryNameOf(id)
         private val digitWords = mapOf('零' to 0, '一' to 1, '二' to 2, '两' to 2, '俩' to 2, '三' to 3, '四' to 4, '五' to 5, '六' to 6, '七' to 7, '八' to 8, '九' to 9)
         private val unitWords = mapOf('十' to 10, '百' to 100)
         private val unitSuffix = setOf('个', '条', '点', '些', '句', '段', '批', '下', '位', '首', '篇', '分', '秒', '倍', '成', '期', '轮')

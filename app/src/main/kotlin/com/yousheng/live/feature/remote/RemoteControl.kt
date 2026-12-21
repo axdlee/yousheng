@@ -21,7 +21,7 @@ import kotlinx.coroutines.launch
 /** 副机遥控（F-19）：进程级单例，令牌存 DataStore（sha256），命令经 PlaybackLink 交给播放服务。 */
 object RemoteControl {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val parser = LocalCommandParser()
+    private val parser get() = LocalCommandParser()
     private var server: RemoteControlServer? = null
 
     private val _running = MutableStateFlow(false)

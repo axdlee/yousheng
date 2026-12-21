@@ -47,7 +47,7 @@ object PttController {
     @Volatile private var pressing = false
     @Volatile private var releaseRequested = false
     private var recorder: PttRecorder? = null
-    private val parser = LocalCommandParser()
+    private val parser get() = LocalCommandParser()
 
     fun vibrate(context: Context, ms: Long = 40) {
         val v = context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator ?: return

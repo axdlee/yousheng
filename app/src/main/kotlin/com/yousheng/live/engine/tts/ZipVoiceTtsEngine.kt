@@ -131,8 +131,11 @@ class ZipVoiceTtsEngine(private val context: Context, private val numThreads: In
         const val TEST_VOICE_ID_PREFIX = "zv:test-"
         const val SAMPLE_RATE = 24000
         const val DEFAULT_THREADS = 4
-        /** 默认 2 步：Ace 3 真机 0.75 倍实时（4 步 1.2–1.4 追不上播放），可懂度相同；段内响度漂移略大由 AudioPost 兜住（ADR 0018） */
-        const val DEFAULT_STEPS = 2
+        /**
+         * 默认 3 步（2026-12-20 用户要求 2→3）：Mac 回环评测 3 步 CER 2.0%、相似度 0.881、大跳变 22/s，
+         * 均优于 2 步（3.7% / 0.865 / 29/s）；Ace 3 真机约 1.0 倍实时（2 步 0.75、4 步 1.2–1.4）。
+         */
+        const val DEFAULT_STEPS = 3
         /** 参考音频上限：ZipVoice 建议短参考（单说话人 <3 s 最佳，过长会拖慢并劣化），超过部分截断 */
         const val MAX_REF_SECONDS = 12
         private val REQUIRED = listOf("encoder.int8.onnx", "decoder.int8.onnx", "vocos_24khz.onnx", "lexicon.txt", "tokens.txt")

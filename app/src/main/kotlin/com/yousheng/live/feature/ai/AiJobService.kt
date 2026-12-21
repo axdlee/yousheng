@@ -8,7 +8,9 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -38,15 +40,27 @@ class AiJobService : Service() {
             runCatching { nm(context).notify(NOTIF_ID, build(context)) }
         }
 
-        /** 用户点了「全部取消」：正在跑的 HTTP 请求打断不了（结果会被丢弃），但通知和前台服务要立刻撤掉，不能挂到请求超时 */
+        // startForegroundService 之后必须给系统一点时间把 startForeground 走完：作业瞬间结束（例如没配 AI 立刻失败）就
+        // 立刻 stopService，系统会报 ForegroundServiceDidNotStartInTimeException 把应用杀掉（Android 16 模拟器实测，走查首启盘查第 3 条）
+        private const val STOP_DELAY_MS = 1500L
+        private val main = Handler(Looper.getMainLooper())
+
+        private fun stopLater(context: Context, onlyIfIdle: Boolean) {
+            main.postDelayed({
+                if (onlyIfIdle && AiJobRunner.tasks.value.isNotEmpty()) return@postDelayed
+                runCatching { context.stopService(Intent(context, AiJobService::class.java)) }
+            }, STOP_DELAY_MS)
+        }
+
+        /** 用户点了「全部取消」：正在跑的 HTTP 请求打断不了（结果会被丢弃），但通知要立刻撤掉，不能挂到请求超时 */
         fun stop(context: Context) {
-            context.stopService(Intent(context, AiJobService::class.java))
+            stopLater(context, onlyIfIdle = false)
             runCatching { nm(context).cancel(NOTIF_ID) }
         }
 
         /** 作业清空：停服务，再补一条可点掉的完成通知（前台通知会随 stopService 一起消失） */
         fun finish(context: Context) {
-            context.stopService(Intent(context, AiJobService::class.java))
+            stopLater(context, onlyIfIdle = true)
             runCatching {
                 val manager = nm(context)
                 if (!manager.areNotificationsEnabled()) return
@@ -83,21 +97,30 @@ class AiJobService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onCreate() {
+        super.onCreate()
+        nm(this).createNotificationChannel(NotificationChannel(CHANNEL_ID, "AI 生成任务", NotificationManager.IMPORTANCE_LOW))
+        // 服务一创建就进前台：startForegroundService 的契约在 onCreate 里就兑现，不等 onStartCommand
+        ensureForeground()
+    }
+
+    private fun ensureForeground() {
+        try {
+            startForeground(NOTIF_ID, build(this), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            Log.i(TAG, "AI 作业前台服务已启动 tasks=" + AiJobRunner.tasks.value.size)
+        } catch (e: Exception) {
+            Log.i(TAG, "startForeground(dataSync) 失败 " + e)
+            stopSelf()
+        }
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_CANCEL) {
             Log.i(TAG, "收到全部取消 tasks=" + AiJobRunner.tasks.value.size)
             AiJobRunner.cancelAll()
             return START_NOT_STICKY
         }
-        nm(this).createNotificationChannel(NotificationChannel(CHANNEL_ID, "AI 生成任务", NotificationManager.IMPORTANCE_LOW))
-        return try {
-            startForeground(NOTIF_ID, build(this), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-            Log.i(TAG, "AI 作业前台服务已启动 tasks=" + AiJobRunner.tasks.value.size)
-            START_NOT_STICKY
-        } catch (e: Exception) {
-            Log.i(TAG, "startForeground(dataSync) 失败 " + e)
-            stopSelf()
-            START_NOT_STICKY
-        }
+        ensureForeground()
+        return START_NOT_STICKY
     }
 }

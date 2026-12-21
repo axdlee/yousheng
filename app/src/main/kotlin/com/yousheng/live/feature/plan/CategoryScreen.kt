@@ -1,10 +1,13 @@
 package com.yousheng.live.feature.plan
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -19,10 +22,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.yousheng.live.core.model.Category
+import com.yousheng.live.engine.ai.AiMissingPrompt
+import com.yousheng.live.feature.playback.PlaybackLink
 import com.yousheng.live.ui.components.YsCard
+import com.yousheng.live.ui.components.YsEmptyGuide
 import com.yousheng.live.ui.components.YsField
 import com.yousheng.live.ui.components.YsHelpTip
 import com.yousheng.live.ui.components.YsPrimaryButton
@@ -30,27 +37,40 @@ import com.yousheng.live.ui.components.YsRow
 import com.yousheng.live.ui.components.YsScaffold
 import com.yousheng.live.ui.components.YsScrollColumn
 import com.yousheng.live.ui.components.YsSecondaryButton
+import com.yousheng.live.ui.theme.Danger
 import com.yousheng.live.ui.theme.GoldPrimary
 
 private fun Category.hasRules(): Boolean = listOf(purpose, defaultLength, tone, pace, voiceHint, musicHint, originalRatio, factRule, forbidden, example).any { it.isNotBlank() }
 
 /** 栏目管理列表：每个栏目一行，点进去编辑规则；右上角新建。 */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun CategoryListScreen(
     onBack: () -> Unit,
     onEdit: (String?) -> Unit,
+    onOpenMaterials: (String) -> Unit = {},
     vm: CategoryViewModel = viewModel(factory = CategoryViewModel.factory()),
 ) {
     val categories by vm.categories.collectAsState()
+    val counts by vm.counts.collectAsState()
+    val styles by vm.styles.collectAsState()
+    val aiOk by vm.aiConfigured.collectAsState()
+    val autoReview by vm.autoReview.collectAsState()
+    val suggestions by vm.suggestions.collectAsState()
+    val suggesting by vm.suggesting.collectAsState()
+    var writeTarget by remember { mutableStateOf<Category?>(null) }
+    var deleteTarget by remember { mutableStateOf<Category?>(null) }
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(Unit) { vm.message.collect { snackbar.showSnackbar(it) } }
+    LaunchedEffect(Unit) { PlaybackLink.results.collect { r -> if (r.commandId.startsWith("presynth:")) snackbar.showSnackbar(r.message) } } // 预合成结果在本页提示
     YsScaffold(title = "栏目管理", onBack = onBack, snackbarHost = { SnackbarHost(snackbar) }, actions = {
+        TextAction("AI 建议", onClick = { vm.suggest() })
         TextAction("新建", onClick = { onEdit(null) })
     }) { padding ->
         YsScrollColumn(padding) {
             Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                 Text("每个栏目可以定内容目的、长度、语气、语速、音色、音乐、原创比例、重复冷却、事实规则、禁止内容和示例；AI 写稿与选底乐会按这些来。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-                YsHelpTip("留空的项沿用引擎按栏目类型的默认值。内置栏目也能改规则，只是不能删。")
+                YsHelpTip("留空的项沿用引擎按栏目类型的默认值。任何栏目都能删：它下面的素材进回收站，节目方案里引用它的段一并去掉。")
             }
             YsCard {
                 categories.forEachIndexed { i, c ->
@@ -58,13 +78,70 @@ fun CategoryListScreen(
                     YsRow(
                         title = c.name,
                         subtitle = c.description.ifBlank { "（没有说明）" },
-                        value = if (c.hasRules()) "已定规则" else "默认规则",
+                        value = (counts[c.id] ?: 0).toString() + " 条 · " + (if (c.hasRules()) "已定规则" else "默认规则"),
                         onClick = { onEdit(c.id) },
                     )
+                    // 每个栏目就地三件事：让 AI 写几条、看这个栏目的素材、删除（内置的只能改不能删）
+                    // 四个动作用 FlowRow 自动换行，屏幕窄时「删除」不会被挤出右边缘
+                    androidx.compose.foundation.layout.FlowRow(Modifier.padding(start = 14.dp, end = 16.dp, bottom = if (i == categories.lastIndex) 0.dp else 12.dp), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+                        // 四个动作一行放得下（纯文字而非 TextButton，免得最小触控尺寸把「删除」挤到下一行）；没配 AI 时「AI 写稿」仍可点，点了提示去哪配
+                        RowAction("AI 写稿", onClick = { if (aiOk) writeTarget = c else AiMissingPrompt.show() })
+                        RowAction("合成语音", onClick = { vm.preSynth(c) })
+                        RowAction("看素材", onClick = { onOpenMaterials(c.id) })
+                        RowAction("删除", { deleteTarget = c }, danger = true)
+                    }
                 }
+            }
+            if (categories.isEmpty()) YsEmptyGuide(
+                "还没有栏目", "栏目 = 一类内容的规则（讲什么、多长、什么语气）。新建一个，或让 AI 在首次引导里按你的档案建议几个。",
+                icon = Icons.Outlined.Add,
+                primary = "新建栏目" to { onEdit(null) },
+                secondary = "放入示例栏目" to { vm.importSample() },
+            )
+            if (suggesting) Text("AI 正在按主播档案与现有栏目想新点子…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (suggestions.isNotEmpty()) {
+                YsCard {
+                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        Text("AI 建议的新栏目", style = com.yousheng.live.ui.components.YsCardTitleStyle(), modifier = Modifier.weight(1f))
+                        TextAction("收起", onClick = { vm.dismissSuggestions() })
+                    }
+                    suggestions.forEach { d ->
+                        androidx.compose.material3.HorizontalDivider(color = com.yousheng.live.ui.components.LineSubtle)
+                        Text(d.name + (if (d.style.isNotBlank()) "  ·  " + d.style else ""), style = MaterialTheme.typography.titleSmall, color = GoldPrimary, modifier = Modifier.padding(top = 10.dp))
+                        Text(d.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
+                        Row { TextAction("加入栏目", onClick = { vm.addSuggestion(d) }) }
+                    }
+                }
+            }
+            YsPrimaryButton("新建栏目", { onEdit(null) }, icon = Icons.Outlined.Add)
+            deleteTarget?.let { c ->
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { deleteTarget = null },
+                    title = { Text("删除栏目「" + c.name + "」？") },
+                    text = { Text("这个栏目下的 " + (counts[c.id] ?: 0) + " 条素材会进回收站，节目方案里引用它的段会一并去掉（段删光的方案跟着删）。内置栏目删了也能用「放入示例栏目」找回。") },
+                    confirmButton = { androidx.compose.material3.TextButton(onClick = { deleteTarget = null; vm.delete(c.id) {} }) { Text("删除", color = MaterialTheme.colorScheme.error) } },
+                    dismissButton = { androidx.compose.material3.TextButton(onClick = { deleteTarget = null }) { Text("取消") } },
+                )
+            }
+            writeTarget?.let { c ->
+                com.yousheng.live.feature.material.AiTalkSheet(
+                    title = "给「" + c.name + "」写节目稿", scope = (counts[c.id] ?: 0).toString() + " 条已有 · 按栏目规则与主播档案写新内容", countLabel = "写几条",
+                    styles = styles, autoReview = autoReview, busy = false,
+                    onDismiss = { writeTarget = null }, onStart = { n, st -> writeTarget = null; vm.aiWrite(c, n, st) },
+                )
             }
         }
     }
+}
+
+/** 行内小动作：纯文字 + 点击，触控高度 ≥44dp（不用 TextButton，免得最小触控尺寸把第四个动作挤到下一行）。 */
+@Composable
+private fun RowAction(text: String, onClick: () -> Unit, danger: Boolean = false) {
+    Text(
+        text, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1,
+        color = if (danger) Danger else GoldPrimary,
+        modifier = Modifier.clickable(onClick = onClick).padding(horizontal = 2.dp, vertical = 12.dp),
+    )
 }
 
 /** 栏目编辑：基础信息 + 生成规则；「AI 补全规则」只填空着的字段，保存前都是草稿。 */

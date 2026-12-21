@@ -22,7 +22,7 @@ ZipVoice 引擎本身没有改动：sherpa-onnx AAR 2.0.4 原版（`app/libs/she
 2. **缓存规则版本 = PolyphoneFixer.VERSION × 100 + AudioPost.VERSION**（存 `Settings.pronVersion`），播放服务启动时不一致就作废全部音频缓存（当前 v402）。
 3. **补充词典** `app/src/main/assets/tts/lexicon-extra.txt`（`tools/tts-eval/lexicon-extra-gen.py` 从模型词典单字条目生成，59 条）：「得」děi 在模型词典里没有任何单字读 d0 ei3，无法用同音字替换，改为补词条（那得/就得/还得/真得/可得 + 得看/得等/得去/得做/得花…）。`ZipVoiceTtsEngine.mergedLexicon()` 首次把模型 `lexicon.txt` + 补充词典合并写到 `files/zipvoice-lexicon-v<N>.txt` 并交给引擎（最长匹配，新词无冲突）。改补充词典要 `LEXICON_EXTRA_VERSION` +1。
 4. **多音字规则 v4**：推倒/打倒/撞倒/弄倒/绊倒/翻倒/晕倒/压倒/颠倒/倒下 → 岛（ǎo 三声）；`PolyphoneFixer.VERSION = 4`。
-5. **默认步数改 2**（`Settings.zipSteps` 默认与 `ZipVoiceTtsEngine.DEFAULT_STEPS`）：Ace 3 真机 2 步 0.75 倍实时、4 步 1.2–1.4 追不上播放；可懂度相同、音色相似度 0.92 vs 0.93，响度漂移由 AudioPost 兜住；已有设备保留用户自己选的值。
+5. **默认步数改 2**（`Settings.zipSteps` 默认与 `ZipVoiceTtsEngine.DEFAULT_STEPS`）：Ace 3 真机 2 步 0.75 倍实时、4 步 1.2–1.4 追不上播放；可懂度相同、音色相似度 0.92 vs 0.93，响度漂移由 AudioPost 兜住；已有设备保留用户自己选的值。**12-20 晚修订**：用户要求把默认步数改为 3（`SettingsRepository.zipSteps = 3`，语音控制页「3 步 · 均衡（默认）」，`ZipVoiceTtsEngine` 注释同步）；2/3/4 仍可切。
 
 ## 验证
 

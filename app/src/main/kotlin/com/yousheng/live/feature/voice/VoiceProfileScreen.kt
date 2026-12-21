@@ -5,6 +5,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -82,6 +83,7 @@ import com.yousheng.live.ui.components.YsRow
 import com.yousheng.live.ui.components.YsRows
 import com.yousheng.live.ui.components.YsScaffold
 import com.yousheng.live.ui.components.YsSecondaryButton
+import com.yousheng.live.feature.settings.CloudTtsSheet
 import com.yousheng.live.ui.components.YsSectionLabel
 
 private val MODE_OPTIONS = listOf("fixed" to "固定音色", "random" to "随机池", "ai" to "AI 搭配")
@@ -102,6 +104,8 @@ fun VoiceProfileScreen(onBack: () -> Unit, vm: VoiceProfileViewModel = viewModel
     var previewing by remember { mutableStateOf<VoiceProfile?>(null) }
     var pending by remember { mutableStateOf<Pair<VoiceProfile, String>?>(null) }
     var showClone by remember { mutableStateOf(false) }
+    var showCloud by remember { mutableStateOf(false) }
+    if (showCloud) CloudTtsSheet(onDismiss = { showCloud = false })
     var pickingFixed by remember { mutableStateOf(false) }
     var showEngine by remember { mutableStateOf(false) }
     val preview by vm.previewResult.collectAsStateWithLifecycle()
@@ -141,21 +145,25 @@ fun VoiceProfileScreen(onBack: () -> Unit, vm: VoiceProfileViewModel = viewModel
                     HorizontalDivider(color = LineSubtle)
                     YsRow(
                         title = "本地 ZipVoice", icon = Icons.Outlined.RecordVoiceOver,
-                        subtitle = if (localReady) null else "模型文件缺失，本地音色暂时用不了（models/zipvoice-distill-int8）",
+                        subtitle = when {
+                            bundle.running -> "正在释放内置模型 " + bundle.percent + "%（" + bundle.filesDone + "/" + bundle.filesTotal + "）…"
+                            localReady -> null
+                            else -> "模型文件缺失，本地音色暂时用不了（models/zipvoice-distill-int8）"
+                        },
                         help = "音色 = 参考音频 + 参考文本，可无限克隆",
                         value = if (localReady) "就绪" else "缺失",
                     )
                     HorizontalDivider(color = LineSubtle)
                     YsRow(
                         title = "云端 CosyVoice2", icon = Icons.Outlined.Star,
-                        subtitle = if (cloudReady) "8 个预设 + 云端克隆" else "还没填 API Key（AI 设置页）",
+                        subtitle = if (cloudReady) "8 个预设 + 云端克隆" else "还没填 API Key（AI 设置 · 播讲声音，或语音控制）",
                         help = "填了 Key 才能借云端的声音",
                         value = if (cloudReady) "已配置" else "未配置",
                     )
                 }
             }
             item {
-                YsPrimaryButton("克隆一个本地音色", { showClone = true }, icon = Icons.Outlined.MicNone)
+                YsPrimaryButton("克隆一个音色", { showClone = true }, icon = Icons.Outlined.MicNone)
             }
             item {
                 YsCard {
@@ -207,9 +215,9 @@ fun VoiceProfileScreen(onBack: () -> Unit, vm: VoiceProfileViewModel = viewModel
                     VoiceCard(e, onFavorite = { vm.toggleFavorite(e.profile) }, onPreview = { previewing = e.profile }, onEdit = null, onDelete = null, onSetMain = { vm.setFixed(e.profile.id) }, onToggleDisabled = { vm.setDisabled(e.profile, true) })
                 }
             }
-            item { YsSectionLabel("云端 · CosyVoice2" + if (cloudReady) "" else "（未配置）", help = "配置 API Key 后由播放服务自动同步；也可以去「克隆」里借云端的声音到本地") }
+            item { YsSectionLabel("云端 · 预设与克隆" + if (cloudReady) "" else "（未配置）", help = "预设只有 CosyVoice2 有；自己克隆的云端音色（CosyVoice2 / MOSS-TTSD）点「克隆」上传，删除会连服务商账号里的一起删", more = if (cloudReady) null else "填 Key", onMore = { showCloud = true }) }
             items(cloud, key = { it.profile.id }) { e ->
-                VoiceCard(e, onFavorite = { vm.toggleFavorite(e.profile) }, onPreview = { previewing = e.profile }, onEdit = { editing = e.profile }, onDelete = null, onCopy = { vm.copy(e.profile) }, onSetMain = { vm.setFixed(e.profile.id) }, onToggleDisabled = { vm.setDisabled(e.profile, true) })
+                VoiceCard(e, onFavorite = { vm.toggleFavorite(e.profile) }, onPreview = { previewing = e.profile }, onEdit = { editing = e.profile }, onDelete = if (e.profile.params.startsWith("speech:")) ({ vm.delete(e.profile) }) else null, onCopy = { vm.copy(e.profile) }, onSetMain = { vm.setFixed(e.profile.id) }, onToggleDisabled = { vm.setDisabled(e.profile, true) })
             }
             if (disabledEntries.isNotEmpty()) {
                 item { YsSectionLabel("已禁用 · " + disabledEntries.size + " 个", help = "禁用的音色不参与固定音色、随机池、AI 搭配和遥控选音色；不删除，随时点「启用」恢复") }
@@ -230,7 +238,7 @@ fun VoiceProfileScreen(onBack: () -> Unit, vm: VoiceProfileViewModel = viewModel
         EngineDialog(prefs.ttsEngine, onPick = { vm.setEngine(it); showEngine = false }, onDismiss = { showEngine = false })
     }
     if (showClone) {
-        CloneSheet(vm, cloudReady = cloudReady, onDismiss = { showClone = false })
+        CloneSheet(vm, cloudReady = cloudReady, onDismiss = { showClone = false }, onConfigureCloud = { showCloud = true })
     }
 
     // 统一测试句试听：不进入直播队列
@@ -316,49 +324,66 @@ internal fun EngineDialog(current: String, onPick: (String) -> Unit, onDismiss: 
     )
 }
 
-/** 克隆本地音色：录音 / 选音频文件 / 借云端预设的声音 */
+/** 克隆音色：录 12 秒 / 选音频文件 → 本地 ZipVoice 零样本克隆，或直接上传到云端（CosyVoice2 / MOSS-TTSD 都支持克隆）；本地目标还能借云端预设的声音 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun CloneSheet(vm: VoiceProfileViewModel, cloudReady: Boolean, onDismiss: () -> Unit) {
+private fun CloneSheet(vm: VoiceProfileViewModel, cloudReady: Boolean, onDismiss: () -> Unit, onConfigureCloud: () -> Unit = {}) {
     val context = LocalContext.current
     var name by remember { mutableStateOf("") }
     var text by remember { mutableStateOf("") }
+    // 克隆目标：null = 本地 ZipVoice；否则是云端模型 id
+    var target by remember { mutableStateOf<String?>(null) }
     val msg by vm.cloneMsg.collectAsState()
     val rec by vm.recording.collectAsState()
     val cloning by vm.cloning.collectAsState()
     var micOk by remember { mutableStateOf(com.yousheng.live.feature.overlay.PttController.hasMicPermission(context)) }
     val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { micOk = it }
-    val pickAudio = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) vm.importVoice(uri, name, text) }
+    val pickAudio = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) { if (target == null) vm.importVoice(uri, name, text) else vm.cloneToCloud(uri, name, text, target!!) }
+    }
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val cs = MaterialTheme.colorScheme
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(top = 8.dp, bottom = 24.dp).navigationBarsPadding(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.fillMaxWidth().imePadding().padding(horizontal = 20.dp).padding(top = 8.dp, bottom = 24.dp).navigationBarsPadding(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("克隆本地音色", style = YsCardTitleStyle(), modifier = Modifier.weight(1f))
-                YsHelpTip("零样本克隆：给 3–12 秒清晰的中文单人语音 + 这段话一字不差的原文，就能用这个声音念任何内容。要安静环境、一个人说、不加背景音乐。")
+                Text(if (target == null) "克隆本地音色" else "克隆到云端", style = YsCardTitleStyle(), modifier = Modifier.weight(1f))
+                YsHelpTip(if (target == null) "零样本克隆：给 3–12 秒清晰的中文单人语音 + 这段话一字不差的原文，就能用这个声音念任何内容。声音留在手机里，离线可用；本地模型对英文和轻声偏弱。" else "把参考音频上传到硅基流动账号，用云端模型合成：音质更好、不吃手机算力，但要联网、按量计费。建议 8–10 秒单人、无底噪；CosyVoice2 与 MOSS-TTSD 都能克隆。")
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                YsPill("本地 ZipVoice", target == null, { target = null }, enabled = !rec && !cloning)
+                vm.cloudCloneModels.forEach { (m, label) -> YsPill(label, target == m, { target = m }, enabled = !rec && !cloning) }
+            }
+            if (target != null && !cloudReady) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("云端 TTS 还没填 API Key", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, modifier = Modifier.weight(1f))
+                YsSecondaryButton("去填 Key", onConfigureCloud)
             }
             YsField(value = name, onValueChange = { name = it }, placeholder = "给这个声音起个名字，如：老周", label = "名字", modifier = Modifier.fillMaxWidth())
-            YsField(value = text, onValueChange = { text = it }, placeholder = "音频里说的那句话，一字不差（当前模型不支持英文）", label = "参考文本", singleLine = false, maxLines = 3, modifier = Modifier.fillMaxWidth())
+            YsField(value = text, onValueChange = { text = it }, placeholder = if (target == null) "音频里说的那句话，一字不差（当前模型不支持英文）" else "音频里说的那句话，一字不差", label = "参考文本", singleLine = false, maxLines = 3, modifier = Modifier.fillMaxWidth())
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                YsSecondaryButton(if (rec) "停止并导入" else "录 12 秒", {
-                    if (!micOk) micLauncher.launch(android.Manifest.permission.RECORD_AUDIO) else vm.toggleRecord(name, text)
-                }, icon = Icons.Outlined.MicNone, enabled = text.isNotBlank() || rec, modifier = Modifier.weight(1f))
-                YsSecondaryButton("选音频文件", { pickAudio.launch(arrayOf("audio/*")) }, icon = Icons.Outlined.RecordVoiceOver, enabled = text.isNotBlank(), modifier = Modifier.weight(1f))
+                YsSecondaryButton(if (rec) (if (target == null) "停止并导入" else "停止并上传") else "录 12 秒", {
+                    if (!micOk) micLauncher.launch(android.Manifest.permission.RECORD_AUDIO) else vm.toggleRecord(name, text, target)
+                }, icon = Icons.Outlined.MicNone, enabled = (text.isNotBlank() || rec) && (target == null || cloudReady), modifier = Modifier.weight(1f))
+                YsSecondaryButton("选音频文件", { pickAudio.launch(arrayOf("audio/*")) }, icon = Icons.Outlined.RecordVoiceOver, enabled = text.isNotBlank() && !rec && (target == null || cloudReady), modifier = Modifier.weight(1f))
             }
-            HorizontalDivider(color = LineSubtle)
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("或者借一个云端的声音", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), modifier = Modifier.weight(1f))
-                YsHelpTip("点一个预设：云端念参考句后自动导入成本地音色，名字取预设雅名；想更像本人可多试两次。")
-            }
-            if (!cloudReady) Text("云端 TTS 还没填 API Key（AI 设置页）", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            else {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(VoiceCatalog.CLOUD_PRESETS.keys.toList()) { k ->
-                        YsPill((VoiceCatalog.cloudPresetName(k) ?: k) + " · " + VoiceCatalog.cloudPresetNote(k).substringAfter("· ").trim(), false, { vm.cloneFromCloud(VoiceCatalog.cloudPresetOriginal(k)) }, enabled = !cloning && !rec)
+            if (target == null) {
+                HorizontalDivider(color = LineSubtle)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("或者借一个云端的声音", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), modifier = Modifier.weight(1f))
+                    YsHelpTip("点一个预设：云端念参考句后自动导入成本地音色，名字取预设雅名；想更像本人可多试两次。")
+                }
+                if (!cloudReady) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("云端 TTS 还没填 API Key", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, modifier = Modifier.weight(1f))
+                    YsSecondaryButton("去填 Key", onConfigureCloud)
+                } else {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(VoiceCatalog.CLOUD_PRESETS.keys.toList()) { k ->
+                            YsPill((VoiceCatalog.cloudPresetName(k) ?: k) + " · " + VoiceCatalog.cloudPresetNote(k).substringAfter("· ").trim(), false, { vm.cloneFromCloud(VoiceCatalog.cloudPresetOriginal(k)) }, enabled = !cloning && !rec)
+                        }
                     }
                 }
             }
-            if (msg.isNotBlank()) Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            if (msg.isNotBlank()) Text(msg, style = MaterialTheme.typography.bodySmall, color = cs.primary)
             Spacer(Modifier.height(4.dp))
             YsSecondaryButton("关闭", onDismiss, fill = true)
         }

@@ -8,6 +8,8 @@
   tap=文案            点击 text 或 content-desc 等于「文案」的节点（找不到时退化为包含），必须当前可见
   tapxy=x,y           按坐标点击
   back                返回键
+  key=KEYCODE_X       发一个按键（如 key=KEYCODE_BACK 收起键盘）
+  type=ascii text     向当前聚焦的输入框打字（仅 ASCII，空格写 %s；先 tapxy 点进输入框）
   scroll              上滑一屏（540,1800 → 540,600）
   swipe=x1,y1,x2,y2[,ms]
   wait=ms             等待
@@ -119,6 +121,11 @@ def main():
                 x, y = arg.split(","); adb(a.serial, "shell", "input", "tap", x, y); time.sleep(0.9); log.append("ok    tapxy " + arg)
             elif cmd == "back":
                 adb(a.serial, "shell", "input", "keyevent", "KEYCODE_BACK"); time.sleep(0.9); log.append("ok    back")
+            elif cmd == "key":
+                adb(a.serial, "shell", "input", "keyevent", arg); time.sleep(0.6); log.append("ok    key " + arg)
+            elif cmd == "type":
+                # 向当前聚焦的输入框打字（仅 ASCII；空格写 %s）。模拟器需先 ime disable Gboard，否则促销层会吞掉输入
+                adb(a.serial, "shell", "input", "text", arg); time.sleep(0.6); log.append("ok    type " + arg)
             elif cmd == "scroll":
                 adb(a.serial, "shell", "input", "swipe", "540", "1800", "540", "600", "300"); time.sleep(0.7); log.append("ok    scroll")
             elif cmd == "swipe":

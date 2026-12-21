@@ -137,6 +137,20 @@ class H(BaseHTTPRequestHandler):
             self._json(200, {"id": "mock", "model": req.get("model") or "mock", "choices": [{"index": 0, "message": {"role": "assistant", "content": json.dumps({"theme": "年末收尾：把这一年做过的东西摆一摆", "reason": "快到年底，观众也在复盘，容易有共鸣", "goal": "听完想把自己今年的作品也整理一下"}, ensure_ascii=False)}}], "usage": {"prompt_tokens": 500, "completion_tokens": 80, "total_tokens": 580}})
             return
 
+        if "请建议 3 个不与已有栏目重复的新栏目" in user:
+            self.log_message("suggest_categories")
+            cats = [
+                {"name": "夜话手记", "description": "夜深时的一段手记，写给还没睡的人", "style": "慢而轻，像灯下聊天", "purpose": "让人听完心里松一点", "tone": "温柔、不说教", "example": "今晚想跟你聊一件很小的事。", "music": "轻音乐"},
+                {"name": "老行当", "description": "一门老手艺背后的讲究与人", "style": "叙事、带点好奇", "purpose": "长点见识，也记住手艺人的名字", "tone": "平实、有温度", "example": "这门手艺，现在会的人不多了。", "music": "古风"},
+                {"name": "一问一答", "description": "观众常问的问题，一条讲透一个", "style": "直接、有条理", "purpose": "听完就能用上", "tone": "亲切、耐心", "example": "有人问我，刚开始该从哪儿下手？", "music": "轻音乐"},
+            ]
+            self._json(200, {"id": "mock", "model": req.get("model") or "mock", "choices": [{"index": 0, "message": {"role": "assistant", "content": json.dumps({"categories": cats}, ensure_ascii=False)}}], "usage": {"prompt_tokens": 500, "completion_tokens": 300, "total_tokens": 800}})
+            return
+
+        if "知识库助理" in system:
+            self.log_message("knowledge_draft")
+            self._json(200, {"id": "mock", "model": req.get("model") or "mock", "choices": [{"index": 0, "message": {"role": "assistant", "content": json.dumps({"title": "葫芦烙画怕温度太高", "content": "我做了八年葫芦烙画，最怕新手把温度调太高，葫芦会焦。我的做法是先在边角试一下温度，再往主体上烙。", "category": "method"}, ensure_ascii=False)}}], "usage": {"prompt_tokens": 300, "completion_tokens": 90, "total_tokens": 390}})
+            return
         if "请给出这个栏目的规则" in user:
             self.log_message("category_rule")
             self._json(200, {"id": "mock", "model": req.get("model") or "mock", "choices": [{"index": 0, "message": {"role": "assistant", "content": json.dumps({"purpose": "让观众听完能带走一个能用上的小常识", "defaultLength": "500-900", "tone": "像老朋友聊天，温和不说教", "pace": "中速", "voiceHint": "偏暖的中音，不端着", "musicHint": "轻音乐", "originalRatio": "八成自己写，两成引用出处", "factRule": "讲不清就说要查，不编数字和承诺", "forbidden": "医疗建议、贬低同行", "example": "今天这个事，好多人第一步就做错了。"}, ensure_ascii=False)}}], "usage": {"prompt_tokens": 600, "completion_tokens": 120, "total_tokens": 720}})

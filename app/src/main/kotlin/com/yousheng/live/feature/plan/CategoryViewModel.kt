@@ -7,7 +7,11 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.yousheng.live.core.data.AppGraph
 import com.yousheng.live.core.model.Category
 import com.yousheng.live.engine.ai.CreativeAssistant
+import com.yousheng.live.engine.ai.AiJobRunner
 import com.yousheng.live.engine.ai.LlmClient
+import com.yousheng.live.engine.ai.AiMissingPrompt
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -24,6 +28,24 @@ class CategoryViewModel : ViewModel() {
     val busy = MutableStateFlow(false)
     private val _message = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val message: SharedFlow<String> = _message
+    /** 每个栏目下未删除的素材数（列表行展示） */
+    val counts: StateFlow<Map<String, Int>> = AppGraph.materials.observeAll().map { list -> list.filter { it.deletedAt == null }.groupingBy { it.categoryId }.eachCount() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+    /** 已确认的解读风格（知识库 style），供「AI 写稿」指定 */
+    val styles: StateFlow<List<String>> = AppGraph.db.knowledgeDao().observeAll().map { list -> list.filter { it.confirmed && it.category == "style" }.map { it.title } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val autoReview: StateFlow<Boolean> = AppGraph.settings.settings.map { it.aiAutoReview }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+
+    /** 给这个栏目直接写 count 条新内容（按栏目规则 + 主播档案）；应用级后台作业，退出页面也继续 */
+    fun aiWrite(c: Category, count: Int, styleName: String?) = viewModelScope.launch {
+        val cfg = AppGraph.settings.llmConfig()
+        if (!cfg.isConfigured) { AiMissingPrompt.show(); return@launch }
+        AiJobRunner.submit("category-write", "写「" + c.name + "」节目稿") {
+            val review = AppGraph.settings.settings.first().aiAutoReview
+            val r = AppGraph.director.refresh(com.yousheng.live.core.model.GenerationMode.MANUAL, c.id, null, null, count, sessionId = null, config = cfg, style = styleName, autoReview = review)
+            _message.emit(r.fold({ it.job.message ?: "已完成" }, { "生成失败：" + LlmClient.redact(it.message ?: "") }))
+        }
+    }
 
     data class Form(
         val id: String?, val name: String, val description: String, val cooldownDays: String,
@@ -57,14 +79,53 @@ class CategoryViewModel : ViewModel() {
             )
         )
         _message.emit("已保存栏目「" + name + "」")
+        com.yousheng.live.engine.command.LocalCommandParser.loadLexicon(AppGraph.db)
         onDone()
     }
 
+    /** 空库起步：放入示例栏目（示例内容包不随包自动种入，ADR 0019） */
+    fun importSample() = viewModelScope.launch {
+        com.yousheng.live.core.data.SeedData.importInto(AppGraph.db)
+        com.yousheng.live.engine.command.LocalCommandParser.loadLexicon(AppGraph.db)
+        _message.emit("已放入示例栏目（含示例方案与素材），随时可删")
+    }
+
+    /** 一句话提示（Snackbar） */
+    fun hint(text: String) { _message.tryEmit(text) }
+
+    /** 预合成：把这个栏目下可播的素材逐条合成进缓存（素材多时一次最多 60 条），播到时不用等 */
+    fun preSynth(c: Category) = viewModelScope.launch {
+        val ids = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { AppGraph.db.materialDao().byCategory(c.id).map { it.id } }
+        if (ids.isEmpty()) { _message.emit("「" + c.name + "」还没有可播的素材：先让 AI 写几条或导入"); return@launch }
+        val r = com.yousheng.live.feature.playback.PlaybackLink.send(
+            AppGraph.appCtx,
+            com.yousheng.live.engine.command.Command(com.yousheng.live.core.model.CommandAction.PRE_SYNTH, com.yousheng.live.core.model.CommandSource.UI, com.yousheng.live.core.model.ApplyMode.NOW, mapOf("ids" to ids.joinToString(","))),
+        )
+        _message.emit("「" + c.name + "」" + r.message)
+    }
+
+    /**
+     * 删除栏目 = 级联清理（用户 12-20：栏目/方案/知识都该能删，删了下面的数据也要跟着删；内置栏目同样可删）：
+     * 栏目下素材进回收站、节目方案里引用它的段一并去掉（段删光的方案删除、当前方案被删则清空选择）。
+     */
     fun delete(id: String, onDone: () -> Unit) = viewModelScope.launch {
-        val n = AppGraph.db.materialDao().countByCategory(id)
-        if (n > 0) { _message.emit("这个栏目下还有 " + n + " 条素材，先把它们移到别的栏目再删"); return@launch }
-        dao.deleteCustom(id)
-        _message.emit("已删除栏目")
+        val db = AppGraph.db
+        val n = db.materialDao().countByCategory(id)
+        if (n > 0) db.materialDao().softDeleteAll(db.materialDao().allLive().filter { it.categoryId == id }.map { it.id }, System.currentTimeMillis())
+        var plansDropped = 0; var plansTrimmed = 0
+        val removedPlans = mutableSetOf<String>()
+        for (p in db.planDao().all()) {
+            val segs = runCatching { com.yousheng.live.core.data.PlanCodec.decodeSegments(p.segmentsJson) }.getOrDefault(emptyList())
+            if (segs.none { it.categoryId == id }) continue
+            val kept = segs.filter { it.categoryId != id }
+            if (kept.isEmpty()) { db.planDao().delete(p.id); removedPlans += p.id; plansDropped++ }
+            else { db.planDao().upsert(p.copy(segmentsJson = com.yousheng.live.core.data.PlanCodec.encodeSegments(kept), updatedAt = System.currentTimeMillis())); plansTrimmed++ }
+        }
+        dao.deleteAny(id)
+        val cur = AppGraph.settings.settings.first()
+        if (cur.lastPlanId in removedPlans) AppGraph.settings.setPlan("")
+        com.yousheng.live.engine.command.LocalCommandParser.loadLexicon(db)
+        _message.emit("已删除栏目：" + n + " 条素材进了回收站" + (if (plansDropped > 0) "，" + plansDropped + " 个方案已删除" else "") + (if (plansTrimmed > 0) "，" + plansTrimmed + " 个方案去掉了这个栏目的段" else ""))
         onDone()
     }
 
@@ -72,7 +133,7 @@ class CategoryViewModel : ViewModel() {
     fun aiFill(form: Form, onFilled: (Form) -> Unit) = viewModelScope.launch {
         val cfg = AppGraph.settings.llmConfig()
         android.util.Log.i("YS/AI", "category_rule start name=" + form.name + " configured=" + cfg.isConfigured)
-        if (!cfg.isConfigured) { _message.emit("还没配置 AI：更多 → AI 设置"); return@launch }
+        if (!cfg.isConfigured) { AiMissingPrompt.show(); return@launch }
         busy.value = true
         val calls = AppGraph.db.aiCallLogDao()
         val logs = mutableListOf<com.yousheng.live.core.model.AiCallLog>()
@@ -91,6 +152,31 @@ class CategoryViewModel : ViewModel() {
         logs.forEach { calls.insert(it) }
         busy.value = false
     }
+
+    // —— 风格扩展（PRD 490）：AI 建议新栏目，用户确认后加入。2026-12-21 从 AI 创作室收敛到栏目管理 ——
+    val suggestions = MutableStateFlow<List<CreativeAssistant.CategoryDraft>>(emptyList())
+    val suggesting = MutableStateFlow(false)
+
+    fun suggest() = viewModelScope.launch {
+        val cfg = AppGraph.settings.llmConfig()
+        if (!cfg.isConfigured) { AiMissingPrompt.show(); return@launch }
+        suggesting.value = true
+        val logs = mutableListOf<com.yousheng.live.core.model.AiCallLog>()
+        CreativeAssistant(AppGraph.llmClient).suggestCategories(cfg, categories.value.map { it.name }, "") { logs += it }
+            .onSuccess { suggestions.value = it; _message.emit(if (it.isEmpty()) "模型没有给出可用的新栏目" else "建议了 " + it.size + " 个新栏目，确认后加入") }
+            .onFailure { _message.emit("建议栏目失败：" + LlmClient.redact(it.message ?: "")) }
+        logs.forEach { AppGraph.db.aiCallLogDao().insert(it) }
+        suggesting.value = false
+    }
+
+    /** 确认后才加入栏目库：builtin=false、排最后；不会自动生成素材。 */
+    fun addSuggestion(d: CreativeAssistant.CategoryDraft) = viewModelScope.launch {
+        dao.insertAll(listOf(Category(id = "cat-" + java.util.UUID.randomUUID().toString().take(8), name = d.name, description = d.description, sortOrder = 90, builtin = false, purpose = d.purpose, tone = d.tone, example = d.example, musicHint = d.music)))
+        suggestions.value = suggestions.value - d
+        _message.emit("已加入栏目「" + d.name + "」，可在编排里使用；素材需先生成")
+    }
+
+    fun dismissSuggestions() { suggestions.value = emptyList() }
 
     companion object {
         fun factory() = viewModelFactory { initializer { CategoryViewModel() } }

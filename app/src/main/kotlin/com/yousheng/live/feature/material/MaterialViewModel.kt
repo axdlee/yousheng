@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.yousheng.live.core.data.AppGraph
+import com.yousheng.live.engine.ai.AiMissingPrompt
 import com.yousheng.live.engine.ai.ContentSpec
 import com.yousheng.live.engine.ai.AiJobRunner
 import com.yousheng.live.engine.ai.LlmClient
@@ -75,7 +76,7 @@ class MaterialViewModel(private val repo: MaterialRepository) : ViewModel() {
     private val _editor = MutableStateFlow(MaterialEditorState())
     val editor: StateFlow<MaterialEditorState> = _editor.asStateFlow()
 
-    val list: StateFlow<MaterialListState> = combine(repo.observeAll(), repo.observeBlocked(), filter) { all, blocked, f -> Triple(all, blocked, f) }
+    val list: StateFlow<MaterialListState> = combine(repo.observeAllWithTrash(), repo.observeBlocked(), filter) { all, blocked, f -> Triple(all, blocked, f) }
         .mapLatest { (all, blocked, f) -> buildState(all, blocked, f) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), MaterialListState())
 
@@ -119,7 +120,7 @@ class MaterialViewModel(private val repo: MaterialRepository) : ViewModel() {
 
     private suspend fun aiConfig(): LlmConfig {
         val cfg = AppGraph.settings.llmConfig()
-        if (!cfg.isConfigured) _message.emit("还没配置 AI：更多 → AI 设置")
+        if (!cfg.isConfigured) AiMissingPrompt.show()
         return cfg
     }
 
@@ -140,6 +141,24 @@ class MaterialViewModel(private val repo: MaterialRepository) : ViewModel() {
         }
         _aiMsg.value = (if (ok > 0) "已写成 " + ok + " 条节目稿" + (if (autoReview.value) "，已入库" else "，在「未审核」里确认后开播") else "没有需要讲解的素材") +
             (if (failed.isNotEmpty()) "；" + failed.joinToString("，") else "")
+        }
+    }
+
+    /** 空库起步：放入示例内容包（通用生活内容；示例包不随包自动种入，ADR 0019） */
+    fun importSample() = viewModelScope.launch {
+        val n = com.yousheng.live.core.data.SeedData.importInto(AppGraph.db)
+        com.yousheng.live.engine.command.LocalCommandParser.loadLexicon(AppGraph.db)
+        _message.emit(if (n > 0) "已放入示例内容包：" + n + " 条素材与示例方案，随时可删" else "示例内容已都在库里了")
+    }
+
+    /** 给一个栏目直接写 count 条新内容（原创节目稿，不是改写简注）：走应用级后台作业，退出页面也继续 */
+    fun aiWriteNew(categoryId: String, count: Int, styleName: String?) = viewModelScope.launch {
+        val cfg = aiConfig(); if (!cfg.isConfigured) return@launch
+        val name = repo.categories().firstOrNull { it.id == categoryId }?.name ?: categoryId
+        AiJobRunner.submit("material-write", "写「" + name + "」新内容") {
+            _aiMsg.value = "正在后台给「" + name + "」写 " + count + " 条，每条约一分钟…"
+            val r = AppGraph.director.refresh(com.yousheng.live.core.model.GenerationMode.MANUAL, categoryId, null, null, count, sessionId = null, config = cfg, style = styleName, autoReview = autoReview.value)
+            _aiMsg.value = r.fold({ it.job.message ?: "已完成" }, { "生成失败：" + LlmClient.redact(it.message ?: "") })
         }
     }
 
@@ -262,6 +281,12 @@ class MaterialViewModel(private val repo: MaterialRepository) : ViewModel() {
     fun randomPick(n: Int): List<Material> = repo.randomPick(list.value.items.filter { it.deletedAt == null }, n, filter.value.categoryId)
 
     /** 随机抽取试听：取 n 条插播。 */
+    /** 预合成：把所选素材的语音提前合进缓存，播到时不用等（服务返回排队结果，完成后再提示） */
+    fun preSynth(ids: List<String>) = viewModelScope.launch {
+        if (ids.isEmpty()) return@launch
+        _message.emit(PlaybackLink.send(AppGraph.appCtx, Command(CommandAction.PRE_SYNTH, CommandSource.UI, ApplyMode.NOW, mapOf("ids" to ids.joinToString(",")))).message)
+    }
+
     fun randomPreview(n: Int) = viewModelScope.launch {
         val picked = randomPick(n)
         if (picked.isEmpty()) { _message.emit("当前筛选下没有可抽取的素材"); return@launch }

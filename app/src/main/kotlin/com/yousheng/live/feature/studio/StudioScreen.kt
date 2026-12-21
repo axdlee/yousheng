@@ -47,8 +47,6 @@ import com.yousheng.live.core.model.GenerationJob
 import com.yousheng.live.core.model.GenerationMode
 import com.yousheng.live.core.model.Material
 import com.yousheng.live.core.model.ProductionStatus
-import com.yousheng.live.core.model.ProgramSegment
-import com.yousheng.live.core.model.SegmentUnit
 import com.yousheng.live.feature.plan.DropdownField
 import com.yousheng.live.feature.plan.InField
 import com.yousheng.live.feature.plan.TextAction
@@ -64,6 +62,7 @@ import com.yousheng.live.ui.components.YsIconButton
 import com.yousheng.live.ui.components.YsPill
 import com.yousheng.live.ui.components.YsPrimaryButton
 import com.yousheng.live.ui.components.YsRows
+import com.yousheng.live.ui.components.YsRow
 import com.yousheng.live.ui.components.YsScaffold
 import com.yousheng.live.ui.components.YsSecondaryButton
 import com.yousheng.live.ui.theme.YsSerif
@@ -78,22 +77,25 @@ import java.util.Locale
 
 private val MODE_LABELS = listOf(GenerationMode.MANUAL to "自定义", GenerationMode.THEME to "换个主题", GenerationMode.FRESH to "今日全新", GenerationMode.LIGHT to "轻量焕新")
 
-/** AI 创作室（F-12/F-13/F-14）：五张功能卡 + 生成任务 / 待审核 / 最近调用三组列表。 */
+/** AI 创作室（F-12/F-13/F-14）：生成内容 + 作品故事 + 生成任务 / 待审核 / 最近调用；2026-12-21 起其它 AI 入口回到各自页面（方案/素材/栏目）。 */
 @Composable
-fun StudioScreen(onBack: () -> Unit, onOpenSettings: () -> Unit, vm: StudioViewModel = viewModel(factory = StudioViewModel.factory())) {
+fun StudioScreen(
+    onBack: () -> Unit, onOpenSettings: () -> Unit,
+    onOpenPlans: () -> Unit = {}, onOpenMaterials: () -> Unit = {}, onOpenCategories: () -> Unit = {},
+    vm: StudioViewModel = viewModel(factory = StudioViewModel.factory()),
+) {
     val jobs by vm.jobs.collectAsStateWithLifecycle()
+    val jobTotal by vm.jobTotal.collectAsStateWithLifecycle()
     val unreviewed by vm.unreviewed.collectAsStateWithLifecycle()
     val categories by vm.categories.collectAsStateWithLifecycle()
     val configured by vm.configured.collectAsStateWithLifecycle()
     val autoReview by vm.autoReview.collectAsStateWithLifecycle()
     val callLog by vm.callLog.collectAsStateWithLifecycle()
+    val callTotal by vm.callTotal.collectAsStateWithLifecycle()
     val todayTokens by vm.todayTokens.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
-    val draft by vm.planDraft.collectAsStateWithLifecycle()
-    val catDrafts by vm.categoryDrafts.collectAsStateWithLifecycle()
     val story by vm.workStory.collectAsStateWithLifecycle()
     val today by vm.todayTheme.collectAsStateWithLifecycle()
-    val styles by vm.styles.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(Unit) { vm.message.collect { snackbar.showSnackbar(it) } }
 
@@ -105,7 +107,6 @@ fun StudioScreen(onBack: () -> Unit, onOpenSettings: () -> Unit, vm: StudioViewM
     var count by rememberSaveable { mutableStateOf("3") }
     var style by rememberSaveable { mutableStateOf("") }
     var selected by remember { mutableStateOf(setOf<String>()) }
-    var rewriteCount by rememberSaveable { mutableStateOf("5") }
 
     YsScaffold(
         title = "AI 创作室",
@@ -151,73 +152,14 @@ fun StudioScreen(onBack: () -> Unit, onOpenSettings: () -> Unit, vm: StudioViewM
                 }
             }
             item {
-                // 解读式改写（用户 2026-12-19 方向调整）：不是朗读，让 AI 像解读主播一样讲现有的原创/导入素材
+                // 2026-12-21 收敛：创作室只留「生成内容 / 作品故事 / 任务与审核」；其它 AI 能力在各自的页面里（就地、离数据更近）
                 YsCard {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("解读式改写", style = YsCardTitleStyle(), modifier = Modifier.weight(1f))
-                        YsHelpTip("沿用上方栏目与风格，把还没解读过的素材逐条写成解读式播讲稿（开场拉人、联系生活、关键句嵌入、情感与断句标注）；产物为新素材，审核后进素材池，原作保留。")
-                    }
-                    if (styles.isNotEmpty()) {
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            styles.take(4).forEach { s -> YsPill(s, style == s, { style = if (style == s) "" else s }) }
-                        }
-                    } else Text("还没有解读风格：到「主播知识库 → 解读风格」添加，或先用默认栏目策略", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Bottom) {
-                        InField("改写条数", Modifier.weight(1f)) { YsField(value = rewriteCount, onValueChange = { rewriteCount = it.filter(Char::isDigit).take(2) }, placeholder = "") }
-                        YsPrimaryButton(if (busy) "处理中…" else "开始改写", { vm.rewrite(categoryId, rewriteCount.toIntOrNull() ?: 5, style) }, enabled = !busy && configured && categoryId.isNotBlank(), modifier = Modifier.weight(1f))
-                    }
-                }
-            }
-            item {
-                YsCard {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("生成方案", style = YsCardTitleStyle(), modifier = Modifier.weight(1f))
-                        YsHelpTip("按上方的主题 / 目标编排一组栏目，生成草案；保存后才进方案库")
-                    }
-                    YsPrimaryButton("生成方案草案", { vm.generatePlan(theme, goal) }, enabled = !busy && configured)
-                    draft?.let { d ->
-                        Column(Modifier.fillMaxWidth().startBar(GoldPrimary).padding(start = 14.dp, top = 6.dp)) {
-                            Text("「" + d.name + "」", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium))
-                            Text(d.description, style = MaterialTheme.typography.bodySmall.copy(lineHeight = 22.sp), color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
-                            d.segments.forEachIndexed { i, seg ->
-                                val catName = categories.firstOrNull { it.id == seg.categoryId }?.name ?: seg.categoryId
-                                Column(Modifier.padding(vertical = 8.dp)) {
-                                    Text((i + 1).toString() + ". " + catName, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium))
-                                    Text(segmentSummary(seg), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp))
-                                }
-                                if (i < d.segments.lastIndex) HorizontalDivider(color = LineSubtle)
-                            }
-                            Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                YsSecondaryButton("保存到方案库", { vm.savePlan() }, modifier = Modifier.weight(1f), fill = true)
-                                YsSecondaryButton("丢弃", { vm.discardPlan() }, modifier = Modifier.weight(1f), fill = true)
-                            }
-                        }
-                    }
-                }
-            }
-            item {
-                // 风格扩展：AI 建议新栏目，主播确认后加入栏目库
-                YsCard {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("风格扩展", style = YsCardTitleStyle(), modifier = Modifier.weight(1f))
-                        YsHelpTip("AI 参考已有栏目与主题建议 3 个新栏目；确认后才加入栏目库，不会自动生成内容")
-                    }
-                    YsPrimaryButton("建议新栏目", { vm.suggestCategories(theme) }, enabled = !busy && configured)
-                    catDrafts.forEach { d ->
-                        Row(Modifier.fillMaxWidth().startBar(LineSubtle).padding(start = 14.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.Bottom) {
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    buildAnnotatedString {
-                                        append(d.name)
-                                        withStyle(SpanStyle(color = GoldPrimary, fontSize = 12.sp)) { append(" · " + d.style) }
-                                    },
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                )
-                                Text(d.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp, end = 8.dp))
-                            }
-                            TextAction("加入栏目", { vm.addCategory(d) })
-                        }
-                    }
+                    Text("更多 AI 能力，在各自的页面", style = YsCardTitleStyle())
+                    YsRow(title = "一句话创建节目", subtitle = "方案页 · 说一句想播什么，生成整档方案", onClick = onOpenPlans)
+                    HorizontalDivider(color = LineSubtle)
+                    YsRow(title = "AI 写成节目稿", subtitle = "素材页 · 整库或单条，按栏目与风格写成解读稿", onClick = onOpenMaterials)
+                    HorizontalDivider(color = LineSubtle)
+                    YsRow(title = "AI 建议新栏目", subtitle = "栏目管理 · 按主播档案提新栏目，确认后加入", onClick = onOpenCategories)
                 }
             }
             item {
@@ -248,6 +190,11 @@ fun StudioScreen(onBack: () -> Unit, onOpenSettings: () -> Unit, vm: StudioViewM
                         JobRow(j, onCancel = { vm.cancel(j.id) }, onRetry = { vm.retry(j.id) })
                         if (i < jobs.lastIndex) HorizontalDivider(color = LineSubtle)
                     }
+                }
+            }
+            if (jobs.isNotEmpty() && jobs.size < jobTotal) item {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                    TextAction("加载更多（还有 " + (jobTotal - jobs.size) + " 条）", { vm.loadMoreJobs() })
                 }
             }
 
@@ -290,15 +237,17 @@ fun StudioScreen(onBack: () -> Unit, onOpenSettings: () -> Unit, vm: StudioViewM
                     }
                 }
             }
+            if (callLog.isNotEmpty() && callLog.size < callTotal) item {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                    TextAction("加载更多（还有 " + (callTotal - callLog.size) + " 条）", { vm.loadMoreCalls() })
+                }
+            }
         }
     }
 }
 
 /** 设计稿 .draft / .sug：左侧 2dp 竖线的引用块。 */
 private fun Modifier.startBar(color: Color): Modifier = drawBehind { drawRect(color, size = Size(2.dp.toPx(), size.height)) }
-
-private fun segmentSummary(seg: ProgramSegment): String =
-    (if (seg.unit == SegmentUnit.MINUTES) seg.value.toString() + " 分钟" else seg.value.toString() + " 条") + (if (seg.gapSeconds > 0) " · 间隔 " + seg.gapSeconds + " 秒" else "")
 
 @Composable
 private fun ModePills(mode: String, onPick: (String) -> Unit) {

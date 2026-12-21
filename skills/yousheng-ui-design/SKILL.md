@@ -41,7 +41,7 @@ description: 有声小筑（YouSheng）的 UI 设计规范与 Compose 实现约�
 ## 首页信息层级（F-18，照 `design/home.html`）
 品牌页头「有声小筑」+ 时段问候（早上好/中午好/下午好/晚上好/夜深了 + 「，今天想怎么播」）→ **「小品」卡**（2026-12-19 二稿，不再用径向光晕/出血插画：Surface 实色 + 1px 发丝边 + YsShape.Media 20dp；头部 Row = 96dp 纸灯封面（hero_lantern 取右上主体，ContentScale.Crop/TopEnd，金线 35% 收边）+ 右列 [状态胶囊 待命/播讲中/合成中/已暂停/人工接管中/只听音乐/留白/已结束 + 方案名 labelSmall] [宋体标题 headlineSmall #F2EFE9，待命「点灯，开始播讲」] [meta = 作者·栏目 · 「第 x/y 段」 · 音色名，bodySmall #B9B2A6]；状态行只在不同于标题/副标题/恢复提示时出现（#E8D9B8）；3dp 金进度线 + 11dp 金点（ProgressTrack）+ 时间；控制行 SpaceAround：46dp 幽灵钮 下一条 / **68dp 实心金灯钮**（#F1D7A2→#D2AE69→#9A7739 径向 + 内高光，图标 26dp 墨色，播放/暂停/开始/继续）/ 46dp 幽灵钮 停止）→ 快捷胶囊行（只听音乐 5 分钟 / 留白 5 分钟 / 下一条 / 收藏 / 不再播放）→ 对我说（YsField + 「执行」）→ 音量卡（人声 / 底乐）→ 自动补货卡（开关 + 库存/引擎/音色）→ 方案芯片 → 手作阶段芯片 → 救场卡（救场一句 / 话题卡）→ 主音色 / 对话第二音色芯片。
 - 文字规则：待命时大卡标题「点灯，开始播讲」；有未正常结束的会话时大卡底部提示「上次播讲未正常结束，点「开始」从上次位置继续」。
-- 空态一律用 `YsEmptyGuide`（图标底 + 标题 + 一句说明 + 最多两个按钮），不要只放一行「暂无数据」；「更多」页三组：内容（AI 创作室 / 主播知识库 / 播放历史 / 音乐中心）/ 直播（主播设定 / 音色管理 / 语音控制 / 智能偏好 / 遥控）/ 设置（AI 设置 / 运行诊断 / 数据管理 / 阶段 00 探针），与 more.html 同步。
+- 空态一律用 `YsEmptyGuide`（图标底 + 标题 + 一句说明 + 最多两个按钮），不要只放一行「暂无数据」；「更多」页三组：内容（AI 创作室 / 主播知识库 / 播放历史 / 音乐中心）/ 直播（主播设定 / 音色管理 / 语音控制 / 智能偏好 / 遥控）/ 设置（AI 设置 / 运行诊断 / 数据管理 / 使用引导；「阶段 00 探针」只在 debug 包含 `BuildConfig.DEBUG`，release 设置组 4 格），与 more.html 同步。
 - 系统媒体卡片/锁屏封面：所有 MediaItem 的 MediaMetadata 带 `setArtworkUri(android.resource://<pkg>/<R.drawable.ys_media_art>)`（512² 纸灯封面，背景纯 #0E0E10，GPT Image 生成后用 runtime python 压平背景）；标题 = 素材标题，artist = 「有声小筑 · 栏目 · 音色」。
 - 自动化定位依赖的 contentDescription / text：`开始` / `继续` / `暂停`（灯钮）、`下一条`、`停止`、`返回`、底部 `陪伴`/`方案`/`素材`/`更多`、「更多」页各入口名（`AI 创作室`/`主播知识库`/`音色管理`/`语音控制`…）；改文案要同步 `docs/testing/真机验证清单.md`。
 
@@ -116,3 +116,17 @@ description: 有声小筑（YouSheng）的 UI 设计规范与 Compose 实现约�
 - 位置：「云端 TTS」卡之后、「浮窗权限」之前。YsSwitchRow（内置规则 · 共 N 条）→ 用户规则列表（每行 原文 → 同音字 + 右侧「删除」TextAction）→ 两个 YsField（原文 / 同音字）+ YsPrimaryButton「添加」→ 试听区：YsField 默认「房间很干燥，他慢慢地走着，觉得轻松多了。」+ 显示「送 TTS：…」或「没有需要替换的地方」+ YsSecondaryButton「试听」。说明走 YsHelpTip。
 - 播讲引擎卡的本地模型状态行在释放期间显示「内置模型释放中 N% · 文件名」，完成后「本地模型就绪 · <dir>（安装包内置）」（ADR 0016）。
 
+
+## 首启、栏目与克隆面板（2026-12-20，ADR 0019）
+- 引导 AI / 档案步：操作按钮放 `YsScaffold.bottomBar` 的 `StepActionBar`（Surface + navigationBarsPadding + imePadding），服务商胶囊默认只露前 4 家 +「更多服务商」soft 胶囊；正文里不再放按钮。
+- 栏目列表每行 `YsRow` 下方用 `FlowRow` 放四个纯文字 `RowAction`（Text bodyMedium SemiBold，金 / 删除用 Danger，clickable + padding 12dp）；**不要用 TextButton**——最小触控尺寸会把第四个挤到第二行。删除走 AlertDialog（删除 error 色）。
+- `YsEmptyGuide` 用于空库 / 空栏目 / 空方案：主按钮按是否配好 AI 分流（配好 → AI 一键建节目；没配 → 去 AI 设置），副按钮「放入示例内容」。
+- 克隆面板 `CloneSheet`：目标芯片 Row「本地 ZipVoice / CosyVoice2 / MOSS-TTSD」（录/传中禁用；云端目标未配 Key 显示「去填 Key」）；「借一个云端的声音」只在本地目标显示；云端目标参考文本 placeholder 不带「当前模型不支持英文」。
+- `CloudTtsSheet`（ModalBottomSheet）：Key 用 `YsField(password = true)`（dump 显示圆点），模型胶囊 / 预设音色胶囊 / 拉取克隆音色 / 试听一句 / 清除 Key；四处入口：AI 设置「播讲声音」、语音控制、音色管理、引导完成页。
+- 定位文案：更多「栏目管理」、素材页「栏目」/「管理栏目」/「AI 写新内容」、栏目行「AI 写稿 / 合成语音 / 看素材 / 删除」、首页「AI 一键建节目 / 放入示例内容」、引导「先跳过 / 就用这个，下一步 / 手动填写」。
+
+## 记录型长列表分页（2026-12-21）
+- `core/data/LimitPager.kt`：`LimitPager(pageSize, initialPages = 1)`，`flow { limit -> dao.observeRecent(limit) }`；`more()` 把 LIMIT 调大一页重查（**不用 OFFSET**：新记录插到最前时不会重复或漏行），`pages: StateFlow<Int>`。
+- VM 写法：`private val pager = LimitPager(30)`；`val list = pager.flow { dao.observeRecent(it) }…`；`val total = dao.observeCount()…`；`fun loadMore() = pager.more()`。
+- UI：列表末尾 `if (list.isNotEmpty() && list.size < total) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) { TextAction("加载更多（还有 " + (total - list.size) + " 条）") { vm.loadMore() } }`；会话时间轴是本地 state 先显 40 条 + 「显示更多（还有 N 条）」。
+- 现用：创作室 生成任务 30/页、最近调用 30/页；AI 设置 最近调用 30/页；播放历史 60 场/页。汇总数字别拿已加载列表算（今日 token 用 `observeTokensSince` 的 SUM 查询）。

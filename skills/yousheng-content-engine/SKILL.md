@@ -87,3 +87,19 @@ description: 有声小筑的素材生成与内容引擎：Mac 端 chinese-poetry
 - 稿子会被缓存反复播出，所以：提示词禁止具体钟点/日期/相对时间；`TimeMention.soften` 生成后抹掉「下午三点多，」这类句首钟点（body 必须含时段词才抹，「三点建议」不误伤）；调度时 `TimeMention.mismatches` 把时段不符（DAY 5–13 / AFTERNOON 13–18 / NIGHT）的稿排后但不停播，缓存键不变。
 - 截断 JSON：`LlmClient.JsonSalvage` 保留完整 item 闭合括号；模型自报 length/max_tokens 且无可救 → max_tokens 翻倍重试（≤32000）；模型自报 stop 却没闭合不重试；失败全文落盘 `files/ai-failures/<时间>-<purpose>.txt`（`LlmFailureSink.dump`，YouShengApp 设置）。严格解析仍失败则逐条宽松恢复。
 - 新栏目规则/风格/档案只影响写稿，不影响缓存；改稿子、改语速、改读法规则版本才作废缓存。
+
+
+## 首启去种子化与栏目可管理（2026-12-20，ADR 0019）
+- `SeedData` 不再自动入库：`AppGraph.ensureSeeded` → `SamplePackUpgrade.cleanupLegacySeeds`（一次性：seed- 素材软删进回收站、builtin/旧 id 方案删除、剩余方案未引用的内置栏目删除、当前方案被删清空、`sampleUpgradeDone=true`）。示例内容只在首页空库「放入示例内容」/ 栏目页空态「放入示例栏目」/ 方案页空态「导入示例方案」时导入，三处都 `SeedData.importInto + LocalCommandParser.loadLexicon`。
+- 本地指令引擎词表从库读：`LocalCommandParser.loadLexicon(db)`（`dbPlans`/`dbCats` 优先，SeedData 兜底），`MainActivity.onResume` 刷新；改方案/栏目名后不用重启。
+- 栏目删除级联（`CategoryViewModel.delete`）：素材 `softDeleteAll` 进回收站 → 遍历方案 `PlanCodec.decodeSegments` 去掉该栏目段，段删光就删方案 → `categoryDao.deleteAny`（内置也可删）→ 当前方案被删 `setPlan("")` → 提示「N 条素材进了回收站，M 个方案已删除，K 个方案去掉了这个栏目的段」。
+- 单栏目 AI 写稿：`CategoryViewModel.aiWrite(c, n, style)` 与 `MaterialViewModel.aiWriteNew(categoryId, n, style)` 都 `AiJobRunner.submit` + `ContentDirector.refresh(MANUAL, categoryId, null, null, n, config, style, autoReview)`，退出页面不中断。
+- 预合成 `CommandAction.PRE_SYNTH`（仅 UI）：`PlaybackControl.preSynthesize(ids)` → `startPreSynth()` 队列 ≤60 条、已有缓存跳过、PTT 按住等、过热且本地优先暂停，结果 `PlaybackLink.emitResult("presynth:…")`；预合成进行中 `preSynthing` 计入 `live()`，否则待命态会被判死。
+- 引导：`OnboardingRoute(start)` 可跳到 INIT 步重跑；`finish()` 不再放示例包；INIT 产物 `autoReview=true` 直接入库；首页 `libraryEmpty` 即显示引导卡。
+
+## AI 就近接入与创作室收敛（2026-12-21）
+- 创作室 `StudioScreen` 只留：生成内容 + 「更多 AI 能力」三行链接（一句话创建节目→`PlanListRoute` / AI 写成节目稿→`MaterialListRoute` / AI 建议新栏目→`CategoryListRoute`）+ 作品故事；不要再往创作室加 改写/生成方案/风格扩展 卡。
+- 栏目管理页头「AI 建议」：`CategoryViewModel.suggest()` → `CreativeAssistant.suggestCategories` → `suggestions` 卡逐条「加入栏目」（`Category(id = cat-uuid8, sortOrder = 90, builtin = false, purpose/tone/example/musicHint 来自 CategoryDraft)`）。
+- 知识库「一句话口述 → AI 帮我写成一条知识」：`KnowledgeViewModel.draftKnowledge`（purpose `knowledge_draft`，回填 title/content/category，保存才入库）。
+- **新增任何 AI 入口都要 `onCall = { logs += it }` 收集 `AiCallLog` 并在 finally 里 insert**，否则不进「最近调用」和今日 token 用量。
+- 方案编辑器页顶「一句话重排这份方案」（PlanViewModel.rearrange，可撤销/保存）；mock-llm.py 已有 suggest_categories / knowledge_draft 分支。

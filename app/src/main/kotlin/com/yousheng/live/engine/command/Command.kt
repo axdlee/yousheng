@@ -70,6 +70,10 @@ interface PlaybackControl {
     suspend fun previewVoice(voiceId: String, text: String, force: Boolean): Pair<CommandStatus, String>
     /** 素材试听：合成（走缓存）后用试听播放器放，不进直播队列、不计播放次数；播讲中先暂停、试完自动继续 */
     suspend fun previewMaterial(materialId: String): Pair<CommandStatus, String> = CommandStatus.FAILED to "当前版本不支持素材试听"
+    /** 预合成：把素材的语音提前合成进缓存（不播、不进队列）；返回 (状态, 文案)，通常先返回排队。 */
+    suspend fun preSynthesize(ids: List<String>): Pair<CommandStatus, String> = CommandStatus.FAILED to "当前版本不支持预合成"
+    /** 云端音色表变了（音色管理页克隆 / 删除）：播放服务下次用云端引擎时重新拉 voice/list */
+    suspend fun invalidateCloudVoices() {}
     /** 有 AFTER_ITEM 命令在排队：若当前只是音乐/留白填充段，立刻结束它让命令生效（播讲条目照常等边界）。 */
     fun afterItemQueued() {}
     fun aiRatio(): Float

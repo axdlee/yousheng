@@ -7,6 +7,8 @@ import com.yousheng.live.engine.ai.LlmConfig
 import com.yousheng.live.engine.ai.LlmException
 import com.yousheng.live.engine.ai.LlmProtocol
 import com.yousheng.live.engine.ai.JsonSalvage
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
@@ -209,5 +211,61 @@ class LlmClientTest {
         val t = Scripted(mutableListOf(finished("""{"items":[{"title":"a","text":"甲"},{"title":"b"""", "stop")))
         assertEquals(1, JsonSalvage.countItems(LlmClient(t, 1).chatJson(cfg, "s", "u", "p")))
         assertEquals(1, t.calls.size)
+    }
+
+    // 每日 token 上限（PRD F-12 / T06）：达到上限不再发起请求；连接测试传 Long.MAX_VALUE 跳过
+    @Test fun dailyTokenLimit_blocksWhenExhausted() = runBlocking {
+        val t = Scripted(mutableListOf(ok("不该被调用")))
+        val c = LlmClient(t, 1)
+        c.usedToday = { 500L }
+        try { c.chat(cfg.copy(dailyTokenLimit = 400), listOf("user" to "hi"), "generate:cat"); fail("should throw") } catch (e: LlmException) {
+            assertTrue(e.message!!.contains("今日 AI 用量已达上限"))
+            assertFalse(e.retryable)
+        }
+        assertEquals(0, t.calls.size)
+    }
+
+    @Test fun dailyTokenLimit_allowsUnderLimitAndSkipsForConnectionTest() = runBlocking {
+        val t = Scripted(mutableListOf(ok("好"), ok("收到")))
+        val c = LlmClient(t, 1)
+        c.usedToday = { 100L }
+        c.chat(cfg.copy(dailyTokenLimit = 400), listOf("user" to "hi"), "generate:cat")
+        c.usedToday = { 9_999_999L }
+        c.chat(cfg.copy(dailyTokenLimit = Long.MAX_VALUE), listOf("user" to "hi"), "connection_test")
+        assertEquals(2, t.calls.size)
+    }
+
+    // 并发（PRD F-12）：concurrency=2 时 4 个并发请求最多同时 2 个
+    @Test fun concurrencyLimit_capsInFlightRequests() = runBlocking {
+        val active = java.util.concurrent.atomic.AtomicInteger(0)
+        val peak = java.util.concurrent.atomic.AtomicInteger(0)
+        val transport = object : HttpTransport {
+            override fun post(url: String, headers: Map<String, String>, body: String, timeoutMs: Int): HttpTransport.Response {
+                val n = active.incrementAndGet()
+                peak.accumulateAndGet(n) { a, b -> maxOf(a, b) }
+                Thread.sleep(120)
+                active.decrementAndGet()
+                return HttpTransport.Response(200, """{"model":"main","choices":[{"message":{"role":"assistant","content":"好"}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}""")
+            }
+        }
+        val c = LlmClient(transport, 1)
+        val one = cfg.copy(concurrency = 2)
+        coroutineScope {
+            val jobs = (1..4).map { async(kotlinx.coroutines.Dispatchers.IO) { c.chat(one, listOf("user" to "hi"), "generate:cat") } }
+            jobs.forEach { it.await() }
+        }
+        assertTrue("peak=" + peak.get(), peak.get() <= 2)
+        assertEquals(2, peak.get())
+    }
+
+    // 轻量模型：短任务走 lightModel，节目稿生成仍用主模型
+    @Test fun lightModel_usedForLightPurposesOnly() = runBlocking {
+        val t = Scripted(mutableListOf(ok("{}"), ok("{}")))
+        val c = LlmClient(t, 1)
+        val c2 = cfg.copy(lightModel = "flash-lite")
+        c.chat(c2, listOf("user" to "hi"), "today_theme")
+        c.chat(c2, listOf("user" to "hi"), "generate:cat-1")
+        assertTrue(t.calls[0].second.contains("\"model\":\"flash-lite\""))
+        assertTrue(t.calls[1].second.contains("\"model\":\"main\""))
     }
 }

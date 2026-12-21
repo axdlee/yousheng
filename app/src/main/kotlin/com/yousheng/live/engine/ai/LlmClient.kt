@@ -3,6 +3,10 @@ package com.yousheng.live.engine.ai
 import com.yousheng.live.core.model.AiCallLog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -39,8 +43,10 @@ data class LlmConfig(
     val fallbackModel: String = "",
     val apiKey: String = "",
     val temperature: Float = 0.7f,
-    val maxOutputTokens: Int = 2048,
-    val timeoutSec: Int = 60,
+    /** 2026-12-20 用户要求：默认 ≥20480（长稿/多条批量不被 max_tokens 截断） */
+    val maxOutputTokens: Int = 20480,
+    /** 2026-12-20 用户要求：默认 ≥120 s（云端长稿生成常超 60 s） */
+    val timeoutSec: Int = 120,
     val concurrency: Int = 1,
     val dailyTokenLimit: Long = 200_000,
 ) {
@@ -103,6 +109,35 @@ class UrlHttpTransport : HttpTransport {
 class LlmClient(private val transport: HttpTransport = UrlHttpTransport(), private val backoffBaseMs: Long = 1000L) {
     private val json = Json { ignoreUnknownKeys = true }
 
+    /** 今日已用 token 查询：AppGraph 启动时接到 AiCallLogDao.tokensSince；JVM 单测不设置 = 不设预算闸门。 */
+    @Volatile var usedToday: (suspend () -> Long)? = null
+
+    /** 并发闸门：按 LlmConfig.concurrency（1–8）限制同时进行的云端请求数，改了并发数下一次调用立即生效。 */
+    private val gateLock = Mutex()
+    private var gate = Semaphore(1)
+    private var gatePermits = 1
+
+    private suspend fun <T> gated(config: LlmConfig, block: suspend () -> T): T {
+        val n = config.concurrency.coerceIn(1, 8)
+        val sem = gateLock.withLock {
+            if (n != gatePermits) { gatePermits = n; gate = Semaphore(n) }
+            gate
+        }
+        return sem.withPermit { block() }
+    }
+
+    /** 每日 token 上限（PRD F-12 / T06）：达到上限后不再发起新的生成请求；连接测试传 Long.MAX_VALUE 跳过。 */
+    private suspend fun checkBudget(config: LlmConfig, purpose: String) {
+        val limit = config.dailyTokenLimit
+        val query = usedToday ?: return
+        if (limit <= 0L || limit == Long.MAX_VALUE) return
+        val used = runCatching { query() }.getOrNull() ?: return
+        if (used >= limit) {
+            AiLog.log("$purpose blocked: daily token limit reached used=$used limit=$limit")
+            throw LlmException("今日 AI 用量已达上限（" + used + " / " + limit + " tokens）。到「AI 设置」调高每日 token 上限，或明天再用。", retryable = false)
+        }
+    }
+
     suspend fun chat(
         config: LlmConfig,
         messages: List<Pair<String, String>>,
@@ -113,7 +148,10 @@ class LlmClient(private val transport: HttpTransport = UrlHttpTransport(), priva
     ): LlmReply {
         // 统一等待态：每次云端调用登记到 AiActivity，UI 据此显示「AI 正在工作」
         val op = AiActivity.begin(purpose)
-        try { return chatRaw(config, messages, purpose, model, maxOutputTokens, onCall) } finally { AiActivity.end(op) }
+        try {
+            checkBudget(config, purpose)
+            return gated(config) { chatRaw(config, messages, purpose, model, maxOutputTokens, onCall) }
+        } finally { AiActivity.end(op) }
     }
 
     private suspend fun chatRaw(
@@ -124,7 +162,9 @@ class LlmClient(private val transport: HttpTransport = UrlHttpTransport(), priva
         maxOutputTokens: Int? = null,
         onCall: (AiCallLog) -> Unit = {},
     ): LlmReply = withContext(Dispatchers.IO) {
-        var useModel = model?.takeIf { it.isNotBlank() } ?: config.model
+        // 轻量模型（AI 设置可选）：只接短任务（选题/栏目规则/档案整理等）；节目稿生成、改写等重任务始终用主模型
+        var useModel = model?.takeIf { it.isNotBlank() }
+            ?: if (purpose in LIGHT_PURPOSES && config.lightModel.isNotBlank()) config.lightModel else config.model
         var maxTokens = maxOutputTokens ?: config.maxOutputTokens
         var attempt = 0
         var reply: LlmReply? = null
@@ -221,6 +261,7 @@ class LlmClient(private val transport: HttpTransport = UrlHttpTransport(), priva
         val resp = try {
             transport.postStream(config.endpoint(), headers, body, CONNECT_TIMEOUT_MS, STALL_TIMEOUT_MS) { line -> acc.onLine(line) }
         } catch (e: IOException) {
+            if (isCleartextBlocked(e)) throw LlmException(CLEARTEXT_HINT, retryable = false)
             throw LlmException("网络错误：" + redact(e.message) + (if (acc.started) "（已收到 " + acc.chars + " 字后中断）" else ""), retryable = true)
         }
         if (resp.code !in 200..299) {
@@ -281,6 +322,7 @@ class LlmClient(private val transport: HttpTransport = UrlHttpTransport(), priva
         val resp = try {
             transport.get(url, headers, config.timeoutSec.coerceAtLeast(10) * 1000)
         } catch (e: IOException) {
+            if (isCleartextBlocked(e)) throw LlmException(CLEARTEXT_HINT, retryable = false)
             throw LlmException("网络错误：" + redact(e.message), retryable = true)
         }
         if (resp.code !in 200..299) {
@@ -340,8 +382,15 @@ class LlmClient(private val transport: HttpTransport = UrlHttpTransport(), priva
         const val CONNECT_TIMEOUT_MS = 20_000
         const val STALL_TIMEOUT_MS = 90_000
 
+        /** 适用「轻量模型」的短任务 purpose（见 LlmClient.chatRaw） */
+        val LIGHT_PURPOSES = setOf("today_theme", "category_rule", "suggest_categories", "work_story", "profile_draft", "profile_styles", "profile_knowledge")
+
         /** 错误信息脱敏：去掉可能的 Bearer 令牌与 sk- 开头的 Key。 */
         fun redact(s: String?): String = (s ?: "").replace(Regex("Bearer [A-Za-z0-9._-]+"), "Bearer ***").replace(Regex("sk-[A-Za-z0-9_-]{4,}"), "sk-***").take(200)
+
+        /** Android 9+ 默认禁明文 HTTP：填了局域网 http:// 地址时给可懂的提示（本机 127.0.0.1 / localhost 在白名单里不受影响）。 */
+        const val CLEARTEXT_HINT = "系统禁止明文 HTTP 连接（CLEARTEXT）：请把 Base URL 改成 https:// 地址；仅本机 127.0.0.1 / localhost 允许 http://"
+        fun isCleartextBlocked(e: Throwable): Boolean = (e.message ?: "").contains("CLEARTEXT", ignoreCase = true)
     }
 }
 

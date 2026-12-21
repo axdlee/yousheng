@@ -84,7 +84,7 @@ class LocalCommandParserTest {
         // 无分隔符多句：控制类 + 其他 → 立即按顺序执行
         assertEquals(listOf(CommandAction.SKIP_ITEM, CommandAction.SET_VOLUME), one("换话题音乐小一点").commands.map { it.action })
         // 全部可组合 → 当前条结束后的 PLAN_PATCH
-        val patch = one("少讲一点诗词多讲一些葫芦知识").commands.single()
+        val patch = one("少讲一点诗词多讲一些小常识").commands.single()
         assertEquals(CommandAction.PLAN_PATCH, patch.action)
         assertTrue(patch.args["commands"]!!.contains("\"delta\":\"-1\"") && patch.args["commands"]!!.contains("\"delta\":\"+1\""))
         assertEquals(CommandAction.PLAN_PATCH, one("换成开心茶馆接着讲三条冷笑话").commands.single().action)
@@ -125,12 +125,12 @@ class LocalCommandParserTest {
     }
 
     @Test fun adjustWeights_planPatch() {
-        val o = one("多讲一些葫芦的知识，少一点诗词")
+        val o = one("多讲一些生活小知识，少一点诗词")
         val patch = o.commands.single()
         assertEquals(CommandAction.PLAN_PATCH, patch.action)
         assertEquals(ApplyMode.AFTER_ITEM, patch.applyMode)
         val json = patch.args["commands"]!!
-        assertTrue(json, json.contains("\"action\":\"ADJUST_PLAN\"") && json.contains("\"categoryId\":\"gourd-craft\"") && json.contains("\"delta\":\"+1\""))
+        assertTrue(json, json.contains("\"action\":\"ADJUST_PLAN\"") && json.contains("\"categoryId\":\"craft\"") && json.contains("\"delta\":\"+1\""))
         assertTrue(json, json.contains("\"categoryId\":\"poetry\"") && json.contains("\"delta\":\"-1\""))
     }
 
@@ -191,7 +191,7 @@ class LocalCommandParserTest {
             "声音小一点" to CommandAction.SET_VOLUME,
             "暂停一下" to CommandAction.PAUSE,
             "换一个话题" to CommandAction.SKIP_ITEM,
-            "今天的葫芦知识" to CommandAction.INSERT_SEGMENT,
+            "今天的小常识" to CommandAction.INSERT_SEGMENT,
             "继续播放" to CommandAction.RESUME,
         )
         expect.forEach { (text, action) ->

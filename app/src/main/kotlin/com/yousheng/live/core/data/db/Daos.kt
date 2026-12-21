@@ -42,6 +42,7 @@ interface CategoryDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun upsert(item: Category)
     /** 只允许删除自定义栏目；内置栏目保留 */
     @Query("DELETE FROM categories WHERE id = :id AND builtin = 0") suspend fun deleteCustom(id: String)
+    @Query("DELETE FROM categories WHERE id = :id") suspend fun deleteAny(id: String)
 }
 
 
@@ -81,6 +82,10 @@ interface MaterialDao {
     // ---- 阶段 02 素材库（F-10）：组合筛选在内存里做，这里只提供全量读写与精确去重 ----
     @Query("SELECT * FROM materials WHERE deletedAt IS NULL ORDER BY createdAt DESC, id")
     fun observeAllLive(): Flow<List<Material>>
+
+    /** 含回收站（deletedAt != null）：素材页「回收站」视图与计数用（observeAllLive 会把回收站过滤成空） */
+    @Query("SELECT * FROM materials ORDER BY createdAt DESC, id")
+    fun observeAllWithTrash(): Flow<List<Material>>
 
     @Query("SELECT * FROM materials WHERE deletedAt IS NULL ORDER BY createdAt DESC, id")
     suspend fun allLive(): List<Material>
@@ -142,6 +147,7 @@ interface SessionDao {
     @Query("SELECT * FROM sessions WHERE id = :id") suspend fun byId(id: String): Session?
     @Query("UPDATE sessions SET endedAt = :at, state = 'STOPPED' WHERE id = :id") suspend fun end(id: String, at: Long)
     @Query("UPDATE sessions SET state = :state WHERE id = :id") suspend fun setState(id: String, state: String)
+    @Query("SELECT COUNT(*) FROM sessions") fun observeCount(): Flow<Int>
 }
 
 @Dao
@@ -300,6 +306,15 @@ interface AiCallLogDao {
 
     @Query("SELECT COALESCE(SUM(promptTokens + completionTokens), 0) FROM ai_call_log WHERE at >= :since")
     suspend fun tokensSince(since: Long): Long
+
+    @Query("SELECT COUNT(*) FROM ai_call_log")
+    fun observeCount(): Flow<Int>
+
+    @Query("SELECT COALESCE(SUM(promptTokens + completionTokens), 0) FROM ai_call_log WHERE at >= :since")
+    fun observeTokensSince(since: Long): Flow<Long>
+
+    /** 只保留最近 90 天的调用记录（启动时清理，避免长期使用后表只增不减）。 */
+    @Query("DELETE FROM ai_call_log WHERE at < :before") suspend fun prune(before: Long)
 }
 
 /** 栏目跳过统计（偏好记忆：跳过率高的栏目让位）。 */
@@ -338,4 +353,7 @@ interface GenerationJobDao {
 
     @Query("UPDATE generation_jobs SET status = :status, updatedAt = :at, message = :message WHERE id = :id")
     suspend fun updateStatus(id: String, status: ProductionStatus, at: Long, message: String?)
+
+    @Query("SELECT COUNT(*) FROM generation_jobs")
+    fun observeCount(): Flow<Int>
 }

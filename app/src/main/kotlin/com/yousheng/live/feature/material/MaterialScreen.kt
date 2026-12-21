@@ -87,6 +87,7 @@ import com.yousheng.live.ui.components.YsField
 import com.yousheng.live.ui.components.YsIconButton
 import com.yousheng.live.ui.components.YsPill
 import com.yousheng.live.ui.components.YsPrimaryButton
+import com.yousheng.live.feature.playback.PlaybackLink
 import com.yousheng.live.ui.components.YsScaffold
 import com.yousheng.live.ui.components.YsSecondaryButton
 import com.yousheng.live.ui.components.YsStatusPill
@@ -101,7 +102,7 @@ private val ORIGIN_LABELS = listOf(MaterialOrigin.CURATED to "精选", MaterialO
 
 /** F-10 素材库页（根页）：品牌页头 + 四格工具（导入/导出/去重/回收站）+ 筛选卡 + 栏目胶囊 + 素材卡列表；多选时批量栏挂在底栏之上。 */
 @Composable
-fun MaterialScreen(vm: MaterialViewModel = viewModel(factory = MaterialViewModel.factory()), onEdit: (String?) -> Unit, autoImportPath: String? = null, onOpenStudio: () -> Unit = {}, bottomBar: @Composable () -> Unit = {}) {
+fun MaterialScreen(vm: MaterialViewModel = viewModel(factory = MaterialViewModel.factory()), onEdit: (String?) -> Unit, autoImportPath: String? = null, onOpenStudio: () -> Unit = {}, onOpenCategories: () -> Unit = {}, initialCategory: String? = null, bottomBar: @Composable () -> Unit = {}) {
     val state by vm.list.collectAsState()
     val f by vm.filterState.collectAsState()
     val sel by vm.selection.collectAsState()
@@ -111,8 +112,11 @@ fun MaterialScreen(vm: MaterialViewModel = viewModel(factory = MaterialViewModel
     val context = LocalContext.current
     // 脚本导入入口：Activity 带 autoImport 参数进入本页后自动执行一次
     LaunchedEffect(autoImportPath) { autoImportPath?.let { vm.importAuto(context, it) } }
+    // 从「栏目管理 → 看素材」进入：直接按该栏目筛选
+    LaunchedEffect(initialCategory) { initialCategory?.let { id -> vm.setFilter { it.copy(categoryId = id) } } }
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(Unit) { vm.message.collect { snackbar.showSnackbar(it) } }
+    LaunchedEffect(Unit) { PlaybackLink.results.collect { r -> if (r.commandId.startsWith("presynth:")) snackbar.showSnackbar(r.message) } } // 预合成结果只在这两页提示
 
     var menuOpen by remember { mutableStateOf(false) }
     var showFilters by remember { mutableStateOf(true) } // 设计稿默认展开筛选面板
@@ -122,6 +126,7 @@ fun MaterialScreen(vm: MaterialViewModel = viewModel(factory = MaterialViewModel
     var deleteTarget by remember { mutableStateOf<Material?>(null) }
     var dedupeGroups by remember { mutableStateOf<List<List<Material>>?>(null) }
     var showAi by remember { mutableStateOf(false) }
+    var showWrite by remember { mutableStateOf(false) }
     var exportItems by remember { mutableStateOf<List<Material>>(emptyList()) }
 
     fun exportScope(): List<Material> = if (sel.isNotEmpty()) state.items.filter { it.id in sel } else state.items.filter { it.deletedAt == null }
@@ -161,6 +166,7 @@ fun MaterialScreen(vm: MaterialViewModel = viewModel(factory = MaterialViewModel
                     count = sel.size, trash = f.trash,
                     onTags = { tagDialog = true },
                     onMove = { moveDialog = true },
+                    onSynth = { vm.preSynth(sel.toList()); vm.clearSelection() },
                     onDelete = { vm.deleteSelected() },
                     onRestore = { vm.restore(sel.toList()) },
                     onCancel = { vm.clearSelection() },
@@ -181,6 +187,7 @@ fun MaterialScreen(vm: MaterialViewModel = viewModel(factory = MaterialViewModel
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     YsBrandHeader(heading, greet, modifier = Modifier.weight(1f))
                     if (sel.isNotEmpty()) TextAction("全选", { vm.selectAllVisible() })
+                    TextAction("栏目", onClick = onOpenCategories)
                 }
             }
             item {
@@ -222,6 +229,20 @@ fun MaterialScreen(vm: MaterialViewModel = viewModel(factory = MaterialViewModel
                         title = "AI 写成节目稿", scope = scope, styles = styles, autoReview = autoReview, busy = aiBusy,
                         onDismiss = { showAi = false }, onStart = { n, st -> showAi = false; vm.aiExplain(f.categoryId, n, st) },
                     )
+                    // 选了栏目后多一条路：让 AI 直接给这个栏目写新内容（不是改写已有条目）
+                    val catName = f.categoryId?.let { id -> state.categories[id] ?: id }
+                    if (catName != null) YsRow(
+                        title = "AI 写新内容", icon = Icons.Outlined.AutoAwesome,
+                        subtitle = if (aiBusy) "正在写，每条约一分钟…" else "给「" + catName + "」写几条新节目稿（按栏目规则与主播档案）",
+                        value = if (aiBusy) "…" else null,
+                        onClick = { vm.loadStyles(); showWrite = true }, enabled = !aiBusy,
+                        help = "这是让 AI 直接写新素材，不是改写已有条目；写好的按「自动入库」设置直接入库或先进「未审核」。",
+                    )
+                    if (showWrite && catName != null) AiTalkSheet(
+                        title = "AI 写新内容", scope = "「" + catName + "」· " + (if (autoReview) "写好的直接入库" else "写好的先进「未审核」，确认后才播"), countLabel = "写几条",
+                        styles = styles, autoReview = autoReview, busy = aiBusy,
+                        onDismiss = { showWrite = false }, onStart = { n, st -> showWrite = false; vm.aiWriteNew(f.categoryId ?: "", n, st) },
+                    )
                 }
                 item {
                     YsCard {
@@ -241,6 +262,7 @@ fun MaterialScreen(vm: MaterialViewModel = viewModel(factory = MaterialViewModel
                         items(state.categories.entries.filter { it.value.isNotEmpty() }.sortedBy { it.value }, key = { it.key }) { (id, name) ->
                             YsPill(name, f.categoryId == id, { vm.setFilter { it.copy(categoryId = if (it.categoryId == id) null else id) } })
                         }
+                        item { YsPill("管理栏目", false, onOpenCategories, soft = true) }
                     }
                 }
             }
@@ -257,9 +279,9 @@ fun MaterialScreen(vm: MaterialViewModel = viewModel(factory = MaterialViewModel
                     f.trash -> YsEmpty("回收站是空的")
                     // 库本身是空的：给「导入」和「AI 起草」两条路，而不是一句「没有匹配」
                     noFilter -> YsEmptyGuide(
-                        "素材库还是空的", "导入一份素材包（JSON / CSV），或到 AI 创作室按主播档案起草一批内容；AI 生成的内容默认直接入库（可在 AI 设置里改成先审核）。",
+                        "素材库还是空的", "三种起步方式：放入示例内容包（通用生活内容，随时可删）；用上面的「导入」放自己的素材包（JSON / CSV）；或到 AI 创作室按主播档案起草。AI 生成的内容默认直接入库（可在 AI 设置里改成先审核）。",
                         icon = Icons.Outlined.LibraryAdd,
-                        primary = "导入素材包" to { importLauncher.launch(arrayOf("application/json", "text/*", "application/csv", "application/octet-stream")) },
+                        primary = "导入示例内容包" to { vm.importSample() },
                         secondary = "AI 起草" to onOpenStudio,
                     )
                     else -> YsEmpty("没有匹配的素材", title = "换个筛选试试")
@@ -445,12 +467,13 @@ private fun MaterialRow(
 
 /** 设计稿 .batch：底栏之上的批量操作条。 */
 @Composable
-private fun BatchBar(count: Int, trash: Boolean, onTags: () -> Unit, onMove: () -> Unit, onDelete: () -> Unit, onRestore: () -> Unit, onCancel: () -> Unit) {
+private fun BatchBar(count: Int, trash: Boolean, onTags: () -> Unit, onMove: () -> Unit, onSynth: () -> Unit, onDelete: () -> Unit, onRestore: () -> Unit, onCancel: () -> Unit) {
     Surface(color = MaterialTheme.colorScheme.surface) {
         Column {
             HorizontalDivider(color = LineSubtle)
             Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("已选 " + count, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                if (!trash) TextAction("合成语音", onSynth)
                 if (!trash) TextAction("改栏目", onMove)
                 if (!trash) TextAction("标签", onTags)
                 if (trash) TextAction("恢复", onRestore)
@@ -526,7 +549,7 @@ private fun ImportDialog(rows: List<ImportRow>, onCancel: () -> Unit, onCommit: 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun AiTalkSheet(
-    title: String, scope: String, styles: List<String>, autoReview: Boolean, busy: Boolean, showCount: Boolean = true,
+    title: String, scope: String, styles: List<String>, autoReview: Boolean, busy: Boolean, showCount: Boolean = true, countLabel: String = "每个栏目写几条",
     onDismiss: () -> Unit, onStart: (count: Int, style: String?) -> Unit,
 ) {
     var style by remember { mutableStateOf<String?>(null) }
@@ -536,7 +559,7 @@ internal fun AiTalkSheet(
             Text(title, style = YsCardTitleStyle())
             Text(scope, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (showCount) {
-                Text("每个栏目写几条", style = MaterialTheme.typography.titleSmall)
+                Text(countLabel, style = MaterialTheme.typography.titleSmall)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { listOf(1, 2, 4).forEach { n -> YsPill(n.toString() + " 条", count == n, { count = n }) } }
             }
             Text("风格", style = MaterialTheme.typography.titleSmall)

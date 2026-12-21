@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.yousheng.live.core.data.AppGraph
+import com.yousheng.live.engine.ai.AiMissingPrompt
 import com.yousheng.live.core.model.KnowledgeItem
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -21,7 +22,7 @@ class KnowledgeViewModel(private val dao: com.yousheng.live.core.data.db.Knowled
     fun suggestStyle(description: String, onDone: (name: String, prompt: String) -> Unit) = viewModelScope.launch {
         val d = description.trim()
         if (d.isEmpty()) { message.value = "先写一句你想要的风格"; return@launch }
-        if (!settings.llmConfig().isConfigured) { message.value = "尚未配置 AI 服务，请先到 AI 设置填写"; return@launch }
+        if (!settings.llmConfig().isConfigured) { AiMissingPrompt.show(); return@launch }
         generatingStyle.value = true
         try {
             val system = "你是直播口播的语音导演。用户给一句风格描述，你输出一个 JSON 对象：{\"name\":\"风格名（2-6 字）\",\"prompt\":\"风格提示词（80-160 字，写给另一个模型看：口吻、节奏、情绪、适合的时段与素材、要避免什么）\"}。只输出 JSON。"
@@ -34,6 +35,33 @@ class KnowledgeViewModel(private val dao: com.yousheng.live.core.data.db.Knowled
         } catch (e: Exception) {
             message.value = "生成风格失败：" + com.yousheng.live.engine.ai.LlmClient.redact(e.message)
         } finally { generatingStyle.value = false }
+    }
+    val draftingKnowledge = MutableStateFlow(false)
+
+    /** 一句话口述（经历 / 做法 / 经验 / 常被问的问题）→ AI 整理成一条知识库条目，回填对话框由主播确认后保存 */
+    fun draftKnowledge(sentence: String, onDone: (title: String, content: String, category: String) -> Unit) = viewModelScope.launch {
+        val d = sentence.trim()
+        if (d.isEmpty()) { message.value = "先写一句话：你的经历、做法、经验或常被问的问题"; return@launch }
+        val cfg = settings.llmConfig()
+        if (!cfg.isConfigured) { AiMissingPrompt.show(); return@launch }
+        draftingKnowledge.value = true
+        val logs = mutableListOf<com.yousheng.live.core.model.AiCallLog>()
+        try {
+            val system = "你是直播主播的知识库助理。用户口述一句自己的经历、做法、经验或常被问到的问题，你把它整理成一条知识库条目，输出一个 JSON 对象：{\"title\":\"标题（6-18 字）\",\"content\":\"内容（40-160 字，第一人称，保留用户给的事实；用户没说的细节不要编，可以用「待补充」标出）\",\"category\":\"story|method|craft|product|faq|persona|forbidden|other 之一\"}。只输出 JSON。"
+            val o = com.yousheng.live.engine.ai.LlmClient().chatJson(cfg, system, d, "knowledge_draft", cfg.model, onCall = { logs += it }) as? kotlinx.serialization.json.JsonObject ?: throw IllegalStateException("不是 JSON 对象")
+            val title = (o["title"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: ""
+            val content = (o["content"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: ""
+            val rawCat = (o["category"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: ""
+            val cat = rawCat.takeIf { k -> CATEGORIES.any { it.first == k } } ?: "craft"
+            if (title.isBlank() || content.isBlank()) { message.value = "模型没有返回可用的条目，换句话再试"; return@launch }
+            onDone(title, content, cat)
+        } catch (e: Exception) {
+            message.value = "生成知识失败：" + com.yousheng.live.engine.ai.LlmClient.redact(e.message)
+        } finally {
+            draftingKnowledge.value = false
+            // 与其它 AI 入口一致：记入「最近调用」与今日 token 用量
+            logs.forEach { AppGraph.db.aiCallLogDao().insert(it) }
+        }
     }
     val items = dao.observeAll().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val editing = MutableStateFlow<KnowledgeItem?>(null)

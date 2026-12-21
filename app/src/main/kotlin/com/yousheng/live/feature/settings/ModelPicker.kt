@@ -1,6 +1,7 @@
 package com.yousheng.live.feature.settings
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -30,7 +31,7 @@ fun ModelPickerSheet(models: List<String>, current: String, title: String, onPic
     var query by remember { mutableStateOf("") }
     val shown = remember(models, query) { models.filter { query.isBlank() || it.contains(query, ignoreCase = true) } }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
+        Column(Modifier.fillMaxWidth().imePadding().padding(horizontal = 20.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
             Text(
                 models.size.toString() + " 个模型" + if (current.isNotBlank()) " · 当前 " + current else "",

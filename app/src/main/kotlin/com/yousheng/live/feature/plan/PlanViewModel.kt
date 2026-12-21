@@ -19,6 +19,7 @@ import com.yousheng.live.core.model.ProgramSegment
 import com.yousheng.live.core.model.SegmentKind
 import com.yousheng.live.engine.command.Command
 import com.yousheng.live.engine.ai.LlmClient
+import com.yousheng.live.engine.ai.AiMissingPrompt
 import com.yousheng.live.engine.ai.PlanGenerator
 import com.yousheng.live.engine.command.CommandResult
 import com.yousheng.live.feature.playback.PlaybackLink
@@ -120,6 +121,26 @@ class PlanViewModel(private val repo: PlanRepository, private val settings: Sett
     }
     fun updateSegment(i: Int, seg: ProgramSegment) = edit { st -> st.copy(segments = st.segments.mapIndexed { idx, s -> if (idx == i) seg else s }) }
 
+    /** 方案编辑器：一句话让 AI 用现有栏目重排这份方案；结果先写进编辑器（dirty），点「保存」才落库。 */
+    fun aiArrange(sentence: String) = viewModelScope.launch {
+        val s = sentence.trim()
+        if (s.isEmpty()) return@launch
+        val st0 = _editor.value
+        if (st0.busy) return@launch
+        val cfg = settings.llmConfig()
+        if (!cfg.isConfigured) { AiMissingPrompt.show(); return@launch }
+        _editor.value = st0.copy(busy = true, message = null)
+        val logs = ArrayList<AiCallLog>()
+        val names = AppGraph.db.planDao().all().map { it.name }
+        val r = planGen.generate(cfg, s, "在现有方案「" + st0.name + "」的基础上按这句话调整：保留仍合适的栏目，按这句话调整取舍、顺序与每段条数", AppGraph.db.categoryDao().all(), names) { logs += it }
+        logs.forEach { AppGraph.db.aiCallLogDao().insert(it) }
+        r.onSuccess { d ->
+            _editor.value = _editor.value.copy(name = d.name, description = d.description, segments = d.segments, busy = false, dirty = true, message = "AI 已重排为 " + d.segments.size + " 段，确认后点「保存」才生效")
+        }.onFailure { e ->
+            _editor.value = _editor.value.copy(busy = false, message = "AI 重排失败：" + LlmClient.redact(e.message))
+        }
+    }
+
     fun save() {
         val st = _editor.value
         if (!st.valid || st.busy) return
@@ -180,7 +201,7 @@ class PlanViewModel(private val repo: PlanRepository, private val settings: Sett
                 AppGraph.db.materialDao().byCategory(seg.categoryId).filter { it.speechText.isNotBlank() }.randomOrNull()
             } ?: run {
                 // 结果走根级提示条（与 PlaybackLink.send 一致），编辑器本身不弹对话框
-                val name = com.yousheng.live.core.data.SeedData.categories.firstOrNull { it.id == seg.categoryId }?.name ?: seg.categoryId
+                val name = com.yousheng.live.engine.command.LocalCommandParser.categoryNameOf(seg.categoryId) ?: seg.categoryId
                 PlaybackLink.emitResult(CommandResult("preview:" + System.currentTimeMillis(), com.yousheng.live.core.model.CommandStatus.FAILED, "栏目「" + name + "」还没有可试听的素材，先到素材库或创作室添加"))
                 return@launch
             }
@@ -202,11 +223,18 @@ class PlanViewModel(private val repo: PlanRepository, private val settings: Sett
     val composing = MutableStateFlow(false)
     val toast = MutableSharedFlow<String>(extraBufferCapacity = 4)
 
+    /** 空库起步：放入示例方案（示例内容包不随包自动种入，ADR 0019） */
+    fun importSample() = viewModelScope.launch {
+        val n = com.yousheng.live.core.data.SeedData.importInto(AppGraph.db)
+        com.yousheng.live.engine.command.LocalCommandParser.loadLexicon(AppGraph.db)
+        toast.emit(if (n > 0) "已放入示例方案与 " + n + " 条素材，随时可删" else "示例内容已都在库里了")
+    }
+
     fun compose(sentence: String) = viewModelScope.launch {
         val s = sentence.trim()
         if (s.isEmpty()) return@launch
         val cfg = settings.llmConfig()
-        if (!cfg.isConfigured) { toast.emit("还没配置 AI：更多 → AI 设置"); return@launch }
+        if (!cfg.isConfigured) { AiMissingPrompt.show(); return@launch }
         composing.value = true
         val logs = ArrayList<AiCallLog>()
         val names = AppGraph.db.planDao().all().map { it.name }

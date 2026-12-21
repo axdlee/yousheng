@@ -14,6 +14,8 @@ import com.yousheng.live.probe.model.ModelStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -33,10 +35,15 @@ object AppGraph {
     /** 离线 ASR（按住说话用）：模型约 230 MB 常驻，由语音设置决定是否预加载/释放。 */
     /** POC-08 真机定稿：Paraformer-Small 指令识别最准、最快（40 ms/句）、最省内存；设备缺该模型时退回 SenseVoice。 */
 val asr: AsrEngine by lazy { if (ModelStore.paraformerStatus(appCtx).ready) ParaformerAsrEngine(appCtx) else SenseVoiceAsrEngine(appCtx) }
-    /** LLM 客户端与内容导演：无状态/轻量，首次使用时创建。 */
+    /** LLM 客户端：无状态/轻量，首次使用时创建。 */
     val llmClient: LlmClient by lazy { LlmClient(UrlHttpTransport()) }
-    val director: ContentDirector by lazy { ContentDirector(db, materials, ContentGenerator(llmClient)) }
+    private val directorLock = Any()
+    @Volatile private var _director: ContentDirector? = null
+    /** 内容导演：首次使用时创建；恢复备份/重置数据会换库（rebuildDb），旧实例持有的是已关闭的库，必须一起重建。 */
+    val director: ContentDirector get() = _director ?: synchronized(directorLock) { _director ?: ContentDirector(db, materials, ContentGenerator(llmClient)).also { _director = it } }
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    /** 「重置全部数据」的次数：引导页与返回栈据此回到干净的首启状态（ViewModel 不能复用上一次引导的进度）。 */
+    val resetEpoch = MutableStateFlow(0)
     private val seedMutex = Mutex()
     @Volatile private var seeded = false
 
@@ -46,6 +53,11 @@ val asr: AsrEngine by lazy { if (ModelStore.paraformerStatus(appCtx).ready) Para
         plans = PlanRepository(db)
         materials = MaterialRepository(db)
         appCtx = app
+        // 每日 token 上限的查询源（PRD F-12）：达到上限后 LlmClient 不再发起新的生成请求
+        llmClient.usedToday = {
+            val dayStart = java.time.LocalDate.now().atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+            db.aiCallLogDao().tokensSince(dayStart)
+        }
         scope.launch { ensureSeeded() }
     }
 
@@ -56,19 +68,20 @@ val asr: AsrEngine by lazy { if (ModelStore.paraformerStatus(appCtx).ready) Para
         db = YouShengDatabase.build(appCtx)
         plans = PlanRepository(db)
         materials = MaterialRepository(db)
+        _director = null
         seeded = false
         scope.launch { ensureSeeded() }
     }
 
-    /** 种子导入幂等：以方案数为准，升级时新增的内置方案/素材会在后续版本用迁移补。 */
+    /** 启动对账（幂等）：示例内容升级清理（只做一次）、底乐库同步、旧音色清理、风格预设、FTS 校正；不再自动种入示例内容。 */
     suspend fun ensureSeeded() {
         if (seeded) return
         seedMutex.withLock {
             if (seeded) return
-            if (db.planDao().count() == 0) {
-                db.seedDao().importSeed(SeedData.categories, SeedData.materials, SeedData.plans, emptyList(), SeedData.music,
-                    db.categoryDao(), db.materialDao(), db.planDao(), db.voiceProfileDao(), db.musicAssetDao())
-            }
+            // ADR 0019：示例内容包不再随包自动种入——新用户由首次引导按档案生成；无 AI / 空库时由引导或空态按钮按需导入
+            // 2026-12-20：旧默认 max_tokens 2048 / 超时 60 s 一次性抬到 20480 / 120 s（用户改过的不动）
+            runCatching { settings.migrateLlmDefaults() }.onFailure { android.util.Log.w("YS/AI", "默认参数迁移失败", it) }
+            SamplePackUpgrade.cleanupLegacySeeds(settings, db)
             // 内置底乐库按 id 幂等同步（老库升级也拿到新曲），并清掉早期合成版「小筑底乐」
             BuiltinMusic.sync(db)
             // ADR 0008：Kokoro 已移除，清掉旧版本种下的 Kokoro 音色行
@@ -80,8 +93,34 @@ val asr: AsrEngine by lazy { if (ModelStore.paraformerStatus(appCtx).ready) Para
             }
             // FTS 与主表行数不一致（首次建库/迁移）时重建索引
             if (db.materialFtsDao().count() != db.materialDao().count()) MaterialRepository(db).rebuildFts()
-            seeded = true
+            // 运行日志只留 90 天：command_log / ai_call_log 长期只增不减，家庭自用跑几个月就会涨到几万行
+            runCatching {
+                val before = System.currentTimeMillis() - 90L * 24 * 3600 * 1000
+                db.commandLogDao().prune(before)
+                db.aiCallLogDao().prune(before)
+            }.onFailure { android.util.Log.w("YS/DB", "清理旧运行日志失败", it) }
+            com.yousheng.live.engine.command.LocalCommandParser.loadLexicon(db)
+            // 本地克隆音色与磁盘对账：重置数据后 DB 清空了、files/voices 里的参考音频还在，立刻同步回来（首页音色列表不会空）
+            runCatching {
+                com.yousheng.live.engine.tts.ZipVoiceProfiles.sync(appCtx, db.voiceProfileDao(), com.yousheng.live.engine.tts.ZipVoiceTtsEngine.scanVoices(appCtx))
+                ensureDefaultVoice()
+            }.onFailure { android.util.Log.w("YS/Model", "启动音色同步失败", it) }
+        seeded = true
         }
+    }
+
+    /**
+     * 没选过主音色时给一个默认值：否则首页写「未选」、播放服务却悄悄用引擎的第一个音色，前后不一致。
+     * 云端 TTS 配好了就优先挑云端音色（与 auto 引擎「云端优先」一致）；没配就挑本地示例音色（晓岚等）。
+     */
+    suspend fun ensureDefaultVoice() {
+        if (settings.settings.first().voiceId.isNotBlank()) return
+        val active = db.voiceProfileDao().allActive()
+        val cloud = settings.cloudTts.first()
+        val pick = (if (cloud.isConfigured) active.firstOrNull { it.id.startsWith(com.yousheng.live.engine.tts.CloudTtsEngine.VOICE_ID_PREFIX) } else null)
+            ?: active.firstOrNull { it.id.startsWith(com.yousheng.live.engine.tts.ZipVoiceTtsEngine.TEST_VOICE_ID_PREFIX) }
+            ?: active.firstOrNull { it.id.startsWith(com.yousheng.live.engine.tts.ZipVoiceTtsEngine.VOICE_ID_PREFIX) }
+        if (pick != null) settings.setVoice(pick.id)
     }
 
     fun appContext(context: Context): Context = context.applicationContext

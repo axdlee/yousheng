@@ -30,6 +30,8 @@ enum class CommandAction {
     CANCEL_REFRESH,
     /** 仅 UI 使用：音色试听（F-16 统一测试句；不进入直播队列） */
     PREVIEW,
+    /** 仅 UI 使用：提前把所选素材 / 整个栏目的语音合成进缓存，播到时不用等（用户 12-20） */
+    PRE_SYNTH,
     /** 手作阶段切换（选材/制作/展示/包装）：内容随阶段改变 */
     SET_STAGE,
     /** 仅分发器内部撤销使用，不对外暴露 */
@@ -46,14 +48,3 @@ enum class PlayEventType { START, COMPLETE, SKIP, FAVORITE, BLOCK, TAKEOVER_BEGI
 
 enum class SessionState { IDLE, PLAYING, PAUSED, TAKEOVER, MUSIC_ONLY, SILENCE, STOPPED }
 
-/** 手作阶段（PRD「手作阶段切换」）：每个阶段偏好一组栏目；切阶段只调本场比重，不改方案库。 */
-enum class CraftStage(val key: String, val label: String, val categories: List<String>, val note: String) {
-    SELECT("select", "选材", listOf("gourd-craft", "history", "aesthetics"), "多讲选材、来历与审美"),
-    MAKE("make", "制作", listOf("thoughts", "warm", "craft"), "多留白，少打断手作"),
-    SHOW("show", "展示", listOf("work-story", "gourd-culture", "method"), "多讲作品故事与寓意"),
-    PACK("pack", "包装", listOf("jokes", "riddles", "nostalgia"), "轻松收尾，闲聊与笑话");
-
-    companion object {
-        fun of(key: String?): CraftStage = entries.firstOrNull { it.key == key } ?: SELECT
-    }
-}

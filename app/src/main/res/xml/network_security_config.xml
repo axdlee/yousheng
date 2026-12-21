@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 默认禁止明文；仅本机回环放行，供 VoiceBag 本地 HTTP API（127.0.0.1）使用 -->
+<!-- 默认禁止明文（Android 9+ 策略，云端 LLM 必须 https）；仅本机回环放行，供本机模拟 LLM（tools/testing/mock-llm.py）与 adb reverse 调试使用 -->
 <network-security-config>
     <base-config cleartextTrafficPermitted="false" />
     <domain-config cleartextTrafficPermitted="true">

@@ -13,8 +13,8 @@ android {
     applicationId = "com.yousheng.live"
     minSdk = 31
     targetSdk = 36
-    versionCode = 7
-    versionName = "0.3.3"
+    versionCode = 8
+    versionName = "0.4.0"
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     ndk {
       // 只保留目标手机 ABI（一加 Ace 3 / Ace 3 Pro 均为 arm64）；AGP 9 已移除 packaging.jniLibs.includes
@@ -67,6 +67,11 @@ android {
   buildFeatures {
     compose = true
     buildConfig = true
+  }
+
+  testOptions {
+    // 引擎代码用 android.util.Log 打日志，JVM 单测里让它返回默认值而不是抛「not mocked」
+    unitTests.isReturnDefaultValues = true
   }
 
   lint {

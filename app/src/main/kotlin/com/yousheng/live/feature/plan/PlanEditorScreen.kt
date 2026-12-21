@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DragHandle
@@ -39,6 +40,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,6 +59,7 @@ import com.yousheng.live.core.model.SegmentKind
 import com.yousheng.live.core.model.SegmentUnit
 import com.yousheng.live.ui.components.LineSubtle
 import com.yousheng.live.ui.components.YsCard
+import com.yousheng.live.ui.components.YsCardTitleStyle
 import com.yousheng.live.ui.components.YsField
 import com.yousheng.live.ui.components.YsHelpTip
 import com.yousheng.live.ui.components.YsIconButton
@@ -89,6 +92,7 @@ fun PlanEditorScreen(
     var editingIndex by remember { mutableStateOf<Int?>(null) }
     var confirmBack by remember { mutableStateOf(false) }
     var showAdvanced by remember { mutableStateOf(false) }
+    var aiLine by rememberSaveable { mutableStateOf("") }
     val allTags = remember { mutableStateListOf<String>() }
     LaunchedEffect(Unit) { allTags.addAll(AppGraph.db.materialDao().allLive().flatMap { it.tagList }.distinct().sorted()) }
     LaunchedEffect(st.message) { st.message?.let { snackbar.showSnackbar(it) } }
@@ -104,6 +108,23 @@ fun PlanEditorScreen(
     ) { padding ->
         if (st.loading) return@YsScaffold
         YsScrollColumn(padding) {
+            YsCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("一句话重排这份方案", style = YsCardTitleStyle(), modifier = Modifier.weight(1f))
+                    YsHelpTip("用一句话说你想怎么调，AI 会用现有栏目重排段落；结果先写进编辑器，点「保存」才生效")
+                }
+                InField("比如：晚上 40 分钟，轻松一点，少讲知识多讲故事") {
+                    YsField(value = aiLine, onValueChange = { aiLine = it }, placeholder = "")
+                }
+                YsSecondaryButton(
+                    if (st.busy) "AI 正在重排…" else "AI 重排",
+                    { vm.aiArrange(aiLine) },
+                    enabled = aiLine.isNotBlank() && !st.busy,
+                    icon = Icons.Outlined.AutoAwesome,
+                    modifier = Modifier.fillMaxWidth(),
+                    fill = true,
+                )
+            }
             YsCard {
                 InField("方案名称") { YsField(value = st.name, onValueChange = vm::setName, placeholder = "") }
                 InField("一句话描述（可选）") { YsField(value = st.description, onValueChange = vm::setDescription, placeholder = "") }

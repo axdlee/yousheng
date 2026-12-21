@@ -1,10 +1,12 @@
 package com.yousheng.live.feature.more
 
 import androidx.compose.foundation.layout.Arrangement
+import com.yousheng.live.BuildConfig
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Category
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.ManageAccounts
 import androidx.compose.material.icons.outlined.MenuBook
@@ -49,6 +51,7 @@ fun MoreScreen(
     onOpenData: () -> Unit,
     onOpenProbe: () -> Unit,
     onOpenOnboarding: () -> Unit = {},
+    onOpenCategories: () -> Unit = {},
     onTab: (RootTab) -> Unit = {},
 ) {
     YsScaffold(
@@ -62,6 +65,7 @@ fun MoreScreen(
             YsSectionLabel("内容")
             TileGrid(listOf(
                 Entry(Icons.Outlined.AutoAwesome, "AI 创作室", onOpenStudio),
+            Entry(Icons.Outlined.Category, "栏目管理", onOpenCategories),
                 Entry(Icons.Outlined.MenuBook, "主播知识库", onOpenKnowledge),
                 Entry(Icons.Outlined.History, "播放历史", onOpenHistory),
                 Entry(Icons.Outlined.MusicNote, "音乐中心", onOpenMusic),
@@ -76,11 +80,12 @@ fun MoreScreen(
                 Entry(Icons.Outlined.SmartToy, "遥控", onOpenRemote),
             ))
             YsSectionLabel("设置")
-            TileGrid(listOf(
+            TileGrid(listOfNotNull(
                 Entry(Icons.Outlined.Settings, "AI 设置", onOpenSettings),
                 Entry(Icons.Outlined.ManageAccounts, "运行诊断", onOpenDiagnostics),
                 Entry(Icons.Outlined.Storage, "数据管理", onOpenData),
-                Entry(Icons.Outlined.Science, "阶段 00 探针", onOpenProbe),
+                // 阶段 00 探针是开发者工具，只在 debug 包露出；release 包「设置」组剩 4 格（闭环审计 D1）
+                if (BuildConfig.DEBUG) Entry(Icons.Outlined.Science, "阶段 00 探针", onOpenProbe) else null,
                 Entry(Icons.Outlined.AutoAwesome, "使用引导", onOpenOnboarding),
             ))
         }

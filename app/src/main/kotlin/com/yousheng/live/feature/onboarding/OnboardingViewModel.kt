@@ -51,9 +51,47 @@ enum class ItemStatus { WAITING, RUNNING, DONE, FAILED }
 
 data class InitItem(val title: String, val detail: String = "", val status: ItemStatus = ItemStatus.WAITING, val note: String = "")
 
-/** 首次引导：欢迎 → 云端 AI → 主播档案 → 一键初始化 → 声音说明；「先逛逛」同样标记已完成，可从「更多 · 使用引导」重看。 */
-class OnboardingViewModel : ViewModel() {
+/** 库里已有内容的概况：重看引导进入 INIT 步时只展示、不自动重跑（闭环审计 A3） */
+data class InitExisting(val materials: Int, val plans: Int)
+
+/** 进入「一键初始化」步时是否直接开跑：首页「AI 一键建节目」明确要求建；否则只有空库才自动跑，库里已有内容先问一句 */
+internal fun autoRunInit(force: Boolean, materials: Int, plans: Int): Boolean = force || (materials <= 0 && plans <= 0)
+
+/** 首次引导：欢迎 → 云端 AI → 主播档案 → 一键初始化 → 声音说明；「先逛逛」同样标记已完成。
+ *  从「更多 · 使用引导」重看时，库里已有内容就不自动重跑初始化，只在第 4 步给概况 + 「重新初始化」确认（闭环审计 A3）。 */
+class OnboardingViewModel(private val startStep: String? = null) : ViewModel() {
     private val settings = AppGraph.settings
+    init {
+        // 首页「AI 一键建节目」直接进第 4 步：用已有档案一键初始化，不用从头走引导
+        startStep?.let { s -> OnboardStep.entries.firstOrNull { it.name == s }?.let { jumpTo(it) } }
+    }
+
+    /** 跳到某一步；跳到「一键初始化」时用当前已保存的档案进入（空库直接跑，库里已有内容先停下等确认） */
+    fun jumpTo(step: OnboardStep) = viewModelScope.launch {
+        if (step == OnboardStep.INIT) enterInit(force = startStep == OnboardStep.INIT.name)
+        else this@OnboardingViewModel.step.value = step
+    }
+
+    /** 进入「一键初始化」步。force = 首页「AI 一键建节目」明确要求建；否则库里已有内容就只给概况，等用户点「重新初始化」 */
+    private suspend fun enterInit(force: Boolean) {
+        profile = settings.settings.first().profile
+        step.value = OnboardStep.INIT
+        if (initRunning.value) return
+        val existing = withContext(Dispatchers.IO) { InitExisting(AppGraph.db.materialDao().count(), AppGraph.db.planDao().count()) }
+        if (!autoRunInit(force, existing.materials, existing.plans)) {
+            // 重看引导不该静默再建一个方案、再写一批素材（闭环审计 A3）
+            initExisting.value = existing
+        } else {
+            initExisting.value = null
+            startInit()
+        }
+    }
+
+    /** 用户在确认对话框里点了「重新初始化」 */
+    fun confirmInit() = viewModelScope.launch {
+        initExisting.value = null
+        if (!initRunning.value) startInit()
+    }
     private val assistant = ProfileAssistant(AppGraph.llmClient)
     private val planGen = PlanGenerator(AppGraph.llmClient)
     private var profile = BroadcasterProfile.DEFAULT
@@ -72,6 +110,7 @@ class OnboardingViewModel : ViewModel() {
     // 初始化跑在应用级后台作业里，进度放在类级别：中途离开引导页再回来，看到的还是同一份进度
     val items = initItemsState
     val initRunning = initRunningState
+    val initExisting = MutableStateFlow<InitExisting?>(null)
     val message = MutableStateFlow<String?>(null)
 
     /** 服务商预设（OpenAI / Anthropic 格式都支持，见 LlmProviders） */
@@ -88,7 +127,12 @@ class OnboardingViewModel : ViewModel() {
             ai.value = AiForm(baseUrl = c.baseUrl, path = c.path, model = c.model, apiKey = c.apiKey, protocol = c.protocol)
             models.value = settings.llmModelCache.first()
             val p = settings.settings.first().profile
-            if (!p.isDefault) profileForm.value = ProfileForm(p.name, p.topics.joinToString("、"), p.background, p.tone, p.audience)
+            if (!p.isDefault) {
+                profileForm.value = ProfileForm(p.name, p.topics.joinToString("、"), p.background, p.tone, p.audience)
+                // 重看引导时点「下一步」会重新保存档案：把已有的特长/禁忌带回来，别被空列表覆盖
+                specialties = p.specialties
+                avoid = p.avoid
+            }
         }
     }
 
@@ -163,8 +207,7 @@ class OnboardingViewModel : ViewModel() {
         )
         settings.setProfile(p)
         profile = p
-        step.value = OnboardStep.INIT
-        startInit()
+        enterInit(force = false)
     }
 
     /** 一键初始化：栏目 / 知识库 / 风格 / 方案草案 / 第一批素材，逐项落库并显示状态；没配 AI 时各项标为跳过。 */
@@ -172,82 +215,120 @@ class OnboardingViewModel : ViewModel() {
         try { runInit() } finally { initRunning.value = false }
     }
 
+    private var initCfg: LlmConfig? = null
+    private var initAiOk = false
+    private var initDraft: ProfileAssistant.Draft? = null
+    private var initNewCats: List<Category> = emptyList()
+
     private suspend fun runInit() {
         initRunning.value = true
-        val cfg = withContext(Dispatchers.IO) { settings.llmConfig() }
-        val aiOk = cfg.isConfigured
-        val skip = "未配置云端 AI，稍后在「AI 创作室」补做"
-        val list = mutableListOf(
+        initCfg = withContext(Dispatchers.IO) { settings.llmConfig() }
+        initAiOk = initCfg?.isConfigured == true
+        initDraft = draft.value
+        initNewCats = emptyList()
+        items.value = listOf(
             InitItem("建议栏目", "按档案补几个贴合你主题的栏目"),
             InitItem("知识库初稿", "进了「主播知识库」，直接生效"),
             InitItem("解读风格", "老朋友聊天 / 匠人视角 / 冷知识趣谈 …"),
             InitItem("节目方案草案", "按档案编排一张方案并设为当前"),
             InitItem("第一批素材", "每个新栏目 1 条，直接入库可播"),
         )
-        items.value = list.toList()
-        suspend fun run(i: Int, block: suspend () -> Pair<Boolean, String>) {
-            list[i] = list[i].copy(status = ItemStatus.RUNNING); items.value = list.toList()
-            val (ok, note) = try {
-                if (!aiOk) false to skip else withContext(Dispatchers.IO) { block() }
-            } catch (e: Exception) { false to (e.message ?: e.javaClass.simpleName) }
-            list[i] = list[i].copy(status = if (ok) ItemStatus.DONE else ItemStatus.FAILED, note = note); items.value = list.toList()
-        }
+        for (i in 0..4) runInitItem(i)
+    }
+
+    /** 单项失败后的「重试」：只重跑这一项；重跑前重读一次 AI 配置（用户可能刚去配好） */
+    fun retryItem(index: Int) = viewModelScope.launch {
+        if (initRunning.value) return@launch
+        initRunning.value = true
+        try {
+            initCfg = withContext(Dispatchers.IO) { settings.llmConfig() }
+            initAiOk = initCfg?.isConfigured == true
+            runInitItem(index)
+        } finally { initRunning.value = false }
+    }
+
+    private suspend fun runInitItem(index: Int) {
+        val list = items.value.toMutableList()
+        if (index !in list.indices) return
+        list[index] = list[index].copy(status = ItemStatus.RUNNING, note = ""); items.value = list.toList()
+        val (ok, note) = try {
+            if (!initAiOk) false to "未配置云端 AI，稍后在「AI 创作室」补做"
+            else withContext(Dispatchers.IO) { initStep(index) }
+        } catch (e: Exception) { false to (e.message ?: e.javaClass.simpleName) }
+        list[index] = list[index].copy(status = if (ok) ItemStatus.DONE else ItemStatus.FAILED, note = note); items.value = list.toList()
+    }
+
+    /** 初始化五项各自的动作（拆成独立函数，失败项才能单独重试） */
+    private suspend fun initStep(i: Int): Pair<Boolean, String> {
         val db = AppGraph.db
-        var d = draft.value
-        var newCats: List<Category> = emptyList()
-        run(0) {
-            if (d == null) d = assistant.draftFromSentence(cfg, sentence.value.ifBlank { profile.topicLine() + "，" + profile.background }, profile, db.categoryDao().all().map { it.name }).getOrNull()
-            val drafts = d?.categories.orEmpty().filter { c -> db.categoryDao().all().none { it.name == c.name } }
-            var sort = (db.categoryDao().all().maxOfOrNull { it.sortOrder } ?: 0) + 10
-            newCats = drafts.map { Category(id = "cat-" + UUID.randomUUID().toString().take(8), name = it.name, description = it.description, sortOrder = sort, builtin = false).also { sort += 10 } }
-            if (newCats.isNotEmpty()) db.categoryDao().insertAll(newCats)
-            true to (if (newCats.isEmpty()) "内置栏目够用，没有新增" else newCats.joinToString("、") { it.name })
-        }
-        run(1) {
-            // 重跑引导时不重复加同名的知识条目
-            val known = db.knowledgeDao().allTitles().toSet()
-            val ks = d?.knowledge.orEmpty().filter { it.title !in known }
-            val now = System.currentTimeMillis()
-            ks.forEach { db.knowledgeDao().upsert(KnowledgeItem(id = "kn-" + UUID.randomUUID().toString().take(8), title = it.title, content = it.content, category = it.category, confirmed = true, createdAt = now, updatedAt = now)) }
-            true to (when { d?.knowledge.orEmpty().isEmpty() -> "这次没有产出，可到知识库手动加"; ks.isEmpty() -> "已有的都在，没有重复加"; else -> ks.size.toString() + " 条" })
-        }
-        run(2) {
-            val known = db.knowledgeDao().allTitles().toSet()
-            val ss = d?.styles.orEmpty().filter { it.title !in known }
-            val now = System.currentTimeMillis()
-            ss.forEach { db.knowledgeDao().upsert(KnowledgeItem(id = "kn-" + UUID.randomUUID().toString().take(8), title = it.title, content = it.prompt, category = "style", confirmed = true, createdAt = now, updatedAt = now)) }
-            true to (if (ss.isEmpty()) { if (d?.styles.orEmpty().isEmpty()) "用默认风格库" else "已有的都在，没有重复加" } else ss.joinToString("、") { it.title })
-        }
-        run(3) {
-            val r = planGen.generate(cfg, assistant.planThemeOf(profile), "", db.categoryDao().all(), db.planDao().all().map { it.name })
-            val pd = r.getOrThrow()
-            val now = System.currentTimeMillis()
-            val id = "plan-" + UUID.randomUUID().toString().take(6)
-            db.planDao().upsert(ProgramPlan(id = id, name = pd.name, description = pd.description, builtin = false, segmentsJson = PlanCodec.encodeSegments(pd.segments), createdAt = now, updatedAt = now))
-            settings.setPlan(id)
-            true to "「" + pd.name + "」，" + pd.segments.size + " 段"
-        }
-        run(4) {
-            val cats = newCats.ifEmpty { db.categoryDao().all().filter { it.builtin }.take(3) }
-            var okCount = 0
-            for (c in cats) {
-                AppGraph.director.refresh(GenerationMode.MANUAL, c.id, assistant.planThemeOf(profile), null, 1, null, cfg, null, true).getOrNull()?.let { if (it.items.isNotEmpty()) okCount++ }
+        val cfg = initCfg ?: return false to "未配置云端 AI"
+        val d = initDraft
+        return when (i) {
+            0 -> {
+                if (initDraft == null) initDraft = assistant.draftFromSentence(cfg, sentence.value.ifBlank { profile.topicLine() + "，" + profile.background }, profile, db.categoryDao().all().map { it.name }).getOrNull()
+                val drafts = initDraft?.categories.orEmpty().filter { c -> db.categoryDao().all().none { it.name == c.name } }
+                var sort = (db.categoryDao().all().maxOfOrNull { it.sortOrder } ?: 0) + 10
+                initNewCats = drafts.map { Category(id = "cat-" + UUID.randomUUID().toString().take(8), name = it.name, description = it.description, sortOrder = sort, builtin = false).also { sort += 10 } }
+                if (initNewCats.isNotEmpty()) db.categoryDao().insertAll(initNewCats)
+                val note = if (initNewCats.isNotEmpty()) initNewCats.joinToString("、") { it.name }
+                    else if (db.categoryDao().all().isEmpty()) { db.categoryDao().insertAll(com.yousheng.live.core.data.SeedData.categories); "没有新栏目，先放入示例栏目（之后可在「栏目」里改）" }
+                    else "没有新栏目，沿用已有栏目"
+                true to note
             }
-            (okCount > 0) to (if (okCount == 0) "没生成出来，可到创作室重试" else okCount.toString() + " 条，可直接播")
+            1 -> {
+                // 重跑引导时不重复加同名的知识条目
+                val known = db.knowledgeDao().allTitles().toSet()
+                val ks = d?.knowledge.orEmpty().filter { it.title !in known }
+                val now = System.currentTimeMillis()
+                ks.forEach { db.knowledgeDao().upsert(KnowledgeItem(id = "kn-" + UUID.randomUUID().toString().take(8), title = it.title, content = it.content, category = it.category, confirmed = true, createdAt = now, updatedAt = now)) }
+                true to (when { d?.knowledge.orEmpty().isEmpty() -> "这次没有产出，可到知识库手动加"; ks.isEmpty() -> "已有的都在，没有重复加"; else -> ks.size.toString() + " 条" })
+            }
+            2 -> {
+                val known = db.knowledgeDao().allTitles().toSet()
+                val ss = d?.styles.orEmpty().filter { it.title !in known }
+                val now = System.currentTimeMillis()
+                ss.forEach { db.knowledgeDao().upsert(KnowledgeItem(id = "kn-" + UUID.randomUUID().toString().take(8), title = it.title, content = it.prompt, category = "style", confirmed = true, createdAt = now, updatedAt = now)) }
+                true to (if (ss.isEmpty()) { if (d?.styles.orEmpty().isEmpty()) "用默认风格库" else "已有的都在，没有重复加" } else ss.joinToString("、") { it.title })
+            }
+            3 -> {
+                val r = planGen.generate(cfg, assistant.planThemeOf(profile), "", db.categoryDao().all(), db.planDao().all().map { it.name })
+                val pd = r.getOrThrow()
+                val now = System.currentTimeMillis()
+                // 已有同名方案就沿用（不覆盖用户改过的编排），不再建第二个（闭环审计 A3）
+                val same = db.planDao().all().firstOrNull { it.name == pd.name }
+                if (same != null) {
+                    settings.setPlan(same.id)
+                    true to "「" + same.name + "」已存在，沿用"
+                } else {
+                    val id = "plan-" + UUID.randomUUID().toString().take(6)
+                    db.planDao().upsert(ProgramPlan(id = id, name = pd.name, description = pd.description, builtin = false, segmentsJson = PlanCodec.encodeSegments(pd.segments), createdAt = now, updatedAt = now))
+                    settings.setPlan(id)
+                    true to "「" + pd.name + "」，" + pd.segments.size + " 段"
+                }
+            }
+            else -> {
+                val cats = initNewCats.ifEmpty { db.categoryDao().all().take(3) }
+                var okCount = 0
+                for (c in cats) {
+                    AppGraph.director.refresh(GenerationMode.MANUAL, c.id, assistant.planThemeOf(profile), null, 1, null, cfg, null, true).getOrNull()?.let { if (it.items.isNotEmpty()) okCount++ }
+                }
+                (okCount > 0) to (if (okCount == 0) "没生成出来，可到创作室重试" else okCount.toString() + " 条，可直接播")
+            }
         }
     }
 
     fun toDone() { step.value = OnboardStep.DONE }
 
-    fun finish() = viewModelScope.launch { settings.setOnboarded(true) }
+    // 完成引导不再自动放示例内容包（用户 12-20：应用不该内置偏向某类人的内容）；库里没内容时首页给「AI 一键建节目 / 放入示例内容」两条路
+    fun finish() = viewModelScope.launch { com.yousheng.live.engine.command.LocalCommandParser.loadLexicon(AppGraph.db); settings.setOnboarded(true) }
 
     /** 「先逛逛」也算完成引导，避免每次启动都弹。 */
-    fun browseFirst() = viewModelScope.launch { settings.setOnboarded(true) }
+    fun browseFirst() = finish()
 
     companion object {
         private val initRunningState = MutableStateFlow(false)
         private val initItemsState = MutableStateFlow<List<InitItem>>(emptyList())
-        fun factory() = viewModelFactory { initializer { OnboardingViewModel() } }
+        fun factory(startStep: String? = null) = viewModelFactory { initializer { OnboardingViewModel(startStep) } }
 
         /** 主题按顿号 / 逗号 / 分号 / 空白拆分。 */
         fun splitTopics(s: String): List<String> = s.split('、', '，', ',', '；', ';', '\n', ' ').map { it.trim() }.filter { it.isNotEmpty() }.distinct()

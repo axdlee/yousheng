@@ -31,6 +31,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -39,6 +40,7 @@ import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.MenuBook
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -59,6 +61,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
@@ -73,7 +76,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -265,11 +270,14 @@ fun YsHelpTip(text: String, modifier: Modifier = Modifier) {
     var open by remember { mutableStateOf(false) }
     Box(modifier) {
         Box(
-            Modifier.size(18.dp).clip(CircleShape).border(1.dp, cs.onSurfaceVariant.copy(alpha = 0.55f), CircleShape)
-                .clickableNoRipple { open = true }.semantics { role = Role.Image; contentDescription = "说明" },
+            // 视觉是 18dp 小圆，触控区用 padding 撑到 36dp（原先只有 18dp，手指点不中）
+            Modifier.clip(CircleShape).clickableNoRipple { open = true }.padding(9.dp)
+                .semantics { role = Role.Image; contentDescription = "说明" },
             contentAlignment = Alignment.Center,
         ) {
-            Text("?", style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium), color = cs.onSurfaceVariant)
+            Box(Modifier.size(18.dp).border(1.dp, cs.onSurfaceVariant.copy(alpha = 0.55f), CircleShape), contentAlignment = Alignment.Center) {
+                Text("?", style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium), color = cs.onSurfaceVariant)
+            }
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }, shape = YsShape.Tile) {
             DropdownMenuItem(
@@ -515,6 +523,7 @@ fun YsSliderRow(icon: ImageVector?, label: String, value: Float, onChange: (Floa
 @Composable
 fun YsField(value: String, onValueChange: (String) -> Unit, placeholder: String, modifier: Modifier = Modifier, enabled: Boolean = true, singleLine: Boolean = true, maxLines: Int = 1, trailing: (@Composable () -> Unit)? = null, label: String? = null, password: Boolean = false) {
     val cs = MaterialTheme.colorScheme
+    val focus = LocalFocusManager.current
     val shape = if (singleLine) YsShape.Pill else YsShape.Card
     Column(modifier.fillMaxWidth()) {
     if (label != null) {
@@ -526,7 +535,12 @@ fun YsField(value: String, onValueChange: (String) -> Unit, placeholder: String,
         textStyle = MaterialTheme.typography.bodyLarge.copy(color = cs.onSurface),
         cursorBrush = SolidColor(GoldPrimary),
         visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
-        keyboardOptions = KeyboardOptions(keyboardType = if (password) KeyboardType.Password else KeyboardType.Text),
+        // 单行框键盘右下角显示「完成」并收起键盘（原生输入习惯）；多行保留换行
+        keyboardOptions = KeyboardOptions(
+            keyboardType = if (password) KeyboardType.Password else KeyboardType.Text,
+            imeAction = if (singleLine) ImeAction.Done else ImeAction.Default,
+        ),
+        keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }),
         // modifier 已交给外层 Column（调用方的 weight 生效在这里）；输入框自己只填满，否则 weight 在 Column 里第二次生效把输入框压成 0 高
         modifier = Modifier.fillMaxWidth(),
         decorationBox = { inner ->
@@ -649,4 +663,21 @@ fun YsAiWorking(modifier: Modifier = Modifier, horizontalPadding: Dp = 28.dp) {
             if (expanded) Text("云端模型通常需要 20–90 秒，可以先去做别的；完成或失败都会提示。", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
         }
     }
+}
+
+/**
+ * AI 未配置的统一提示（2026-12-21 闭环审计 A1）：
+ * 任何 AI 入口（方案一句话/重排、栏目补全/AI 写稿、素材写成节目稿、知识库起草）在未配置 AI 时都弹它，
+ * 由 MainActivity 根部根据 [com.yousheng.live.engine.ai.AiMissingPrompt] 显示，一步直达「AI 设置」。
+ */
+@Composable
+fun YsAiMissingDialog(onDismiss: () -> Unit, onOpenAiSettings: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        title = { Text("还没配置 AI 服务", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface) },
+        text = { Text("AI 生成需要先在「AI 设置」里选服务商、填 API Key 并测试连接。配好后再回来试。", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+        confirmButton = { TextButton(onClick = onOpenAiSettings) { Text("去 AI 设置", color = GoldPrimary) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消", color = MaterialTheme.colorScheme.onSurfaceVariant) } },
+    )
 }

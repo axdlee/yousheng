@@ -42,7 +42,7 @@ data class PlaybackSnapshot(
     val materialId: String? = null,
     val favorite: Boolean = false,
     val status: String = "",
-    /** 当前手作阶段 key（CraftStage），空=默认选材 */
+    /** 当前直播阶段 key（StageRules.DEFAULT_KEY 或档案自定义阶段） */
     val stage: String = "",
 )
 
@@ -62,6 +62,8 @@ object PlaybackLink {
     // 控制动作会直接碰 ExoPlayer（必须在主线程）：副机遥控在 socket 线程、探针在 IO 线程调用，统一切到主线程再分发
     // （真机 12-20：遥控 STOP 报 Player is accessed on the wrong thread）
     suspend fun dispatch(c: Command): CommandResult? = withContext(Dispatchers.Main) { dispatcher.value?.dispatch(c) }?.also { emitResult(it) }
+    /** 云端音色表变了：让播放服务下次用云端引擎时重新拉取克隆音色（服务没在跑就不用管，它启动时本来就会拉） */
+    suspend fun invalidateCloudVoices() = withContext(Dispatchers.Main) { dispatcher.value?.invalidateCloudVoices() }
 
     /**
      * UI 投递入口：服务没在跑就先把它拉起来（只预加载引擎，不开会话），最多等 4 秒再投递。

@@ -66,6 +66,7 @@ private val ListPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 10.dp,
 @Composable
 fun HistoryScreen(onBack: () -> Unit, onOpenHome: () -> Unit = {}, vm: HistoryViewModel = viewModel(factory = HistoryViewModel.factory())) {
     val sessions by vm.sessions.collectAsStateWithLifecycle()
+    val sessionTotal by vm.sessionTotal.collectAsStateWithLifecycle()
     val planNames by vm.planNames.collectAsStateWithLifecycle()
     val selected by vm.selected.collectAsStateWithLifecycle()
     val detail by vm.detail.collectAsStateWithLifecycle()
@@ -99,9 +100,16 @@ fun HistoryScreen(onBack: () -> Unit, onOpenHome: () -> Unit = {}, vm: HistoryVi
                         }
                     }
                 }
+                if (sessions.isNotEmpty() && sessions.size < sessionTotal) item {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                        TextAction("加载更多（还有 " + (sessionTotal - sessions.size) + " 场）", { vm.loadMoreSessions() })
+                    }
+                }
             }
         } else {
             val d = detail
+            // 时间轴一次最多画 40 条，长会话点「显示更多」再续；统计仍按整场事件算
+            var shownEvents by remember(selected) { mutableStateOf(40) }
             LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = ListPadding, verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 item {
                     val s = d?.summary
@@ -151,10 +159,15 @@ fun HistoryScreen(onBack: () -> Unit, onOpenHome: () -> Unit = {}, vm: HistoryVi
                 item {
                     val events = d?.events.orEmpty()
                     YsRows {
-                        events.forEachIndexed { i, ev ->
+                        events.take(shownEvents).forEachIndexed { i, ev ->
                             if (i > 0) Hairline()
                             EventRow(ev, d?.titles.orEmpty(), fmt)
                         }
+                    }
+                }
+                if (d != null && d.events.size > shownEvents) item {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                        TextAction("显示更多（还有 " + (d.events.size - shownEvents) + " 条）", { shownEvents += 40 })
                     }
                 }
             }

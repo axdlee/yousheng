@@ -251,6 +251,9 @@ fun VoiceSettingsScreen(onBack: () -> Unit, onOpenVoices: () -> Unit = {}, vm: V
     val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { micOk = it }
     LaunchedEffect(Unit) { vm.asrLoaded.value = AppGraph.asr.isLoaded }
     val cs = MaterialTheme.colorScheme
+    val cloud by vm.cloud.collectAsState()
+    var showCloud by remember { mutableStateOf(false) }
+    if (showCloud) CloudTtsSheet(onDismiss = { showCloud = false })
 
     YsScaffold(
         title = "语音控制",
@@ -269,6 +272,11 @@ fun VoiceSettingsScreen(onBack: () -> Unit, onOpenVoices: () -> Unit = {}, vm: V
                         YsPill(text = label, selected = settings.ttsEngine == k, onClick = { vm.setTtsEngine(k) })
                     }
                 }
+                YsRow(
+                    title = "云端 TTS 设置",
+                    subtitle = if (cloud.isConfigured) "已配置 · 点这里改 Key / 模型 / 音色" else "还没填 API Key：填了才会用云端 CosyVoice2，点这里填写",
+                    onClick = { showCloud = true },
+                )
                 Hairline()
                 Text("本地合成过热保护", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -288,11 +296,11 @@ fun VoiceSettingsScreen(onBack: () -> Unit, onOpenVoices: () -> Unit = {}, vm: V
                 Hairline()
                 Text("本地合成步数", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(2 to "2 步 · 快速（默认）", 3 to "3 步 · 均衡", 4 to "4 步 · 稳").forEach { (n, label) ->
+                    listOf(2 to "2 步 · 快速", 3 to "3 步 · 均衡（默认）", 4 to "4 步 · 稳").forEach { (n, label) ->
                         YsPill(text = label, selected = settings.zipSteps == n, onClick = { vm.setZipSteps(n) })
                     }
                 }
-                Text("步数越少越快（真机 46 字）：2 步 0.75 倍实时、3 步约 1.0、4 步 1.2–1.4。用你自己的克隆音色实测（4 段文本）：2 步与 4 步的可懂度（回环识别）相同、音色相似度 0.92 对 0.93，只是毛刺略多；8 步反而更差（偏离蒸馏目标），所以不提供。607 字长稿对照（同一克隆音色）：2 步的句内响度漂移略多（平均 2.5 dB、最大 6.7，4 步 1.6 / 4.2），合成后的响度归一会把突然变小的地方抬回来，所以默认 2 步：本地能追上播放，听感差异要靠人耳定。", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                Text("步数越少越快（真机 46 字）：2 步 0.75 倍实时、3 步约 1.0、4 步 1.2–1.4。Mac 端 2 个参考音色 × 4 段文本回环评测：3 步 CER 2.0%、音色相似度 0.881、大跳变 22/s，优于 2 步（3.7% / 0.865 / 29/s），4 步为 2.1% / 0.890 / 19/s；8 步反而更差（偏离蒸馏目标），所以不提供。默认 3 步：可懂度、像不像、毛刺最均衡；2 步更快但毛刺略多，4 步更稳但更慢更热。", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
             Hairline()
             Text("快捷命令示例", style = MaterialTheme.typography.titleSmall)
             Text(
@@ -302,6 +310,7 @@ fun VoiceSettingsScreen(onBack: () -> Unit, onOpenVoices: () -> Unit = {}, vm: V
                 style = MaterialTheme.typography.bodyMedium, color = cs.onSurface,
             )
             }
+            PolyphoneCard(vm, settings)
         }
     }
 }

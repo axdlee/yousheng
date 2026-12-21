@@ -34,6 +34,7 @@ import android.net.Uri
 import com.yousheng.live.core.data.db.VoiceProfileDao
 import com.yousheng.live.engine.asr.PttRecorder
 import com.yousheng.live.engine.tts.CloudTtsConfig
+import com.yousheng.live.engine.tts.CloudTtsEngine
 import com.yousheng.live.engine.tts.VoiceClone
 import com.yousheng.live.engine.tts.ZipVoiceProfiles
 import com.yousheng.live.engine.tts.PcmDecoder
@@ -103,10 +104,20 @@ class VoiceProfileViewModel(private val db: YouShengDatabase, private val settin
         message.emit("已保存「" + n.displayName + "」（下一条生效" + (if (cleared > 0) "，语速变了，已作废 " + cleared + " 条旧音频" else "") + "）")
     }
 
+    /** 删除音色：云端预设不能删；云端克隆（params 是 speech: uri）先从服务商账号删掉再删本地这一行，账号删不掉就不删（否则下次同步又回来） */
     fun delete(v: VoiceProfile) = viewModelScope.launch {
-        if (v.builtin) { message.emit("内置音色不能删除"); return@launch }
+        val isSyncedClone = v.id.startsWith(CloudTtsEngine.VOICE_ID_PREFIX) && v.params.startsWith("speech:") && v.id == CloudTtsEngine.voiceIdOf(v.params)
+        if (v.builtin && !isSyncedClone) { message.emit("云端预设音色不能删除；不想要可以点「禁用」"); return@launch }
+        if (isSyncedClone) {
+            val cfg = settings.cloudTts.first()
+            val ok = withContext(Dispatchers.IO) { runCatching { CloudTtsEngine.deleteCustomVoice(cfg, v.params) }.getOrElse { message.emit("删除云端音色失败：" + (it.message ?: it.toString())); false } }
+            if (!ok) return@launch
+            PlaybackLink.invalidateCloudVoices()
+        }
         db.voiceProfileDao().delete(v)
-        message.emit("已删除「" + v.displayName + "」")
+        if (settings.settings.first().voiceId == v.id) settings.setVoice("")
+        if (settings.settings.first().duoVoiceId == v.id) settings.setDuoVoiceId("")
+        message.emit("已删除「" + v.displayName + "」" + (if (isSyncedClone) "（服务商账号里的克隆也一起删了）" else ""))
     }
 
     fun preview(v: VoiceProfile, text: String, force: Boolean = false) = viewModelScope.launch {
@@ -138,23 +149,28 @@ class VoiceProfileViewModel(private val db: YouShengDatabase, private val settin
     }
 
     /** 直接录最多 12 秒当参考音频：录完自动落成新音色 */
-    fun toggleRecord(name: String, text: String) {
-        if (recording.value) { stopRecord(name, text); return }
+    /** 录音克隆的目标：null = 本地 ZipVoice；否则为云端模型 id（录完直接上传，不落本地） */
+    private var recordCloudModel: String? = null
+
+    fun toggleRecord(name: String, text: String, cloudModel: String? = null) {
+        if (recording.value) { stopRecord(name, text, cloudModel); return }
+        recordCloudModel = cloudModel
         if (text.isBlank()) { cloneMsg.value = "先填参考文本：录的时候照着它念"; return }
         val rec = PttRecorder(AppGraph.appCtx, ZipVoiceTtsEngine.MAX_REF_SECONDS)
         val err = rec.start()
         if (err != null) { cloneMsg.value = "录音失败：" + err; return }
         recorder = rec; recording.value = true
         cloneMsg.value = "录音中…照着参考文本念，念完点「停止并导入」（最多 12 秒）"
-        viewModelScope.launch { kotlinx.coroutines.delay(ZipVoiceTtsEngine.MAX_REF_SECONDS * 1000L + 800); if (recording.value) stopRecord(name, text) }
+        viewModelScope.launch { kotlinx.coroutines.delay(ZipVoiceTtsEngine.MAX_REF_SECONDS * 1000L + 800); if (recording.value) stopRecord(name, text, recordCloudModel) }
     }
-    private fun stopRecord(name: String, text: String) = viewModelScope.launch {
+    private fun stopRecord(name: String, text: String, cloudModel: String? = recordCloudModel) = viewModelScope.launch {
         val rec = recorder ?: return@launch
         recorder = null
         val res = withContext(Dispatchers.IO) { runCatching { rec.stop() }.getOrNull() }
         recording.value = false
         if (res == null || res.durationMs < 800) { cloneMsg.value = "录音太短，没有导入"; return@launch }
         if (res.rmsDb < -50 || res.silenced) { cloneMsg.value = "录音几乎无声（" + "%.1f".format(res.rmsDb) + " dBFS" + (if (res.silenced) "，被系统静音" else "") + "），没有导入；请靠近手机再念一遍"; return@launch }
+        if (cloudModel != null) { uploadClone(CloudTtsEngine.wavBytes(res.samples, res.sampleRate), "audio/wav", "ref.wav", name, text, cloudModel); return@launch }
         val pcm = PcmDecoder.resample(res.samples, res.sampleRate, ZipVoiceTtsEngine.SAMPLE_RATE)
         cloneMsg.value = withContext(Dispatchers.IO) {
             runCatching { val v = ZipVoiceTtsEngine.saveVoicePcm(AppGraph.appCtx, pcm, name, text); "已导入「" + v.displayName + "」（录了 " + res.durationMs / 1000.0 + " 秒），点「试听」听听像不像" }
@@ -174,6 +190,46 @@ class VoiceProfileViewModel(private val db: YouShengDatabase, private val settin
         }
         cloning.value = false
         refreshLocal()
+    }
+
+    // ---------------------------------------------------------------- 克隆到云端（硅基流动 CosyVoice2 / MOSS-TTSD）
+    /** 可克隆的云端模型（音色管理页「克隆到」芯片）；预设音色只有 CosyVoice2 有 */
+    val cloudCloneModels = listOf(CloudTtsConfig.MODEL_COSYVOICE2 to "CosyVoice2", CloudTtsConfig.MODEL_MOSS_TTSD to "MOSS-TTSD")
+
+    /** 选音频文件克隆到云端：原样上传（wav / mp3 都行），参考文本必须是音频原文 */
+    fun cloneToCloud(uri: Uri, name: String, text: String, model: String) = viewModelScope.launch {
+        if (name.isBlank()) { cloneMsg.value = "先给这个声音起个名字"; return@launch }
+        if (text.isBlank()) { cloneMsg.value = "先填参考文本：音频里说的那句话，一字不差"; return@launch }
+        val bytes = withContext(Dispatchers.IO) { runCatching { readAudio(uri) }.getOrElse { cloneMsg.value = "读取音频失败：" + (it.message ?: it.toString()); null } } ?: return@launch
+        uploadClone(bytes.first, bytes.second, bytes.third, name, text, model)
+    }
+
+    /** 从 SAF 读音频字节 + MIME + 文件名（上传要带扩展名，文件名只留 ASCII） */
+    private fun readAudio(uri: Uri): Triple<ByteArray, String, String> {
+        val ctx = AppGraph.appCtx
+        val bytes = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: throw IllegalStateException("打不开这个文件")
+        require(bytes.size in 1_000..20_000_000) { "音频文件太大或太小（" + bytes.size / 1024 + " KB），云端克隆建议 3–15 秒" }
+        var fname = ""
+        runCatching { ctx.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c -> if (c.moveToFirst()) fname = c.getString(0) ?: "" } }
+        val mime = ctx.contentResolver.getType(uri) ?: if (fname.endsWith(".mp3", true)) "audio/mpeg" else "audio/wav"
+        return Triple(bytes, mime, fname.ifBlank { "ref.wav" })
+    }
+
+    private suspend fun uploadClone(audio: ByteArray, mime: String, fileName: String, name: String, text: String, model: String) {
+        val modelName = cloudCloneModels.firstOrNull { it.first == model }?.second ?: model
+        cloning.value = true
+        cloneMsg.value = "正在上传到云端 " + modelName + "…"
+        val cfg = settings.cloudTts.first()
+        cloneMsg.value = withContext(Dispatchers.IO) {
+            runCatching {
+                val v = CloudTtsEngine.cloneVoice(cfg, audio, mime, fileName, name.trim(), text.trim(), model)
+                // 先把新音色写进库，页面马上能看到；speakerId 由播放服务重新拉取 voice/list 后对齐
+                db.voiceProfileDao().upsert(VoiceProfile(id = v.id, engineId = CloudTtsEngine.ID, modelVersion = v.model ?: cfg.model, speakerId = 0, displayName = v.displayName, tags = "zh,云端", speed = cfg.speed, builtin = true, params = v.ref ?: "", capabilities = ""))
+                "已克隆到云端「" + v.displayName + "」（" + modelName + "），点「试听」听听像不像"
+            }.getOrElse { "云端克隆失败：" + (it.message ?: it.toString()) }
+        }
+        cloning.value = false
+        PlaybackLink.invalidateCloudVoices()
     }
 
     fun deleteLocal(id: String) = viewModelScope.launch {
@@ -199,7 +255,7 @@ class VoiceProfileViewModel(private val db: YouShengDatabase, private val settin
     companion object {
         /** 统一测试句（PRD F-16）：古诗 / 笑话 / 长故事 / 行话 / 数字；涉及主题的句子取自主播档案，不写死任何主题。 */
         fun testSentences(): List<Pair<String, String>> {
-            val topic = BroadcasterProfileRuntime.current.topicLine().ifBlank { "手艺" }
+            val topic = BroadcasterProfileRuntime.current.topicLine().ifBlank { "日常陪伴" }
             return listOf(
                 "古诗" to "床前明月光，疑是地上霜。举头望明月，低头思故乡。",
                 "笑话" to "有人问我，做" + topic + "这行最难的是什么？我说，是忍住不解释。",

@@ -29,6 +29,11 @@ class YouShengApp : Application() {
         if (BuildConfig.BUNDLE_MODELS) {
             kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
                 com.yousheng.live.engine.model.BundledModels.ensure(this@YouShengApp)
+                // 首启时 ensureSeeded 的音色同步可能跑在模型释放完成之前（那时 scanVoices 还看不到示例音色）：释放完再对一次账，并给没选过主音色的用户挑个默认音色
+                runCatching {
+                    com.yousheng.live.engine.tts.ZipVoiceProfiles.sync(this@YouShengApp, AppGraph.db.voiceProfileDao(), com.yousheng.live.engine.tts.ZipVoiceTtsEngine.scanVoices(this@YouShengApp))
+                    AppGraph.ensureDefaultVoice()
+                }.onFailure { android.util.Log.w("YS/Model", "内置模型释放后音色同步失败", it) }
             }
         }
     }

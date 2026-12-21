@@ -72,3 +72,14 @@ description: 一加 Ace 3 真机调试流程（无线 adb、亮屏保活、探�
 - 拉 Room 库看最新写入：主 db 和 `-wal` 要一起 `exec-out run-as … cat` 到同一个本地目录（同名 -wal），否则只看到旧数据；列名是 `reviewStatus / speechText / createdAt`（驼峰，不是 snake_case）。
 - mock-llm 的 soundScript 必须带全文（真实模型把整篇写进 segments），只给「开场」会让播放器只念两个字；同一 seed 的稿子会被去重拒绝（「与已有内容近似」），换 seed 再生成。
 
+
+## 模拟器无输入法与 pm clear（2026-12-20）
+- `settings get secure default_input_method` 为 null 时 `input text` 直接进焦点框、没有键盘；要填多个 EditText 用 `tools/testing/fill.py <serial> --from N text1 text2 …`（每填一个重新 dump，只认 class=android.widget.EditText）。`input text` 不能带逗号，空格写 %s。
+- `pm clear` 会连 /sdcard/Android/data/<pkg>/files/ 一起清：本地模型要重推 `adb push models/zipvoice-distill-int8 /sdcard/Android/data/com.yousheng.live.debug/files/models/` + `chmod -R a+rX`；浮窗权限 `appops set <pkg> SYSTEM_ALERT_WINDOW allow`；首启通知权限弹窗点 Allow（540,1283 附近）。
+- 节点工具：`python3 /tmp/nodes.py <serial>`（'text|desc' cls C [x1,y1][x2,y2]）、`python3 /tmp/tapn.py <label> [first|last|n]`（点第 n 个匹配，默认最后一个）；uiautomator 不列屏幕外节点（w=0 被过滤），ModalBottomSheet 用 KEYCODE_BACK 会直接关闭。
+
+## 第二轮全方位审计（2026-12-21）
+- 模拟器全页回归前先 `adb -s emulator-5554 shell am force-stop com.yousheng.live.debug`，否则 `am start` 会恢复上次任务栈，导致入口误报 MISS。
+- 审计结果：pages.walk 22 页在清理任务栈后 `fails=0 fatal=0`；冷启动 1769/776/779 ms，空闲 PSS 约 140 MB。
+- 证据目录：`docs/testing/evidence/2026-12-21/audit2/`；报告：`docs/testing/全方位审计-2026-12-21.md`。
+- 真机结论不能由模拟器替代：POC-06 四小时、POC-01b 录屏内录及阶段 02–05 最终听感仍需用户方便时交回设备。

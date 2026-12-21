@@ -123,7 +123,7 @@ description: 有声小筑端侧 AI 的选型结论与实测数据：TTS 内置 C
 ## ZipVoice 线程数与步数（2026-12-20，一加 Ace 3 实测）
 
 - 线程不是越多越快：2/4/6/8 线程 RTF 1.69 / 1.23–1.40 / 1.50 / 1.98（8 Gen 2 只有 1 大 3 中核能用，小核拖后腿），默认 4 是最优；`Settings.zipThreads` 可调，改了要重载引擎（构造时固定）。
-- 步数是真正的速度杠杆：2 步 0.75 倍实时、4 步 1.23、8 步 2.75；2 步回环 CER 与 4 步相同（0.065），自然度需人耳判断；`Settings.zipSteps` 默认 4。
+- 步数是真正的速度杠杆：2 步 0.75 倍实时、4 步 1.23、8 步 2.75；2 步回环 CER 与 4 步相同（0.065），自然度需人耳判断；`Settings.zipSteps` 默认 3（2 步 0.75 倍实时、3 步约 0.9–1.0 倍实时、4 步 1.2–1.4；12-20 晚用户要求 2→3，语音控制页标「3 步 · 均衡（默认）」）。
 - 测基准用探针 TTS 页（线程芯片 1/2/4/6/8、步数 2/4/8、46 字固定文本），换线程后要「释放 → 加载」才会生效（加载按钮只在换模型时重新启用）。
 - TTS 里的「呲啦」是 ZipVoice int8 合成信号内部毛刺（audio_flinger 我方 track Underruns=0，跳变成簇远离静音边界），别去改播放管线；根治走云端。
 
@@ -133,9 +133,16 @@ description: 有声小筑端侧 AI 的选型结论与实测数据：TTS 内置 C
 - `AudioPost`（engine/tts/AudioPost.kt）替代峰值归一：门限 + **周期性有声判定**（8 kHz 自相关 70–400 Hz，峰值比 >0.5 且高于底噪 +8 → 语音，只抬不压）→ 短语响度归一 + 慢速自动增益（掉 ≤8 dB 补六成、更多补八成最多 16 dB）→ 扩张器压停顿底噪 → −18 dBFS 归一 → 软限幅。v1 只看电平会把下坠的浊音当停顿压得更小，v2 已修。
 - 缓存规则版本 = `PolyphoneFixer.VERSION × 100 + AudioPost.VERSION`（当前 402）；改任何读法规则或后处理参数都要升版本，否则旧缓存继续播旧读法。
 - 多音字规则 v4：推倒/打倒/晕倒/倒下… → 岛（三声）。**「得」děi 没有同音字**（词典单字 得=dé、嘚=dē），改走补充词典 `assets/tts/lexicon-extra.txt`（那得/就得/还得/得看/得去… 59 条，`tools/tts-eval/lexicon-extra-gen.py` 生成），`ZipVoiceTtsEngine.mergedLexicon` 首次合并（最长匹配，新词无冲突）。新读法问题先查词典：`grep -n '^词 ' models/zipvoice-distill-int8/lexicon.txt`（格式 `词 声母 韵母`，去 q0 u4、给 g0 ei3）。
-- 步数对照（Mac，温言克隆，607 字）：2 步句内漂移 mean 2.5 / max 6.7 dB vs 4 步 1.6 / 4.2，不是「突然变小」主因；默认步数改 2（真机 0.75 倍实时）。sherpa-onnx 2.0.4 引擎未改，所有处理都在引擎外（文本、词典数据、输出 PCM、拼接静音）。
+- 步数对照（Mac，温言克隆，607 字）：2 步句内漂移 mean 2.5 / max 6.7 dB vs 4 步 1.6 / 4.2，不是「突然变小」主因；默认步数先改 2、12-20 晚最终 3（真机 2 步 0.75 倍实时）。sherpa-onnx 2.0.4 引擎未改，所有处理都在引擎外（文本、词典数据、输出 PCM、拼接静音）。
 
 ## 「电流呲啦 / 爆裂音」排查口径（2026-12-20 第二次归因）
 - 先分清是播放还是合成：拉 `files/audio/*.wav` 逐样本算相邻样本突变（>0.3 满幅 = 大跳变，脚本思路见 docs/testing/阶段00-真机测试记录.md「电流呲啦第二次归因」）。文件里就有 → 合成；文件干净但听感有 → 再查拼接/输出层（接缝经 6 ms 淡入淡出、audio_flinger 我方 track Underruns）。
 - 爆裂密度跟着参考音频走：示例 news-female 参考 84 大跳变/秒、leijun-1 底噪 -42 dB；用它们当主音色/搭档必然带杂音。干净克隆（云端预设念参考句生成）≈0。
 - AudioPost v2 只能减不能消（54.7→23.6/秒），declick 再收紧会误伤齿音；要彻底没有走云端。
+
+
+## 云端音色克隆（2026-12-20，ADR 0019）
+- 硅基流动 API（Mac curl + 模拟器真实调用核对，文档站是 Next.js SPA，看 `docs.siliconflow.com/llms.txt` 索引与 `.md` 页）：`POST {base}/uploads/audio/voice` multipart（model / customName / text 必填；file 二进制或 `audio=data:audio/mpeg;base64,…`）→ `{uri: "speech:<customName>:<模型id>:<音色id>"}`；`GET {base}/audio/voice/list` → `{result:[{model, customName, text, uri}]}`（文档写 results，实测键是 result）；`POST {base}/audio/voice/deletions` JSON `{uri}`；合成 `voice = uri`。参考音频 <30 s、建议 8–10 s、单人无底噪，格式 mp3/wav/pcm/opus；text 必须是音频原文。CosyVoice2 与 MOSS-TTSD 都接受上传。
+- 代码：`TtsVoice.model`（克隆所属模型，预设/本地为 null）；`CloudTtsEngine.cloneVoice / deleteCustomVoice / wavBytes`；`fetchCustomVoices` 读 `model`；`synthesize` 用 `v.model ?: cfg.model`（MOSS 请求体不带 CosyVoice 的 speed / sample_rate）；`PlaybackService.invalidateCloudVoices()` 置 `cloudVoicesStale`，下次 `cloudEngineLocked` 时释放 cloudInst 重拉；`VoiceProfileViewModel.cloneToCloud / toggleRecord(name, text, cloudModel)`；删除云端克隆 = 先服务商后本地，预设只能禁用。
+- 单测：`CloudTtsEngineTest` 用 `com.sun.net.httpserver.HttpServer` 本机桩（respond 回 ByteArray，别把 wav 走字符串），为此 app/build.gradle.kts 开了 `unitTests.isReturnDefaultValues = true`（JUnit 断言顺序是 (message, cond)）。
+- 模拟器坑：pm clear 会清掉 /sdcard/Android/data/<pkg>/files/（本地模型要重推 `adb push models/zipvoice-distill-int8 …/files/models/` + chmod -R a+rX）；模拟器没有默认输入法时 `input text` 直接进焦点框、无键盘，`KEYCODE_BACK` 会关掉 ModalBottomSheet；`input text` 不能带逗号（逗号后内容丢），空格写 %s。

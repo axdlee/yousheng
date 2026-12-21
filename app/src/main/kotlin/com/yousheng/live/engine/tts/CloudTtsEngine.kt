@@ -70,9 +70,11 @@ class CloudTtsEngine(val cfg: CloudTtsConfig, customVoices: List<TtsVoice> = emp
 
     override suspend fun synthesize(text: String, params: TtsParams, target: File): SynthesisResult = withContext(Dispatchers.IO) {
         val v = voices.firstOrNull { it.speakerId == params.speakerId } ?: voices.first()
-        val cosy = cfg.model.contains("CosyVoice", ignoreCase = true)
+        // 克隆音色可能属于另一个云端模型（CosyVoice2 / MOSS-TTSD 都能克隆）：按音色选模型，预设音色沿用配置的模型
+        val model = v.model ?: cfg.model
+        val cosy = model.contains("CosyVoice", ignoreCase = true)
         val body = buildJsonObject {
-            put("model", cfg.model)
+            put("model", model)
             put("input", text)
             put("voice", v.ref ?: cfg.voice)
             put("response_format", "wav")
@@ -141,10 +143,76 @@ class CloudTtsEngine(val cfg: CloudTtsConfig, customVoices: List<TtsVoice> = emp
                         val uri = o["uri"]?.jsonPrimitive?.content ?: return@mapNotNull null
                         val name = o["customName"]?.jsonPrimitive?.content ?: uri
                         if (!uri.startsWith("speech:")) return@mapNotNull null
-                        TtsVoice(id = voiceIdOf(uri), speakerId = 0, displayName = name, lang = "zh", ref = uri)
+                        TtsVoice(id = voiceIdOf(uri), speakerId = 0, displayName = name, lang = "zh", ref = uri, model = o["model"]?.jsonPrimitive?.content)
                     }
                 } finally { c.disconnect() }
             }.getOrElse { Log.w(TAG, "拉取自定义音色失败: " + it.message); emptyList() }
+        }
+
+        /**
+         * 上传克隆音色到硅基流动（POST /uploads/audio/voice，multipart：model / customName / text 必填，file 为参考音频）。
+         * 2026-12-20 Mac 实测：CosyVoice2 与 MOSS-TTSD 都接受 wav，返回 {uri: "speech:<名>:<id>:<id>"}，uri 直接当合成用的 voice；
+         * 同一个 customName 再传一次会生成新的 uri（服务商不去重），要换声音先删旧的。
+         */
+        fun cloneVoice(cfg: CloudTtsConfig, audio: ByteArray, mime: String, fileName: String, customName: String, text: String, model: String): TtsVoice {
+            if (!cfg.isConfigured) throw TtsException("还没配置云端 TTS 的 API Key")
+            if (customName.isBlank()) throw TtsException("克隆音色需要一个名字")
+            if (text.isBlank()) throw TtsException("克隆音色需要参考音频的原文")
+            val boundary = "----YouSheng" + java.util.UUID.randomUUID().toString().replace("-", "")
+            val crlf = "\r\n".toByteArray(Charsets.UTF_8)
+            fun field(name: String, value: String): ByteArray = ("--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + name + "\"\r\n\r\n").toByteArray(Charsets.UTF_8) + value.toByteArray(Charsets.UTF_8) + crlf
+            // 文件名只留 ASCII：multipart 头是按字节拼的，中文名在部分服务端会被截断
+            val safeName = fileName.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "ref.wav" }
+            val body = java.io.ByteArrayOutputStream().apply {
+                write(field("model", model)); write(field("customName", customName.trim())); write(field("text", text.trim()))
+                write(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"" + safeName + "\"\r\nContent-Type: " + mime + "\r\n\r\n").toByteArray(Charsets.UTF_8))
+                write(audio); write(crlf)
+                write(("--" + boundary + "--\r\n").toByteArray(Charsets.UTF_8))
+            }.toByteArray()
+            val c = (URL(cfg.baseUrl.trimEnd('/') + "/uploads/audio/voice").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"; connectTimeout = 15_000; readTimeout = 120_000; doOutput = true
+                setRequestProperty("Authorization", "Bearer " + cfg.apiKey)
+                setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary)
+                setFixedLengthStreamingMode(body.size)
+            }
+            try {
+                c.outputStream.use { it.write(body) }
+                val code = c.responseCode
+                val txt = (if (code == 200) c.inputStream else c.errorStream)?.bufferedReader()?.readText()?.take(400) ?: ""
+                if (code != 200) throw TtsException("上传克隆音色失败 HTTP " + code + " " + txt)
+                val uri = Json.parseToJsonElement(txt).jsonObject["uri"]?.jsonPrimitive?.content ?: throw TtsException("上传克隆音色：服务商没有返回 uri")
+                Log.i(TAG, "云端克隆音色已上传 model=" + model + " bytes=" + audio.size + " uri=" + uri)
+                return TtsVoice(id = voiceIdOf(uri), speakerId = 0, displayName = customName.trim(), lang = "zh", ref = uri, model = model)
+            } finally { c.disconnect() }
+        }
+
+        /** 删除账号里的克隆音色（POST /audio/voice/deletions，JSON {uri}）；非 200 抛异常，调用方据此决定要不要删本地这一行 */
+        fun deleteCustomVoice(cfg: CloudTtsConfig, uri: String): Boolean {
+            if (!cfg.isConfigured) throw TtsException("还没配置云端 TTS 的 API Key")
+            val body = buildJsonObject { put("uri", uri) }.toString()
+            val c = (URL(cfg.baseUrl.trimEnd('/') + "/audio/voice/deletions").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"; connectTimeout = 15_000; readTimeout = 30_000; doOutput = true
+                setRequestProperty("Authorization", "Bearer " + cfg.apiKey)
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            }
+            try {
+                c.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                val code = c.responseCode
+                if (code != 200) throw TtsException("删除云端音色失败 HTTP " + code + " " + (c.errorStream?.bufferedReader()?.readText()?.take(300) ?: ""))
+                Log.i(TAG, "云端克隆音色已删除 uri=" + uri)
+                return true
+            } finally { c.disconnect() }
+        }
+
+        /** 16 位单声道 PCM 封成 wav（录音上传云端克隆用；云端接受任意采样率，不重采样） */
+        fun wavBytes(pcm: ShortArray, sampleRate: Int): ByteArray {
+            val data = pcm.size * 2
+            val b = java.nio.ByteBuffer.allocate(44 + data).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            b.put("RIFF".toByteArray()); b.putInt(36 + data); b.put("WAVE".toByteArray()); b.put("fmt ".toByteArray())
+            b.putInt(16); b.putShort(1); b.putShort(1); b.putInt(sampleRate); b.putInt(sampleRate * 2); b.putShort(2); b.putShort(16)
+            b.put("data".toByteArray()); b.putInt(data)
+            pcm.forEach { b.putShort(it) }
+            return b.array()
         }
 
         fun presetVoices(model: String): List<TtsVoice> = when (model) {

@@ -5,6 +5,7 @@ import com.yousheng.live.core.model.MaterialFts
 import com.yousheng.live.core.model.MaterialSegment
 import com.yousheng.live.core.data.db.YouShengDatabase
 import com.yousheng.live.core.model.BlockedMaterial
+import com.yousheng.live.core.model.Category
 import com.yousheng.live.core.model.Material
 import com.yousheng.live.core.model.MaterialOrigin
 import com.yousheng.live.core.model.ReviewStatus
@@ -13,6 +14,9 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.util.UUID
+
+/** 栏目删除后从回收站找回的素材归入这个栏目（没有就懒创建） */
+const val UNCATEGORIZED_ID = "uncategorized"
 
 /** 导入/导出的 JSON 结构：字段与 Material 一一对应，缺省值兼容旧文件。 */
 @Serializable
@@ -48,6 +52,9 @@ class MaterialRepository(private val db: YouShengDatabase) {
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = true; encodeDefaults = true }
 
     fun observeAll(): Flow<List<Material>> = db.materialDao().observeAllLive()
+
+    /** 含回收站：素材页的回收站视图需要看到 deletedAt != null 的条目 */
+    fun observeAllWithTrash(): Flow<List<Material>> = db.materialDao().observeAllWithTrash()
     fun observeCategories(): Flow<List<com.yousheng.live.core.model.Category>> = db.categoryDao().observeAll()
     fun observeBlocked(): Flow<List<BlockedMaterial>> = db.blockedMaterialDao().observeAll()
 
@@ -134,6 +141,16 @@ class MaterialRepository(private val db: YouShengDatabase) {
 
     suspend fun restore(ids: List<String>) {
         db.materialDao().restoreAll(ids)
+        // 栏目被删后再从回收站恢复的素材：原栏目已不存在，categoryId 悬空（列表显示英文 id，调度永远选不到）→ 归到「未分类」栏目，可在素材页批量改栏目
+        val liveCats = db.categoryDao().all()
+        val liveIds = liveCats.map { it.id }.toSet()
+        val orphans = byIds(ids).filter { it.categoryId.isNotBlank() && it.categoryId !in liveIds }
+        if (orphans.isNotEmpty()) {
+            if (UNCATEGORIZED_ID !in liveIds) {
+                db.categoryDao().upsert(Category(id = UNCATEGORIZED_ID, name = "未分类", description = "栏目删除后从回收站找回的素材", sortOrder = (liveCats.maxOfOrNull { it.sortOrder } ?: 0) + 10, builtin = false))
+            }
+            orphans.forEach { db.materialDao().setCategory(it.id, UNCATEGORIZED_ID) }
+        }
         for (m in byIds(ids)) db.materialFtsDao().insertAll(listOf(toFts(m)))
     }
 

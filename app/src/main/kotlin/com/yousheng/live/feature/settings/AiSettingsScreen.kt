@@ -53,6 +53,12 @@ import com.yousheng.live.engine.ai.LlmProtocol
 import com.yousheng.live.engine.ai.LlmProviders
 import com.yousheng.live.ui.components.YsShape
 import com.yousheng.live.ui.components.YsSwitchRow
+import com.yousheng.live.ui.components.YsRow
+import com.yousheng.live.core.data.AppGraph
+import com.yousheng.live.engine.tts.CloudTtsConfig
+import com.yousheng.live.engine.tts.VoiceCatalog
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.GraphicEq
 
 /** F-12 自定义 Provider 设置：Base URL / 路径 / 请求头 / 模型 / Key（Keystore 加密）/ 温度 / 最大输出 / 超时 / 并发 / 每日 token 限制 / 连接测试 / 调用记录。 */
 @OptIn(ExperimentalLayoutApi::class)
@@ -60,6 +66,7 @@ import com.yousheng.live.ui.components.YsSwitchRow
 fun AiSettingsScreen(onBack: () -> Unit, vm: AiSettingsViewModel = viewModel(factory = AiSettingsViewModel.factory())) {
     val autoReview by vm.autoReview.collectAsStateWithLifecycle()
     val callLog by vm.callLog.collectAsStateWithLifecycle()
+    val callTotal by vm.callTotal.collectAsStateWithLifecycle()
     val todayTokens by vm.todayTokens.collectAsStateWithLifecycle()
     val testResult by vm.testResult.collectAsState()
     val testing by vm.testing.collectAsState()
@@ -102,10 +109,13 @@ fun AiSettingsScreen(onBack: () -> Unit, vm: AiSettingsViewModel = viewModel(fac
         headers = headers.lines().mapNotNull { l -> l.split(":", limit = 2).takeIf { it.size == 2 }?.let { it[0].trim() to it[1].trim() } }.toMap(),
         model = model.trim(), lightModel = lightModel.trim(), fallbackModel = fallbackModel.trim(),
         apiKey = apiKey, // 空串 = 保持原 Key（saveLlm 的约定）
-        temperature = temperature.toFloatOrNull() ?: 0.7f, maxOutputTokens = maxTokens.toIntOrNull() ?: 2048,
-        timeoutSec = timeout.toIntOrNull() ?: 60, concurrency = concurrency.toIntOrNull() ?: 1, dailyTokenLimit = dailyLimit.toLongOrNull() ?: 200_000,
+        temperature = temperature.toFloatOrNull() ?: 0.7f, maxOutputTokens = maxTokens.toIntOrNull() ?: 20480,
+        timeoutSec = timeout.toIntOrNull() ?: 120, concurrency = concurrency.toIntOrNull() ?: 1, dailyTokenLimit = dailyLimit.toLongOrNull() ?: 200_000,
     )
     val cs = MaterialTheme.colorScheme
+    val cloud by AppGraph.settings.cloudTts.collectAsState(initial = CloudTtsConfig("", ""))
+    val cloudReady = cloud.isConfigured
+    var showCloud by remember { mutableStateOf(false) }
     val context = LocalContext.current
 
     // 服务商预设只是帮用户填好地址与默认模型（用户 2026-12-20：OpenAI / Anthropic 格式的任何服务商都要能用，不绑死智谱）
@@ -142,7 +152,7 @@ fun AiSettingsScreen(onBack: () -> Unit, vm: AiSettingsViewModel = viewModel(fac
                 TextArea(value = headers, onValueChange = { headers = it }, placeholder = "X-Title: YouSheng")
                 Lab("主模型（原创生成）")
                 YsField(value = model, onValueChange = { model = it }, placeholder = "", trailing = if (models.isEmpty()) null else ({ TextAction("选", { pickTarget = 0 }) }))
-                Lab("轻量模型（标签/纠音/复杂指令，可空=用主模型）")
+                Lab("轻量模型（选题、栏目规则、档案整理等短任务，可空=用主模型）")
                 YsField(value = lightModel, onValueChange = { lightModel = it }, placeholder = "", trailing = if (models.isEmpty()) null else ({ TextAction("选", { pickTarget = 1 }) }))
                 Lab("备用模型（429/5xx 后切换，可空）")
                 YsField(value = fallbackModel, onValueChange = { fallbackModel = it }, placeholder = "", trailing = if (models.isEmpty()) null else ({ TextAction("选", { pickTarget = 2 }) }))
@@ -163,7 +173,7 @@ fun AiSettingsScreen(onBack: () -> Unit, vm: AiSettingsViewModel = viewModel(fac
                     )
                 }
                 Lab("API Key（Keystore 加密保存；留空保持不变）")
-                // YsField 不支持掩码输入，Key 保留 OutlinedTextField 并对齐胶囊字段样式
+                // Key 用 OutlinedTextField 的 PasswordVisualTransformation 掩码（语义树只露圆点，uiautomator 读不到明文）
                 OutlinedTextField(
                     value = apiKey, onValueChange = { apiKey = it }, modifier = Modifier.fillMaxWidth(), singleLine = true,
                     placeholder = { Text("••••••••••••••••") }, visualTransformation = PasswordVisualTransformation(),
@@ -180,7 +190,7 @@ fun AiSettingsScreen(onBack: () -> Unit, vm: AiSettingsViewModel = viewModel(fac
                         Lab("每日 token 上限")
                         YsField(value = dailyLimit, onValueChange = { dailyLimit = it.filter(Char::isDigit) }, placeholder = "")
                         Spacer(Modifier.height(6.dp))
-                        Text("今日已用 " + todayTokens, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                        Text("今日已用 " + todayTokens + " · 达到上限后不再发起新的生成", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -193,7 +203,17 @@ fun AiSettingsScreen(onBack: () -> Unit, vm: AiSettingsViewModel = viewModel(fac
                 }
             }
             YsCard { YsSwitchRow("AI 生成后自动入库", help = "默认开：生成好的内容直接入库可播；关闭则进「AI 创作室」待审列表，确认后才播", checked = autoReview, onChange = { vm.setAutoReview(it) }) }
-            YsSectionLabel("最近调用")
+            YsSectionLabel("播讲声音", help = "云端 TTS 是默认播讲引擎（CosyVoice2，音质好、延迟低）；没填 Key 时自动用随安装包内置的本地 ZipVoice。Key 只存在这台手机上")
+        YsCard {
+            YsRow(
+                title = if (cloudReady) "云端 TTS · 已配置" else "云端 TTS · 还没填 Key",
+                icon = Icons.Outlined.GraphicEq,
+                subtitle = if (cloudReady) "模型 " + cloud.model.substringAfterLast('/') + " · 音色 " + (VoiceCatalog.cloudPresetName(cloud.voice.substringAfterLast(':')) ?: cloud.voice.ifBlank { "服务默认" }) else "填硅基流动 API Key 后才会用云端；点这里填写",
+                onClick = { showCloud = true },
+            )
+        }
+        if (showCloud) CloudTtsSheet(onDismiss = { showCloud = false })
+        YsSectionLabel("最近调用")
             YsCard {
                 if (callLog.isEmpty()) Text("还没有调用记录", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
                 callLog.forEachIndexed { i, c ->
@@ -205,6 +225,12 @@ fun AiSettingsScreen(onBack: () -> Unit, vm: AiSettingsViewModel = viewModel(fac
                             Text((if (c.ok) "✓ " else "✗ ") + (c.promptTokens + c.completionTokens) + " tok · " + c.latencyMs + " ms", style = MaterialTheme.typography.bodyMedium, color = if (c.ok) cs.primary else cs.error)
                         }
                         c.error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = cs.error, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                    }
+                }
+                if (callLog.isNotEmpty() && callLog.size < callTotal) {
+                    Hairline()
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                        TextAction("加载更多（还有 " + (callTotal - callLog.size) + " 条）", { vm.loadMoreCalls() })
                     }
                 }
             }

@@ -15,6 +15,7 @@ import com.yousheng.live.core.model.BroadcasterProfile
 import com.yousheng.live.core.model.Category
 import com.yousheng.live.core.model.KnowledgeItem
 import com.yousheng.live.core.model.ProgramPlan
+import com.yousheng.live.engine.ai.AiMissingPrompt
 import com.yousheng.live.engine.ai.LlmClient
 import com.yousheng.live.engine.ai.PlanGenerator
 import com.yousheng.live.engine.ai.ProfileAssistant
@@ -52,7 +53,7 @@ class ProfileViewModel(
 
     private suspend fun ready(): Boolean {
         if (busy.value) { message.emit("正在处理上一项，稍等"); return false }
-        if (!configured.value) { message.emit("尚未配置 AI 服务，请先到 AI 设置填写"); return false }
+        if (!configured.value) { AiMissingPrompt.show(); return false }
         return true
     }
 

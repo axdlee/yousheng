@@ -20,6 +20,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
@@ -87,13 +88,14 @@ private fun switchRootTab(backStack: MutableList<NavKey>, tab: com.yousheng.live
 @Serializable data object CategoryListRoute : NavKey
 @Serializable data class CategoryEditRoute(val categoryId: String?) : NavKey
 @Serializable data object MaterialListRoute : NavKey
+    @Serializable data class MaterialCategoryRoute(val categoryId: String) : NavKey
 @Serializable data class MaterialEditorRoute(val materialId: String?) : NavKey
 @Serializable data object StudioRoute : NavKey
 @Serializable data object AiSettingsRoute : NavKey
 @Serializable data object VoiceSettingsRoute : NavKey
 @Serializable data object ProbeRoute : NavKey
 /** 从「更多 · 使用引导」重看首次引导（带返回）。 */
-@Serializable data object OnboardingRoute : NavKey
+@Serializable data class OnboardingRoute(val start: String? = null) : NavKey
 @Serializable data object KnowledgeRoute : NavKey
 @Serializable data object ProfileRoute : NavKey
 @Serializable data object RemoteRoute : NavKey
@@ -159,6 +161,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        // 栏目/方案名可能刚被改过：刷新本地指令引擎的词表，语音/文字指令才能命中新名字
+        com.yousheng.live.engine.command.LocalCommandParser.refreshLexicon(AppGraph.db, lifecycleScope)
+    }
+
     @OptIn(ExperimentalMaterial3Api::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         // 全局深色，系统栏图标始终用浅色
@@ -179,12 +187,21 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(Unit) { PlaybackLink.results.collect { r -> if (!onHome) rootSnackbar.showSnackbar(r.message) } }
                 // 首次引导未完成（含「先逛逛」前退出）时显示引导页代替主导航
                 val onboarded by remember { AppGraph.settings.settings.map { it.onboarded } }.collectAsState(initial = true)
+                // 「重置全部数据」后：返回栈退回首页、引导页换一个全新的 ViewModel（否则会复用上一次引导的「已完成」进度）
+                val resetEpoch by AppGraph.resetEpoch.collectAsState()
+                LaunchedEffect(resetEpoch) { if (resetEpoch > 0) while (backStack.size > 1) backStack.removeLastOrNull() }
                 if (!onboarded) {
                     Box(Modifier.fillMaxSize()) {
-                        com.yousheng.live.feature.onboarding.OnboardingScreen()
+                        com.yousheng.live.feature.onboarding.OnboardingScreen(
+                            vm = androidx.lifecycle.viewmodel.compose.viewModel(
+                                key = "onboarding-" + resetEpoch,
+                                factory = com.yousheng.live.feature.onboarding.OnboardingViewModel.factory(),
+                            ),
+                        )
                         com.yousheng.live.ui.components.YsAiWorking(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 6.dp), horizontalPadding = 56.dp)
                     }
-                } else Box(Modifier.fillMaxSize()) {
+                } else Box(Modifier.fillMaxSize().imePadding()) {
+                // 软键盘弹出时整窗让位（enableEdgeToEdge 下 adjustResize 不会自动缩窗口，这里统一补 IME inset，输入框不被键盘盖住）
                 NavDisplay(
                     backStack = backStack,
                     onBack = popBack,
@@ -215,6 +232,8 @@ class MainActivity : ComponentActivity() {
                                 onMaterials = { backStack.add(MaterialListRoute) },
                                 onOpenAiSettings = { backStack.add(AiSettingsRoute) },
                                 onOpenProfile = { backStack.add(ProfileRoute) },
+                                onOpenVoiceSettings = { backStack.add(VoiceSettingsRoute) },
+                                onOpenOnboarding = { start -> backStack.add(OnboardingRoute(start)) },
                             )
                         }
                         entry<MoreRoute> {
@@ -233,12 +252,16 @@ class MainActivity : ComponentActivity() {
                                 onOpenDiagnostics = { backStack.add(DiagnosticsRoute) },
                                 onOpenData = { backStack.add(DataRoute) },
                                 onOpenProbe = { backStack.add(ProbeRoute) },
-                                onOpenOnboarding = { backStack.add(OnboardingRoute) },
+                                onOpenOnboarding = { backStack.add(OnboardingRoute()) },
+                                onOpenCategories = { backStack.add(CategoryListRoute) },
                                 onTab = { tab -> switchRootTab(backStack, tab) },
                             )
                         }
-                        entry<OnboardingRoute> {
-                            com.yousheng.live.feature.onboarding.OnboardingScreen(onBack = popBack, onFinish = popBack)
+                        entry<OnboardingRoute> { key ->
+                            com.yousheng.live.feature.onboarding.OnboardingScreen(
+                                onBack = popBack, onFinish = popBack,
+                                vm = androidx.lifecycle.viewmodel.compose.viewModel(factory = com.yousheng.live.feature.onboarding.OnboardingViewModel.factory(key.start)),
+                            )
                         }
                         entry<ProbeRoute> {
                             Scaffold(
@@ -255,23 +278,31 @@ class MainActivity : ComponentActivity() {
                                 onEdit = { id -> backStack.add(PlanEditorRoute(id)) },
                                 onOpenMaterials = { backStack.add(MaterialListRoute) },
                                 onOpenCategories = { backStack.add(CategoryListRoute) },
+                                onOpenStudio = { backStack.add(StudioRoute) },
                                 bottomBar = { com.yousheng.live.ui.components.YsNavigationBar(com.yousheng.live.ui.components.RootTab.Plans) { tab -> switchRootTab(backStack, tab) } },
                             )
                         }
                         entry<PlanEditorRoute> { key -> PlanEditorScreen(planId = key.planId, onBack = popBack) }
                         entry<CategoryListRoute> {
-                            CategoryListScreen(onBack = popBack, onEdit = { id -> backStack.add(CategoryEditRoute(id)) })
+                            CategoryListScreen(onBack = popBack, onEdit = { id -> backStack.add(CategoryEditRoute(id)) }, onOpenMaterials = { id -> backStack.add(MaterialCategoryRoute(id)) })
                         }
                         entry<CategoryEditRoute> { key -> CategoryEditScreen(categoryId = key.categoryId, onBack = popBack) }
                         entry<MaterialListRoute> {
                             MaterialScreen(
                                 onEdit = { id -> backStack.add(MaterialEditorRoute(id)) }, autoImportPath = importPath,
                                 onOpenStudio = { backStack.add(StudioRoute) },
+                                onOpenCategories = { backStack.add(CategoryListRoute) },
                                 bottomBar = { com.yousheng.live.ui.components.YsNavigationBar(com.yousheng.live.ui.components.RootTab.Materials) { tab -> switchRootTab(backStack, tab) } },
                             )
                         }
+                        entry<MaterialCategoryRoute> { key ->
+                            MaterialScreen(
+                                onEdit = { id -> backStack.add(MaterialEditorRoute(id)) }, initialCategory = key.categoryId,
+                                onOpenStudio = { backStack.add(StudioRoute) }, onOpenCategories = { backStack.add(CategoryListRoute) },
+                            )
+                        }
                         entry<MaterialEditorRoute> { key -> MaterialEditorScreen(materialId = key.materialId, onBack = popBack) }
-                        entry<StudioRoute> { StudioScreen(onBack = popBack, onOpenSettings = { backStack.add(AiSettingsRoute) }) }
+                        entry<StudioRoute> { StudioScreen(onBack = popBack, onOpenSettings = { backStack.add(AiSettingsRoute) }, onOpenPlans = { backStack.add(PlanListRoute) }, onOpenMaterials = { backStack.add(MaterialListRoute) }, onOpenCategories = { backStack.add(CategoryListRoute) }) }
                         entry<AiSettingsRoute> { AiSettingsScreen(onBack = popBack) }
                         entry<VoiceSettingsRoute> { VoiceSettingsScreen(onBack = popBack, onOpenVoices = { backStack.add(VoiceProfilesRoute) }) }
                         entry<KnowledgeRoute> { KnowledgeScreen(onBack = popBack) }
@@ -293,6 +324,15 @@ class MainActivity : ComponentActivity() {
                     com.yousheng.live.ui.components.YsAiWorking(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 6.dp), horizontalPadding = 72.dp)
                 }
                 SnackbarHost(rootSnackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 24.dp))
+                // AI 未配置统一提示（闭环审计 A1）：任何 AI 入口发现没配 AI 都调用 AiMissingPrompt.show()，在这里弹「去 AI 设置」一步直达
+                val aiMissing by com.yousheng.live.engine.ai.AiMissingPrompt.visible.collectAsState()
+                if (aiMissing) com.yousheng.live.ui.components.YsAiMissingDialog(
+                    onDismiss = { com.yousheng.live.engine.ai.AiMissingPrompt.dismiss() },
+                    onOpenAiSettings = {
+                        com.yousheng.live.engine.ai.AiMissingPrompt.dismiss()
+                        if (backStack.lastOrNull() !is AiSettingsRoute) backStack.add(AiSettingsRoute)
+                    },
+                )
                 }
             }
         }

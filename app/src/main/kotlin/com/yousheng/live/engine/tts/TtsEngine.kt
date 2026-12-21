@@ -3,7 +3,7 @@ package com.yousheng.live.engine.tts
 import java.io.File
 
 /** 音色（F-16 VoiceProfile 的引擎侧视图：id 与数据库 voice_profiles.id 一致）。 */
-data class TtsVoice(val id: String, val speakerId: Int, val displayName: String, val lang: String, val gender: String? = null, /** 引擎侧的音色引用（云端 voice 串），本地引擎为 null */ val ref: String? = null)
+data class TtsVoice(val id: String, val speakerId: Int, val displayName: String, val lang: String, val gender: String? = null, /** 引擎侧的音色引用（云端 voice 串），本地引擎为 null */ val ref: String? = null, /** 云端克隆音色所属模型（硅基流动 voice/list 每条带 model，合成时按音色选模型）；预设与本地音色为 null = 用引擎配置的模型 */ val model: String? = null)
 
 data class TtsParams(val speakerId: Int, val speed: Float = 1.0f, val lang: String = "zh", val emotion: String? = null, val instruction: String? = null)
 

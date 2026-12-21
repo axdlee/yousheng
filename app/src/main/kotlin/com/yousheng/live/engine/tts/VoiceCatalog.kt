@@ -53,6 +53,14 @@ object VoiceCatalog {
     fun cloudPresetNote(n: String): String = CLOUD_PRESETS[n]?.second ?: ""
     fun cloudPresetGender(n: String): String? = CLOUD_PRESETS[n]?.second?.substringBefore(' ')
 
+    /** 云端模型 id → 页面用的短名 */
+    fun cloudModelLabel(model: String): String = when {
+        model.contains("CosyVoice", ignoreCase = true) -> "CosyVoice2"
+        model.contains("MOSS", ignoreCase = true) -> "MOSS-TTSD"
+        model.isNotBlank() -> model
+        else -> "CosyVoice2"
+    }
+
     /** 预设原名首字母大写（Anna / Alex），给「原名」栏用 */
     fun cloudPresetOriginal(n: String): String = n.replaceFirstChar { it.uppercase() }
 
@@ -72,7 +80,8 @@ object VoiceCatalog {
             // 云端克隆：uri 形如 speech:<名字>:<模型id>:<音色id>，名字是用户在云端起的
             val uriName = v.params.takeIf { it.startsWith("speech:") }?.split(':')?.getOrNull(1)
             val name = v.displayName.removeSuffix("（克隆）").ifBlank { uriName ?: preset }
-            return Meta(name, uriName, family, "CosyVoice2 · 云端克隆", sample = false)
+            // 克隆音色可能属于 CosyVoice2 或 MOSS-TTSD（modelVersion 由同步时按 voice/list 的 model 字段写入）
+            return Meta(name, uriName, family, cloudModelLabel(v.modelVersion) + " · 云端克隆", sample = false)
         }
         if (family == FAMILY_LOCAL) {
             localStem(v.id)?.removePrefix("test-")?.takeIf { isLocalSample(v.id) }?.let { stem ->
