@@ -75,8 +75,11 @@ class RemoteControlServer(
         lastError.value = null
         val s = ServerSocket()
         s.reuseAddress = true
-        val addr = localAddress()?.let { Inet4Address.getByName(it) }
-        s.bind(java.net.InetSocketAddress(addr, port), 8)
+        // 没有局域网地址就不启动：InetSocketAddress(null, port) 会绑到 0.0.0.0 对所有网络开放（第九轮审计）
+        val addrText = localAddress() ?: run {
+            running.set(false); lastError.value = "没有可用的局域网地址：请先连上 Wi-Fi 或打开热点再开遥控"; return 0
+        }
+        s.bind(java.net.InetSocketAddress(Inet4Address.getByName(addrText), port), 8)
         server = s
         executor.execute {
             while (running.get()) {
@@ -128,6 +131,7 @@ class RemoteControlServer(
         val p = currentPairing() ?: return json(403) { put("error", "配对码已过期，请在主机上重新生成") }
         if (code != p.code) {
             wrongAttempts++
+            com.yousheng.live.core.data.RunLog.add("REMOTE", "配对码错误", mapOf("ip" to lastClientIp, "attempts" to wrongAttempts))
             if (wrongAttempts >= 3) { pairing.value = null; wrongAttempts = 0 }
             return json(403) { put("error", "配对码错误") }
         }
@@ -215,15 +219,21 @@ class RemoteControlServer(
         }
     }
 
+    /** 最近一次请求的来源 IP：鉴权/配对失败只记 IP 与次数，不记令牌与配对码（第九轮审计） */
+    @Volatile private var lastClientIp: String = ""
+
     private suspend fun authorize(root: JsonObject): Boolean {
         val token = root.str("token")
-        return token.isNotEmpty() && tokens.contains(sha256(token))
+        val ok = token.isNotEmpty() && tokens.contains(sha256(token))
+        if (!ok) com.yousheng.live.core.data.RunLog.add("REMOTE", "鉴权失败：令牌无效", mapOf("ip" to lastClientIp))
+        return ok
     }
 
     private fun json(code: Int, block: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit) = Response(code, buildJsonObject(block).toString())
 
     // —— 套接字层：最小 HTTP/1.1 解析（只读请求行、头、Content-Length 正文） ——
     private suspend fun serve(client: Socket) {
+        lastClientIp = try { client.inetAddress?.hostAddress.orEmpty() } catch (_: Exception) { "" }
         try {
             val raw = java.io.BufferedInputStream(client.getInputStream(), 8 * 1024)
             val out = client.getOutputStream()
@@ -301,13 +311,13 @@ class RemoteControlServer(
 
         fun sha256(s: String): String = MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
 
-        /** 本机 Wi-Fi IPv4（site-local，排除热点/回环）；取不到返回 null。 */
+        /** 本机局域网 IPv4（site-local，排除回环；192.168.43.x 是本机开热点时的主机地址，作兜底）；取不到返回 null。 */
         fun localAddress(): String? = try {
             NetworkInterface.getNetworkInterfaces().asSequence()
                 .filter { it.isUp && !it.isLoopback }
                 .flatMap { it.inetAddresses.asSequence() }
-                .filterIsInstance<Inet4Address>().filter { it.isSiteLocalAddress && !it.hostAddress.orEmpty().startsWith("192.168.43.") }
-                .sortedBy { if (it.hostAddress.orEmpty().startsWith("192.168.")) 0 else 1 }
+                .filterIsInstance<Inet4Address>().filter { it.isSiteLocalAddress }
+                .sortedBy { val a = it.hostAddress.orEmpty(); if (a.startsWith("192.168.43.")) 2 else if (a.startsWith("192.168.")) 0 else 1 }
                 .firstOrNull()?.hostAddress
         } catch (_: Exception) { null }
 

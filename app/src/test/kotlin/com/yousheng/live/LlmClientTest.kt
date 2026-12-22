@@ -55,7 +55,7 @@ class LlmClientTest {
     @Test fun fourHundredAndOneDoesNotRetry() = runBlocking {
         val t = Scripted(mutableListOf({ HttpTransport.Response(401, "bad key sk-abcd1234") }))
         try { LlmClient(t, 1).chat(cfg, listOf("user" to "hi"), "test"); fail("should throw") } catch (e: LlmException) {
-            assertEquals(401, e.httpCode); assertFalse(e.retryable); assertEquals("HTTP 401 bad key sk-***", e.message)
+            assertEquals(401, e.httpCode); assertFalse(e.retryable); assertEquals("HTTP 401 bad key ***", e.message)   // 第九轮：本次配置的 Key 字面值整段抹掉（比 sk-*** 更严），再走 sk-/字段正则
         }
         assertEquals(1, t.calls.size)
     }
@@ -288,5 +288,24 @@ class LlmClientTest {
         c.chat(c2, listOf("user" to "hi"), "generate:cat-1")
         assertTrue(t.calls[0].second.contains("\"model\":\"flash-lite\""))
         assertTrue(t.calls[1].second.contains("\"model\":\"main\""))
+    }
+
+    // 第九轮审计：错误体先脱敏再截断；本次配置的 Key 字面值、key/token 字段、URL query 都要抹掉
+    @Test fun redactMasksConfiguredKeyAndTokenFields() {
+        val body = """{"error":{"message":"Invalid API key provided: sk-abcd1234efgh","type":"authentication_error","code":"invalid_api_key"},"api_key":"sk-abcd1234efgh","access_token":"tok-99887766","request":"https://api.x.com/v1/chat?key=abc123&model=m"}}"""
+        val out = LlmClient.redact(body, "sk-abcd1234efgh")
+        assertFalse(out.contains("sk-abcd1234efgh"))
+        assertFalse(out.contains("tok-99887766"))
+        assertFalse(out.contains("abc123&"))
+        assertTrue(out.contains("Bearer") || out.contains("authentication_error"))
+        assertTrue(out.contains("***"))
+    }
+
+    @Test fun redactMasksKeyLiteralEvenInsideShortFragment() {
+        // 先截断再脱敏会把 Key 切成认不出的半截：现在是整段脱敏后再 take(200)
+        val body = "x".repeat(190) + " key=my-secret-token-value-12345 " + "y".repeat(100)
+        val out = LlmClient.redact(body, "my-secret-token-value-12345")
+        assertFalse(out.contains("my-secret"))
+        assertTrue(out.length <= 200)
     }
 }

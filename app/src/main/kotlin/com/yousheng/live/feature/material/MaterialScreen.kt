@@ -130,7 +130,7 @@ fun MaterialScreen(vm: MaterialViewModel = viewModel(factory = MaterialViewModel
     var menuOpen by rememberSaveable { mutableStateOf(false) }
     // 筛选面板默认收起（12-22 走查：默认展开时首屏全是筛选、看不到一条素材）；按钮上标出激活的筛选数
     var showFilters by rememberSaveable { mutableStateOf(false) }
-    val activeFilters = f.tags.size + f.origins.size + (if (f.favoriteOnly) 1 else 0) + (if (f.pinnedOnly) 1 else 0) + (if (f.unreviewedOnly) 1 else 0) + (if (f.sketchOnly) 1 else 0)
+    val activeFilters = f.tags.size + f.origins.size + f.authors.size + f.emotions.size + f.durations.size + f.played.size + (if (f.favoriteOnly) 1 else 0) + (if (f.pinnedOnly) 1 else 0) + (if (f.unreviewedOnly) 1 else 0) + (if (f.sketchOnly) 1 else 0)
     var tagDialog by rememberSaveable { mutableStateOf(false) }
     var moveDialog by rememberSaveable { mutableStateOf(false) }
     var synthDialog by rememberSaveable { mutableStateOf(false) }
@@ -174,7 +174,9 @@ fun MaterialScreen(vm: MaterialViewModel = viewModel(factory = MaterialViewModel
         }
     }
 
-    val heading = (if (f.trash) "回收站 " + state.trashTotal + " 条" else "素材库 " + state.liveTotal + " 条") + (if (sel.isNotEmpty()) " · 已选 " + sel.size else "")
+    // 筛选生效时标题报「筛选出 N 条 / 共 M 条」，否则用户看不出筛选有没有起作用（第九轮验证发现）
+    val filtered = state.items.size
+    val heading = (if (f.trash) "回收站 " + state.trashTotal + " 条" else if (activeFilters > 0) "筛选出 " + filtered + " 条 / 共 " + state.liveTotal + " 条" else "素材库 " + state.liveTotal + " 条") + (if (sel.isNotEmpty()) " · 已选 " + sel.size else "")
     // 页头问候：各来源的在线条数
     val byOrigin = remember(all) { all.filter { it.deletedAt == null }.groupBy { it.origin } }
     val greet = ORIGIN_LABELS.mapNotNull { (o, label) -> byOrigin[o]?.size?.takeIf { it > 0 }?.let { label + " " + it } }.joinToString(" · ")
@@ -426,7 +428,7 @@ private fun ToolTile(label: String, icon: ImageVector, modifier: Modifier = Modi
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FilterPanel(state: MaterialListState, f: MaterialFilter, vm: MaterialViewModel) {
-    val hasCondition = f.tags.isNotEmpty() || f.origins.isNotEmpty() || f.favoriteOnly || f.pinnedOnly || f.unreviewedOnly || f.categoryId != null || f.categoryIds.isNotEmpty() || f.sketchOnly
+    val hasCondition = f.tags.isNotEmpty() || f.origins.isNotEmpty() || f.favoriteOnly || f.pinnedOnly || f.unreviewedOnly || f.categoryId != null || f.categoryIds.isNotEmpty() || f.sketchOnly || f.authors.isNotEmpty() || f.emotions.isNotEmpty() || f.durations.isNotEmpty() || f.played.isNotEmpty()
     var tagsExpanded by rememberSaveable { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -441,6 +443,39 @@ private fun FilterPanel(state: MaterialListState, f: MaterialFilter, vm: Materia
                 YsPill("未审核", f.unreviewedOnly, { vm.setFilter { it.copy(unreviewedOnly = !it.unreviewedOnly) } })
             }
             if (hasCondition) TextAction("清除全部", { vm.setFilter { MaterialFilter(query = it.query, trash = it.trash) } })
+        }
+        // PRD F-10 补齐：作者 / 情绪 / 时长档 / 使用时间（第九轮审计）；作者与情绪来自库里实际填过的值
+        if (state.allAuthors.size > 1) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("作者", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    state.allAuthors.take(12).forEach { a -> YsPill(a, a in f.authors, { vm.setFilter { it.copy(authors = if (a in it.authors) it.authors - a else it.authors + a) } }, soft = true) }
+                }
+            }
+        }
+        if (state.allEmotions.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("情绪", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    state.allEmotions.take(12).forEach { e -> YsPill(e, e in f.emotions, { vm.setFilter { it.copy(emotions = if (e in it.emotions) it.emotions - e else it.emotions + e) } }, soft = true) }
+                }
+            }
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("时长", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("short" to "≤1 分钟", "mid" to "1–3 分钟", "long" to ">3 分钟").forEach { (k, label) ->
+                    YsPill(label, k in f.durations, { vm.setFilter { it.copy(durations = if (k in it.durations) it.durations - k else it.durations + k) } })
+                }
+            }
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("使用时间", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("never" to "未播过", "week" to "7 天内播过", "month" to "30 天内播过").forEach { (k, label) ->
+                    YsPill(label, k in f.played, { vm.setFilter { it.copy(played = if (k in it.played) it.played - k else it.played + k) } })
+                }
+            }
         }
         // 标签墙默认只露前 12 个（用户 12-22：默认显示太多）；已选中的标签始终可见
         if (state.allTags.isNotEmpty()) {

@@ -99,14 +99,14 @@ class VoiceProfileViewModel(private val db: YouShengDatabase, private val settin
         // 内置音色只允许改速度与表演参数预设，不改 speakerId / engineId / modelVersion
         val n = if (current.builtin) current.copy(speed = v.speed.coerceIn(0.7f, 1.3f), params = v.params, tags = v.tags) else v.copy(speed = v.speed.coerceIn(0.7f, 1.3f))
         db.voiceProfileDao().upsert(n)
-        // 语速参与合成：改了语速，这个音色已合成的音频全部作废（缓存键只有素材+音色）
+        // 语速与表演参数参与合成：改了任一项，这个音色已合成的音频全部作废（缓存签名 PlaybackService.cacheSigOf 也会兜住，这里先删文件不留孤儿）
         // 语速变了：先删这个音色的 wav 文件再删表行（只删行会在 files/audio 留孤儿文件）
-        val cleared = if (current.speed != n.speed) withContext(Dispatchers.IO) {
+        val cleared = if (current.speed != n.speed || current.params != n.params) withContext(Dispatchers.IO) {
             val rows = db.audioCacheDao().byVoiceRows(n.id)
             rows.forEach { r -> runCatching { java.io.File(r.path).delete() } }
             db.audioCacheDao().deleteByVoice(n.id)
         } else 0
-        message.emit("已保存「" + n.displayName + "」（下一条生效" + (if (cleared > 0) "，语速变了，已作废 " + cleared + " 条旧音频" else "") + "）")
+        message.emit("已保存「" + n.displayName + "」（下一条生效" + (if (cleared > 0) "，语速或表演参数变了，已作废 " + cleared + " 条旧音频" else "") + "）")
     }
 
     /** 删除音色：云端预设不能删；云端克隆（params 是 speech: uri）先从服务商账号删掉再删本地这一行，账号删不掉就不删（否则下次同步又回来） */

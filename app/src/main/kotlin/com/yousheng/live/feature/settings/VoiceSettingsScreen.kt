@@ -58,6 +58,7 @@ import com.yousheng.live.engine.tts.PolyphoneFixer
 import com.yousheng.live.engine.tts.TtsVoice
 import com.yousheng.live.engine.tts.ZipVoiceTtsEngine
 import com.yousheng.live.engine.tts.SuxinLightTtsEngine
+import com.yousheng.live.engine.model.DownloadMirrors
 import com.yousheng.live.engine.model.ModelDownloadCatalog
 import com.yousheng.live.engine.model.ModelDownloadManager
 import com.yousheng.live.engine.model.ModelImporter
@@ -71,8 +72,8 @@ import android.media.MediaPlayer
 import java.io.File
 import com.yousheng.live.feature.overlay.FloatingWindow
 import com.yousheng.live.feature.overlay.PttController
-import com.yousheng.live.probe.model.ModelStore
-import com.yousheng.live.probe.report.ProbeLog
+import com.yousheng.live.engine.model.ModelStore
+import com.yousheng.live.core.diag.ProbeLog
 import com.yousheng.live.ui.components.LineSubtle
 import com.yousheng.live.ui.components.YsCard
 import com.yousheng.live.ui.components.YsField
@@ -157,8 +158,33 @@ class VoiceSettingsViewModel(private val settings: SettingsRepository) : ViewMod
     fun setEnabled(on: Boolean) = viewModelScope.launch { settings.setPttEnabled(on) }
     fun setMaxSeconds(n: Int) = viewModelScope.launch { settings.setPttMaxSeconds(n) }
     fun setKeepAsr(on: Boolean) = viewModelScope.launch { settings.setPttKeepAsr(on) }
-    /** 真实下载官方归档并安装：跑在 AppGraph.scope，离开页面不中断；进度与结果见 ModelDownloadManager.active */
-    fun download(context: Context, pkg: ModelPackage) = ModelDownloadManager.start(AppGraph.scope, context, pkg)
+    fun setTakeoverRemind(n: Int) = viewModelScope.launch { settings.setTakeoverRemindSec(n) }
+    fun setDuckAttack(ms: Int) = viewModelScope.launch { settings.setDuckAttackMs(ms) }
+    fun setDuckRelease(ms: Int) = viewModelScope.launch { settings.setDuckReleaseMs(ms) }
+        /** 真实下载官方归档并安装：跑在 AppGraph.scope，离开页面不中断；进度与结果见 ModelDownloadManager.active。下载源按 Settings.mirrorId / 测速排名 */
+    fun download(context: Context, pkg: ModelPackage) = viewModelScope.launch {
+        val s = prefs.value
+        ModelDownloadManager.start(AppGraph.scope, context, pkg, plan = ModelDownloadManager.MirrorPlan(s.mirrorId, s.mirrorRank, s.mirrorTestedAt)) { rank ->
+            AppGraph.scope.launch { settings.saveMirrorRank(rank) } // 测速在 IO 线程回调，保存放到应用级作用域，离开页面也不丢
+        }
+    }
+
+    // ---------------------------------------------------------------- 下载源（国内镜像，engine/model/DownloadMirrors）
+    val testing = MutableStateFlow(false)
+    /** 最近一次测速结果（快的在前）；null = 还没测 */
+    val probes = MutableStateFlow<List<DownloadMirrors.Probe>?>(null)
+    val testMsg = MutableStateFlow<String?>(null)
+
+    fun setMirror(id: String) = viewModelScope.launch { settings.setMirror(id) }
+
+    /** 手动测速：各源并行拉样本文件 512 KiB，结果按快慢排序并保存为排名（自动模式按它选源） */
+    fun testMirrors() = viewModelScope.launch {
+        testing.value = true; probes.value = null; testMsg.value = null
+        val r = withContext(Dispatchers.IO) { runCatching { DownloadMirrors.speedTest(ModelDownloadCatalog.entries.first().url) } }
+        testing.value = false
+        r.onSuccess { probes.value = it; settings.saveMirrorRank(it.map { p -> p.mirror.id }) }
+            .onFailure { testMsg.value = "测速失败：" + (it.message ?: "未知错误") }
+    }
 
     /** 从 zip 导入模型包（PRD 音色中心「模型下载导入校验」），文件放对位置后由各引擎的 modelStatus 口径校验 */
 
@@ -312,6 +338,7 @@ fun VoiceSettingsScreen(onBack: () -> Unit, onOpenVoices: () -> Unit = {}, vm: V
                 ImportModelRow(vm, importing, importMsg) { importLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")) }
                 Hairline()
                 Text("按需下载（官方 sherpa-onnx 发布归档，HTTPS + SHA-256 校验；离开页面不中断，取消后可续传）", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                MirrorRow(vm)
                 ModelDownloadRows(vm, modelTick, bundle.running to bundle.finished)
                 Hairline()
                 YsRow(title = "音色管理与克隆", icon = Icons.Outlined.RecordVoiceOver, help = "本地音色 = 3–12 秒参考音频 + 一字不差的参考文本；云端预设只能云端用，可借声音到本地", onClick = onOpenVoices)
@@ -349,6 +376,26 @@ fun VoiceSettingsScreen(onBack: () -> Unit, onOpenVoices: () -> Unit = {}, vm: V
             )
             }
             PolyphoneCard(vm, settings)
+            YsSectionLabel("底乐闪避", help = "播讲开始时底乐压低、说完回升的渐变时长；直播想更自然就调长一点，想干脆就调短")
+            YsCard {
+                Column(Modifier.fillMaxWidth()) {
+                    Column(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
+                        Text("压低用时", style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium))
+                        Spacer(Modifier.height(8.dp))
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(100, 250, 500, 1000).forEach { n -> YsPill(text = n.toString() + " 毫秒", selected = settings.duckAttackMs == n, onClick = { vm.setDuckAttack(n) }) }
+                        }
+                    }
+                    Hairline()
+                    Column(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
+                        Text("回升用时", style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium))
+                        Spacer(Modifier.height(8.dp))
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(300, 600, 1200, 2000).forEach { n -> YsPill(text = n.toString() + " 毫秒", selected = settings.duckReleaseMs == n, onClick = { vm.setDuckRelease(n) }) }
+                        }
+                    }
+                }
+            }
             YsSectionLabel("浮窗权限", help = "不授权浮窗时，首页与通知栏仍可完整操作")
             YsCard {
                 StatusRow(if (overlayOk) "已授权" else "未授权", overlayOk, action = if (!overlayOk) ({ TextAction("去授权", { overlayLauncher.launch(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + context.packageName))) }) }) else null)
@@ -370,13 +417,25 @@ fun VoiceSettingsScreen(onBack: () -> Unit, onOpenVoices: () -> Unit = {}, vm: V
                         }
                     }
                     Hairline()
+                    Column(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
+                        Text("接管提醒", style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium))
+                        Spacer(Modifier.height(8.dp))
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(30, 60, 120, 0).forEach { n -> YsPill(text = if (n <= 0) "关" else n.toString() + " 秒", selected = settings.takeoverRemindSec == n, onClick = { vm.setTakeoverRemind(n) }) }
+                        }
+                    }
+                    Hairline()
                     YsSwitchRow("识别后保留 ASR 常驻", help = "关：松手识别完即释放（省约 230 MB，下次多等 1.5 s）；开：直播期间更快", checked = ptt.keepAsrLoaded, onChange = { vm.setKeepAsr(it) })
                 }
             }
             YsSectionLabel("离线 ASR")
             YsCard {
-                val para = remember(modelTick2, bundle2.running, bundle2.finished) { ModelStore.paraformerStatus(context) }
-                val sense = remember(modelTick2, bundle2.running, bundle2.finished) { ModelStore.senseVoiceStatus(context) }
+                // ASR 模型目录同样要读盘（StrictMode 抓到主线程 DiskRead）：放 IO 线程算，首帧按「就绪」显示不闪红，与上方本地模型状态一致
+                val asrRaw by produceState(initialValue = null as Pair<ModelStore.ModelStatus, ModelStore.ModelStatus>?, modelTick2, bundle2.running, bundle2.finished) {
+                    value = withContext(Dispatchers.IO) { ModelStore.paraformerStatus(context) to ModelStore.senseVoiceStatus(context) }
+                }
+                val para = asrRaw?.first ?: ModelStore.ModelStatus("paraformer-small-int8", File(""), emptyList(), 0L)
+                val sense = asrRaw?.second ?: ModelStore.ModelStatus("sense-voice-small-int8", File(""), emptyList(), 0L)
                 // POC-08 定稿：Paraformer-Small 为主，SenseVoice 只作回退；两行各报各的模型状态
                 StatusRow("Paraformer-Small int8（主）：" + (if (para.ready) "模型就绪 " + para.name else "缺失 " + para.missing.joinToString()), para.ready)
                 StatusRow("SenseVoiceSmall int8（回退）：" + (if (sense.ready) "模型就绪" else "缺失 " + sense.missing.joinToString()), true)
@@ -409,6 +468,55 @@ private fun StatusRow(text: String, ok: Boolean, action: (@Composable () -> Unit
 @Composable
 private fun Hairline() = HorizontalDivider(color = LineSubtle, thickness = 1.dp)
 
+/** 下载源：默认「自动」= 下载前在手机当前网络测速选最快；也可固定某个源。镜像都是 GitHub 加速站，国内不翻墙也能下。 */
+@Composable
+private fun MirrorRow(vm: VoiceSettingsViewModel) {
+    val cs = MaterialTheme.colorScheme
+    val prefs by vm.prefs.collectAsState()
+    val testing by vm.testing.collectAsState()
+    val probes by vm.probes.collectAsState()
+    val testMsg by vm.testMsg.collectAsState()
+    val active by ModelDownloadManager.active.collectAsState()
+    val busy = active?.progress?.state?.inProgress == true
+    Column(Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 4.dp)) {
+        Text("下载源", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            YsPill(text = "自动（测速选最快）", selected = prefs.mirrorId == DownloadMirrors.AUTO, enabled = !busy, onClick = { vm.setMirror(DownloadMirrors.AUTO) })
+            DownloadMirrors.all.forEach { m -> YsPill(text = m.title, selected = prefs.mirrorId == m.id, enabled = !busy, onClick = { vm.setMirror(m.id) }) }
+        }
+        val rank = prefs.mirrorRank.mapNotNull { DownloadMirrors.byId(it) }
+        val summary = when {
+            testing -> "正在测速：各源同时拉 512 KB，最多等 6 秒…"
+            prefs.mirrorId != DownloadMirrors.AUTO -> "固定用 " + (DownloadMirrors.byId(prefs.mirrorId)?.title ?: prefs.mirrorId) + "；它失败时仍会自动换源"
+            rank.isNotEmpty() -> "自动：优先 " + rank.first().title + "，失败自动换源（" + ago(prefs.mirrorTestedAt) + "测速，过期会在下次下载前重测）"
+            else -> "自动：还没测过速，第一次点下载前会自动测速（约 6 秒）"
+        }
+        Text(summary, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            val detail = probes?.joinToString(" · ") { p -> p.mirror.title + " " + (if (p.ok) speedText(p.bytesPerSec) else "失败（" + p.note + "）") }
+            Text(detail ?: testMsg ?: "", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, modifier = Modifier.weight(1f))
+            TextAction(if (testing) "测速中…" else "测速", onClick = { vm.testMirrors() }, enabled = !testing && !busy)
+        }
+    }
+}
+
+private fun speedText(bytesPerSec: Long): String = when {
+    bytesPerSec >= 1_048_576 -> String.format(java.util.Locale.US, "%.1f MB/s", bytesPerSec / 1048576.0)
+    bytesPerSec >= 1024 -> "${bytesPerSec / 1024} KB/s"
+    else -> "${bytesPerSec} B/s"
+}
+
+private fun ago(ts: Long): String {
+    if (ts <= 0) return ""
+    val m = (System.currentTimeMillis() - ts) / 60_000
+    return when {
+        m < 1 -> "刚刚"
+        m < 60 -> m.toString() + " 分钟前"
+        m < 60 * 24 -> (m / 60).toString() + " 小时前"
+        else -> (m / 1440).toString() + " 天前"
+    }
+}
+
 /** 模型包导入入口 + 结果文案（TTS / ASR 共用同一个 launcher，按 zip 内容自动识别是哪个包） */
 @Composable
 /** 官方归档按需下载：有下载源的模型包各一行（大小 = 包内全部条目之和）；进度来自 ModelDownloadManager.active，页面退出不中断 */
@@ -433,7 +541,7 @@ private fun ModelDownloadRows(vm: VoiceSettingsViewModel, modelTick: Int, bundle
             Column(Modifier.weight(1f)) {
                 Text(pkg.title + " · " + mb + " MB", style = MaterialTheme.typography.bodyMedium, color = cs.onSurface)
                 val status = when {
-                    p != null && p.state.inProgress -> p.message + when {
+                    p != null && p.state.inProgress -> p.message + (if (p.source.isNotEmpty() && p.state == ModelDownloadManager.State.DOWNLOADING) "（" + p.source + "）" else "") + when {
                         p.total > 0 -> " " + minOf(100, p.downloaded * 100 / p.total) + "%"
                         p.downloaded > 0 -> " " + (p.downloaded / 1_048_576) + " MB"
                         else -> ""

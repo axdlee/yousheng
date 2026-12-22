@@ -18,7 +18,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
@@ -65,8 +64,7 @@ import com.yousheng.live.feature.plan.PlanScreen
 import com.yousheng.live.feature.settings.AiSettingsScreen
 import com.yousheng.live.feature.settings.VoiceSettingsScreen
 import com.yousheng.live.feature.studio.StudioScreen
-import com.yousheng.live.probe.ui.ProbeScreen
-import com.yousheng.live.probe.ui.ProbeViewModel
+import com.yousheng.live.core.debug.YsDebug
 import com.yousheng.live.ui.theme.YouShengTheme
 import kotlinx.serialization.Serializable
 
@@ -107,9 +105,8 @@ private fun switchRootTab(backStack: MutableList<NavKey>, tab: com.yousheng.live
 @Serializable data object MusicRoute : NavKey
 @Serializable data object VoiceProfilesRoute : NavKey
 
-/** 正式首页为阶段 01 陪伴页；阶段 00 探针仍可从右上角进入，待 POC 全部完成后再移除。 */
+/** 正式首页为阶段 01 陪伴页；阶段 00 探针的页面本体在 app/src/debug 源集，经 YsDebug 注入（release 为 null，入口也只在 debug 显示）。 */
 class MainActivity : ComponentActivity() {
-    private val viewModel: ProbeViewModel by viewModels()
 
     /** 脚本导入：am start --es autoImport imports/xxx.json（相对 getExternalFilesDir），进入素材页后自动导入一次 */
     private var pendingImport by mutableStateOf<String?>(null)
@@ -284,7 +281,7 @@ class MainActivity : ComponentActivity() {
                                         navigationIcon = { IconButton(onClick = popBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回") } },
                                     )
                                 },
-                            ) { padding -> Box(Modifier.fillMaxSize().padding(padding)) { ProbeScreen(viewModel) } }
+                            ) { padding -> Box(Modifier.fillMaxSize().padding(padding)) { YsDebug.probeScreen?.invoke() } }
                         }
                         entry<PlanListRoute> {
                             PlanScreen(

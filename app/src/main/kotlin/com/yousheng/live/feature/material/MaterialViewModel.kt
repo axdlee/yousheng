@@ -23,7 +23,7 @@ import com.yousheng.live.core.model.ReviewStatus
 import com.yousheng.live.engine.command.Command
 import com.yousheng.live.engine.command.CommandResult
 import com.yousheng.live.feature.playback.PlaybackLink
-import com.yousheng.live.probe.report.ProbeLog
+import com.yousheng.live.core.diag.ProbeLog
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -57,6 +57,11 @@ data class MaterialFilter(
     val unreviewedOnly: Boolean = false,
     val sketchOnly: Boolean = false,
     val trash: Boolean = false,
+    /** PRD F-10 补齐（第九轮审计）：作者 / 情绪 / 时长档（short ≤1 分钟、mid 1–3 分钟、long >3 分钟）/ 使用时间（never 未播过、week 7 天内、month 30 天内） */
+    val authors: Set<String> = emptySet(),
+    val emotions: Set<String> = emptySet(),
+    val durations: Set<String> = emptySet(),
+    val played: Set<String> = emptySet(),
 )
 
 data class MaterialListState(
@@ -65,6 +70,8 @@ data class MaterialListState(
     val sketchTotal: Int = 0,
     val trashTotal: Int = 0,
     val allTags: List<String> = emptyList(),
+    val allAuthors: List<String> = emptyList(),
+    val allEmotions: List<String> = emptyList(),
     val categories: Map<String, String> = emptyMap(),
     val blocked: Map<String, BlockedMaterial> = emptyMap(),
     val loading: Boolean = true,
@@ -105,6 +112,7 @@ class MaterialViewModel(private val repo: MaterialRepository) : ViewModel() {
         val hits = if (f.query.isBlank()) null else repo.search(f.query).toSet()
         val categories = repo.categories().associate { it.id to it.name }
         val pool = all.filter { (f.trash && it.deletedAt != null) || (!f.trash && it.deletedAt == null) }
+        val now = System.currentTimeMillis()
         val items = pool.filter { m ->
             (hits == null || m.id in hits) &&
                 ((f.categoryId == null || m.categoryId == f.categoryId) && (f.categoryIds.isEmpty() || m.categoryId in f.categoryIds)) &&
@@ -112,11 +120,17 @@ class MaterialViewModel(private val repo: MaterialRepository) : ViewModel() {
                 (f.tags.isEmpty() || m.tagList.any { it in f.tags }) &&
                 (!f.favoriteOnly || m.favorite) && (!f.pinnedOnly || m.pinned) &&
                 (!f.unreviewedOnly || m.reviewStatus != ReviewStatus.APPROVED) &&
-                (!f.sketchOnly || pendingTalk(m))
+                (!f.sketchOnly || pendingTalk(m)) &&
+                (f.authors.isEmpty() || m.author in f.authors) &&
+                (f.emotions.isEmpty() || m.emotion in f.emotions) &&
+                (f.durations.isEmpty() || f.durations.any { it == durationBucket(m) }) &&
+                (f.played.isEmpty() || f.played.any { it == playedBucket(m, now) })
         }.sortedWith(compareByDescending<Material> { it.pinned }.thenByDescending { it.createdAt })
         return MaterialListState(
             items = items, liveTotal = live.size, sketchTotal = live.count { pendingTalk(it) }, trashTotal = all.size - live.size,
             allTags = live.asSequence().plus(pool.asSequence()).flatMap { it.tagList.asSequence() }.distinct().sorted().toList(), categories = categories,
+            allAuthors = live.mapNotNull { it.author?.trim()?.takeIf { a -> a.isNotEmpty() } }.distinct().sorted(),
+            allEmotions = live.mapNotNull { it.emotion?.trim()?.takeIf { e -> e.isNotEmpty() } }.distinct().sorted(),
             blocked = blocked.associateBy { it.materialId }, loading = false,
         )
     }
@@ -142,6 +156,19 @@ class MaterialViewModel(private val repo: MaterialRepository) : ViewModel() {
     }
 
     /** 批量：所选栏目（空 = 全部讲解类栏目）各写 count 条；产物按「自动入库」设置进未审核或直接入库 */
+    /** 时长档：没填时长的按正文估算（220 ms/字） */
+    private fun durationBucket(m: Material): String {
+        val ms = m.durationMs ?: com.yousheng.live.core.data.TextNormalizer.estimateSpeechMs(m.speechText)
+        return if (ms <= 60_000) "short" else if (ms <= 180_000) "mid" else "long"
+    }
+
+    /** 使用时间档：未播过 / 7 天内 / 30 天内（更早的记 old，筛选只关心最近用过没有） */
+    private fun playedBucket(m: Material, now: Long): String {
+        val at = m.lastPlayedAt ?: return "never"
+        val d = now - at
+        return if (d <= 7L * 86_400_000) "week" else if (d <= 30L * 86_400_000) "month" else "old"
+    }
+
     fun aiExplain(categoryIds: List<String>, count: Int, styleName: String?) = viewModelScope.launch {
         if (_aiBusy.value) return@launch
         val cfg = aiConfig(); if (!cfg.isConfigured) return@launch

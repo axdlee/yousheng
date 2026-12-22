@@ -46,9 +46,10 @@ back
 tap=数据管理
 shot=data
 back
-tap=阶段 00 探针
+# 探针页只在 debug 包有（闭环审计 D1）：release 走查记 skip，backopt 只在打开时返回
+tapopt=阶段 00 探针
 shot=probe
-back
+backopt
 back
 tap=方案
 shot=plans

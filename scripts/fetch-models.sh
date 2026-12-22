@@ -13,7 +13,12 @@ fetch https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-
 [ -d sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17 ] || tar xjf sense-voice-int8.tar.bz2
 [ -d sherpa-onnx-x-asr-480ms-streaming-zipformer-transducer-zh-en-int8-2026-06-05 ] || tar xjf x-asr-480ms-int8.tar.bz2
 [ -d sherpa-onnx-paraformer-zh-small-2024-03-09 ] || tar xjf paraformer-zh-small.tar.bz2
-shasum -a 256 *.tar.bz2 > ../SHA256SUMS
+# 与上次记录比对而不是覆写：换过文件必须人工确认后再更新记录（第九轮审计；ModelDownloadCatalog 硬编码同一组值）
+if [ -f ../SHA256SUMS ]; then
+  shasum -a 256 -c ../SHA256SUMS || { echo "sha256 与 models/SHA256SUMS 不一致：确认来源无误后删除该文件重新生成" >&2; exit 1; }
+else
+  shasum -a 256 *.tar.bz2 > ../SHA256SUMS
+fi
 [ -f ../../app/libs/sherpa-onnx-2.0.4.aar ] || echo "注意: 缺 app/libs/sherpa-onnx-2.0.4.aar，请从 sherpa-onnx v2.0.4 release 下载"
 cat ../SHA256SUMS
 

@@ -203,6 +203,8 @@ data class AudioCache(
     val sizeBytes: Long,
     val createdAt: Long,
     val lastUsedAt: Long,
+    /** 缓存签名（PRD F-13 cacheKey，第九轮审计）：不符即作废，见 PlaybackService.cacheSigOf */
+    val sig: String = "",
 )
 
 /** 配音预设（PRD F-16）：名称、适用场景、参数与真实能力。 */

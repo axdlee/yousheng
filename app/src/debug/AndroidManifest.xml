@@ -1,11 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  阶段 00 探针播放服务只在 debug 包注册：exported + DUMP 权限，仅 adb shell 能驱动，第三方应用无法启动。
-  release 包不暴露任何探针入口（更多页的「阶段 00 探针」也只在 BuildConfig.DEBUG 显示），所以 main 不注册；
-  类本身仍在 main 源集编译，ProbeRoute 等引用不受影响（第五轮审计 P9）。
+  阶段 00 探针整体只在 debug 包：Kotlin 在 app/src/debug 源集（第九轮审计），服务与应用类在这里注册。
+  - ProbePlaybackService：exported + DUMP 权限，仅 adb shell 能驱动，第三方应用无法启动。
+  - ProbeMicService：POC-02 麦克风前台服务，与正式播放服务分离。
+  - ProbeApp：覆盖 android:name，启动时把探针页面挂进 YsDebug 钩子。
+  release 清单不含以上任何一项，「更多」页的探针入口也只在 BuildConfig.DEBUG 显示。
 -->
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <application>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <application
+        android:name=".probe.ProbeApp"
+        tools:replace="android:name">
         <service
             android:name=".probe.audio.ProbePlaybackService"
             android:exported="true"
@@ -15,5 +20,10 @@
                 <action android:name="androidx.media3.session.MediaSessionService" />
             </intent-filter>
         </service>
+        <!-- POC-02 麦克风前台服务：只能由本应用前台 Activity 启动（后台启动会被系统拒绝），与播放服务分离 -->
+        <service
+            android:name=".probe.audio.ProbeMicService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
     </application>
 </manifest>

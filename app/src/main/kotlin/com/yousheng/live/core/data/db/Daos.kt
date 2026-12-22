@@ -219,6 +219,7 @@ interface AudioCacheDao {
     @Query("SELECT * FROM audio_cache WHERE materialId = :materialId AND voiceId = :voiceId LIMIT 1")
     suspend fun find(materialId: String, voiceId: String): AudioCache?
     @Query("SELECT * FROM audio_cache ORDER BY lastUsedAt") suspend fun all(): List<AudioCache>
+    @Query("SELECT COALESCE(SUM(sizeBytes), 0) FROM audio_cache") suspend fun totalBytes(): Long
     @Query("SELECT * FROM audio_cache WHERE materialId = :materialId") suspend fun byMaterial(materialId: String): List<AudioCache>
     @Query("SELECT DISTINCT materialId FROM audio_cache") fun observeMaterialIds(): Flow<List<String>>
     @Query("UPDATE audio_cache SET lastUsedAt = :at WHERE id = :id") suspend fun touch(id: String, at: Long)

@@ -84,7 +84,7 @@ def main():
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     adb(a.serial, "logcat", "-c")
-    log, fails = [], 0
+    log, fails, opt_opened = [], 0, [False]
     def run(line):
         nonlocal fails
         line = line.strip()
@@ -106,7 +106,7 @@ def main():
                     log.append("ok    launch 自动允许通知权限")
                     ready(a.serial)
                 time.sleep(0.6)
-            elif cmd in ("tap", "taplast"):
+            elif cmd in ("tap", "taplast", "tapopt"):
                 n = None
                 for _ in range(3):  # 页面过渡中可能还没画完，隔 1.5 s 再找，最多 3 次
                     n = find(nodes(dump(a.serial)), arg, last=(cmd == "taplast"))
@@ -114,11 +114,22 @@ def main():
                         break
                     time.sleep(1.5)
                 if not n:
+                    # tapopt：可选入口（如 release 包没有的 debug 探针页），找不到只记 skip，不算失败
+                    if cmd == "tapopt":
+                        opt_opened[0] = False; log.append("skip  tapopt " + arg); return
                     log.append("MISS  " + cmd + " " + arg); fails += 1; return
+                opt_opened[0] = (cmd == "tapopt")
                 adb(a.serial, "shell", "input", "tap", str(n["x"]), str(n["y"])); time.sleep(0.9)
                 log.append("ok    %s %s @%d,%d (%s)" % (cmd, arg, n["x"], n["y"], n["cls"]))
             elif cmd == "tapxy":
                 x, y = arg.split(","); adb(a.serial, "shell", "input", "tap", x, y); time.sleep(0.9); log.append("ok    tapxy " + arg)
+            elif cmd == "backopt":
+                # 只在上一步 tapopt 真的打开了一个页面时才返回
+                if opt_opened[0]:
+                    adb(a.serial, "shell", "input", "keyevent", "KEYCODE_BACK"); time.sleep(0.9); log.append("ok    backopt")
+                else:
+                    log.append("skip  backopt")
+                opt_opened[0] = False
             elif cmd == "back":
                 adb(a.serial, "shell", "input", "keyevent", "KEYCODE_BACK"); time.sleep(0.9); log.append("ok    back")
             elif cmd == "key":

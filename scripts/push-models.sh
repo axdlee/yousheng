@@ -39,6 +39,12 @@ if [ -d "models/zipvoice-distill-int8" ]; then
 else
   echo "缺少 models/zipvoice-distill-int8（主力 TTS，先跑 scripts/fetch-models.sh）"
 fi
+SX="models/suxin-light"
+if [ -d "$SX" ]; then
+  $ADB push "$SX" "$DEST/"
+else
+  echo "缺少 $SX（可选：本地兜底引擎 Suxin-Light）"
+fi
 $ADB shell "chmod -R a+rX $DEST"
 $ADB shell "du -sh $DEST/*; ls -ld $DEST/*"
-echo "完成。打开 App「语音 / 浮窗」页应显示「本地模型就绪 · zipvoice-distill-int8」；探针设备页显示 SenseVoice、Paraformer、X-ASR、POC-09 候选状态。"
+echo "完成。打开 App「更多 → 语音 / 浮窗」应显示本地模型状态（ZipVoice-Distill / Suxin-Light）；debug 包「更多 → 阶段 00 探针」设备页显示 Paraformer、X-ASR、POC-09 候选状态。"

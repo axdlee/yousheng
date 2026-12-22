@@ -36,7 +36,7 @@ import com.yousheng.live.engine.tts.TtsParams
 import com.yousheng.live.engine.tts.TtsVoice
 import com.yousheng.live.engine.tts.VoiceCatalog
 import com.yousheng.live.feature.plan.TextAction
-import com.yousheng.live.probe.report.ProbeLog
+import com.yousheng.live.core.diag.ProbeLog
 import com.yousheng.live.ui.components.YsCardTitleStyle
 import com.yousheng.live.ui.components.YsField
 import com.yousheng.live.ui.components.YsHelpTip

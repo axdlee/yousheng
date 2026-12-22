@@ -224,7 +224,7 @@ class LlmClient(private val transport: HttpTransport = UrlHttpTransport(), priva
                     return it
                 }
             }
-            AiLog.log(purpose + " 非法JSON len=" + reply.content.length + " finish=" + reply.finish.ifBlank { "-" } + " head=" + redact(reply.content.take(120)) + " tail=" + redact(reply.content.takeLast(160)))
+            AiLog.log(purpose + " 非法JSON len=" + reply.content.length + " finish=" + reply.finish.ifBlank { "-" } + " head=" + redact(reply.content, config.apiKey).take(120) + " tail=" + redact(reply.content, config.apiKey).takeLast(160))
             LlmFailureSink.record(purpose, reply)
         // 只有模型明说写满了（length / max_tokens）或没给结束原因时才加 token 重试；说了 stop 却没闭合，重试也没用
         val cut = reply.finish == "length" || reply.finish == "max_tokens" || (reply.finish.isEmpty() && JsonSalvage.looksTruncated(reply.content))
@@ -234,7 +234,7 @@ class LlmClient(private val transport: HttpTransport = UrlHttpTransport(), priva
                 AiLog.log(purpose + " 输出被截断，max_tokens 翻倍到 " + tokens + " 后重试 attempt=" + (attempt + 1))
                 continue
             }
-            throw LlmException("模型返回的不是有效 JSON（" + reply.content.length + " 字，finish=" + reply.finish.ifBlank { "-" } + "）：" + redact(reply.content.take(120)), retryable = false)
+            throw LlmException("模型返回的不是有效 JSON（" + reply.content.length + " 字，finish=" + reply.finish.ifBlank { "-" } + "）：" + redact(reply.content, config.apiKey).take(120), retryable = false)
         }
     }
 
@@ -271,7 +271,7 @@ class LlmClient(private val transport: HttpTransport = UrlHttpTransport(), priva
         }
         if (resp.code !in 200..299) {
             val retryable = resp.code == 408 || resp.code == 429 || resp.code >= 500
-            throw LlmException("HTTP " + resp.code + " " + redact(resp.body.take(200)) + retryAfterNote(resp), resp.code, retryable, retryAfterMs = retryAfterMs(resp))
+            throw LlmException("HTTP " + resp.code + " " + redact(resp.body, config.apiKey) + retryAfterNote(resp), resp.code, retryable, retryAfterMs = retryAfterMs(resp))
         }
         // 服务端按 SSE 流式回了：用累加结果；否则（不支持 stream 的假服务端/网关）退回整段 JSON 解析
         acc.finish(resp.code)?.let { return it }
@@ -331,7 +331,7 @@ class LlmClient(private val transport: HttpTransport = UrlHttpTransport(), priva
             throw LlmException("网络错误：" + redact(e.message), retryable = true)
         }
         if (resp.code !in 200..299) {
-            throw LlmException("HTTP " + resp.code + " " + redact(resp.body.take(200)), resp.code, resp.code == 408 || resp.code == 429 || resp.code >= 500, retryAfterMs = retryAfterMs(resp))
+            throw LlmException("HTTP " + resp.code + " " + redact(resp.body, config.apiKey), resp.code, resp.code == 408 || resp.code == 429 || resp.code >= 500, retryAfterMs = retryAfterMs(resp))
         }
         // OpenAI / Anthropic 都是 {"data":[{"id":...}]}；个别服务商直接回数组
         val root = try { json.parseToJsonElement(resp.body) } catch (e: Exception) {
@@ -412,7 +412,16 @@ class LlmClient(private val transport: HttpTransport = UrlHttpTransport(), priva
         val LIGHT_PURPOSES = setOf("today_theme", "category_rule", "suggest_categories", "work_story", "profile_draft", "profile_styles", "profile_knowledge")
 
         /** 错误信息脱敏：去掉可能的 Bearer 令牌与 sk- 开头的 Key。 */
-        fun redact(s: String?): String = (s ?: "").replace(Regex("Bearer [A-Za-z0-9._-]+"), "Bearer ***").replace(Regex("sk-[A-Za-z0-9_-]{4,}"), "sk-***").take(200)
+        /** 脱敏后再截断（第九轮审计：先截断会把 Key 切成认不出的半截）。先抹本次配置的 Key 字面值，再抹 Bearer / sk-、key/token 字段与 URL query。 */
+        fun redact(s: String?, apiKey: String? = null): String {
+            var t = s ?: ""
+            if (!apiKey.isNullOrBlank()) t = t.replace(apiKey, "***")
+            t = t.replace(Regex("Bearer [A-Za-z0-9._-]+"), "Bearer ***")
+                .replace(Regex("sk-[A-Za-z0-9_-]{4,}"), "sk-***")
+                .replace(Regex("(?i)([\"']?(?:api[_-]?key|key|token|access_token|authorization)[\"']?\\s*[:=]\\s*[\"']?)[^\"',\\s}]+"), "${'$'}1******")
+                .replace(Regex("(?i)([?&](?:key|api_key|access_token|token)=)[^&\\s]+"), "${'$'}1******")
+            return t.take(200)
+        }
 
         /** 把 HTTP / 网络错误翻成用户看得懂、知道下一步做什么的一句话（文案里带「AI 设置」的，页面会顺手给「去 AI 设置」按钮）；认不出的原样脱敏返回。 */
         fun friendly(e: Throwable): String {

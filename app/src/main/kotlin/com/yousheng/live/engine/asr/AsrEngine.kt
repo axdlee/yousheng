@@ -4,8 +4,8 @@ import android.content.Context
 import android.util.Log
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
-import com.yousheng.live.probe.audio.WavIo
-import com.yousheng.live.probe.model.ModelStore
+import com.yousheng.live.engine.audio.WavIo
+import com.yousheng.live.engine.model.ModelStore
 
 /** 离线 ASR 抽象：按住说话是「松手后整句识别」，不需要流式；换模型只换配置工厂（POC-08 定稿 Paraformer-Small）。 */
 interface AsrEngine {

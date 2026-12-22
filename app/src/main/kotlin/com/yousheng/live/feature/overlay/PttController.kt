@@ -133,7 +133,7 @@ object PttController {
                 val text = withContext(Dispatchers.IO) { AppGraph.asr.load(); AppGraph.asr.recognize(result.samples, result.sampleRate) }.trim()
                 val outcome = parser.parse(text, CommandSource.VOICE)
                 val ms = (System.nanoTime() - t0) / 1_000_000
-                Log.i(TAG, "识别 text=" + text + " actions=" + outcome.commands.joinToString(",") { it.action.name } + " confirm=" + outcome.needsConfirm + " ms=" + ms + " audioMs=" + result.durationMs)
+                Log.i(TAG, "识别 len=" + text.length + (if (com.yousheng.live.BuildConfig.DEBUG) " text=" + text else "") + " actions=" + outcome.commands.joinToString(",") { it.action.name } + " confirm=" + outcome.needsConfirm + " ms=" + ms + " audioMs=" + result.durationMs)
                 if (outcome.needsConfirm || outcome.commands.isEmpty()) {
                     restore = true
                     _message.value = outcome.message

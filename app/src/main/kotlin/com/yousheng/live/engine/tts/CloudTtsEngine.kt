@@ -38,7 +38,7 @@ data class CloudTtsConfig(
 }
 
 /**
- * 云端 TTS 引擎（ADR 0008 / 0009）：云端是唯一 TTS 路径（本地 CosyVoice3 / VoiceBag 已移除）。
+ * 云端 TTS 引擎（ADR 0008 / 0009 / 0010 修订）：云端优先；没配 Key、云端失败或选「只用本地」时由本地 ZipVoice / Suxin-Light 兜底（CosyVoice3 / VoiceBag 已移除）。
  * 合成是整段一次请求、整段返回，不走流水线；speakerId 对应 [voices] 下标（0 = 设置里选定的音色）。
  */
 class CloudTtsEngine(val cfg: CloudTtsConfig, customVoices: List<TtsVoice> = emptyList()) : TtsEngine {
@@ -93,7 +93,7 @@ class CloudTtsEngine(val cfg: CloudTtsConfig, customVoices: List<TtsVoice> = emp
             c.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
             val code = c.responseCode
             if (code != 200) {
-                val msg = c.errorStream?.bufferedReader()?.readText()?.take(300) ?: ""
+                val msg = com.yousheng.live.engine.ai.LlmClient.redact(c.errorStream?.bufferedReader()?.readText(), cfg.apiKey)
                 c.disconnect()
                 throw TtsException("云端 TTS 失败 HTTP " + code + " " + msg)
             }
@@ -180,7 +180,9 @@ class CloudTtsEngine(val cfg: CloudTtsConfig, customVoices: List<TtsVoice> = emp
             try {
                 c.outputStream.use { it.write(body) }
                 val code = c.responseCode
-                val txt = (if (code == 200) c.inputStream else c.errorStream)?.bufferedReader()?.readText()?.take(400) ?: ""
+                val rawTxt = (if (code == 200) c.inputStream else c.errorStream)?.bufferedReader()?.readText() ?: ""
+                // 失败体可能回显 Key：脱敏后再拼进异常；成功体要取 uri，不脱敏
+                val txt = if (code == 200) rawTxt.take(400) else com.yousheng.live.engine.ai.LlmClient.redact(rawTxt, cfg.apiKey)
                 if (code != 200) throw TtsException("上传克隆音色失败 HTTP " + code + " " + txt)
                 val uri = Json.parseToJsonElement(txt).jsonObject["uri"]?.jsonPrimitive?.content ?: throw TtsException("上传克隆音色：服务商没有返回 uri")
                 Log.i(TAG, "云端克隆音色已上传 model=" + model + " bytes=" + audio.size + " uri=" + uri)
@@ -200,7 +202,7 @@ class CloudTtsEngine(val cfg: CloudTtsConfig, customVoices: List<TtsVoice> = emp
             try {
                 c.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
                 val code = c.responseCode
-                if (code != 200) throw TtsException("删除云端音色失败 HTTP " + code + " " + (c.errorStream?.bufferedReader()?.readText()?.take(300) ?: ""))
+                if (code != 200) throw TtsException("删除云端音色失败 HTTP " + code + " " + com.yousheng.live.engine.ai.LlmClient.redact(c.errorStream?.bufferedReader()?.readText(), cfg.apiKey))
                 Log.i(TAG, "云端克隆音色已删除 uri=" + uri)
                 return true
             } finally { c.disconnect() }

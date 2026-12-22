@@ -9,6 +9,8 @@ SERIAL="${1:-}"; FILE="${2:-}"; VARIANT="${3:-debug}"
 if [ -z "$FILE" ] || [ ! -f "$FILE" ]; then echo "用法: $0 [serial] <json 文件> [debug|release]" >&2; exit 2; fi
 if [ -n "$SERIAL" ]; then export ANDROID_SERIAL="$SERIAL"; fi
 if [ "$VARIANT" = "release" ]; then PKG=com.yousheng.live; else PKG=com.yousheng.live.debug; fi
+# autoImport 只在 BuildConfig.DEBUG 读取（MainActivity），release 包会静默忽略
+if [ "$VARIANT" = "release" ]; then echo "release 包不读 autoImport，请用 VARIANT=debug 推送素材包" >&2; exit 2; fi
 DIR=/sdcard/Android/data/$PKG/files/imports
 $ADB shell mkdir -p "$DIR"
 $ADB push "$FILE" "$DIR/" >/dev/null

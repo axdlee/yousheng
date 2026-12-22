@@ -66,6 +66,7 @@ object RemoteControl {
         )
         return try {
             val port = s.start()
+            if (port == 0) throw IllegalStateException(s.lastError.value ?: "遥控服务未启动")   // 无局域网地址：走下面的失败分支落下开关
             server = s
             _running.value = true
             _url.value = "http://" + (RemoteControlServer.localAddress() ?: "<本机IP>") + ":" + port + "/"

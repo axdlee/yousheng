@@ -1,13 +1,13 @@
 # 领域文档
 
-本仓库的域文档布局：**single-context**（全仓库共用一份根目录的 `GLOSSARY.md`，架构决定放 `docs/adr/`）。
+本仓库的域文档布局：**single-context**（全仓库共用一份根目录的 `GLOSSARY.md`，架构决定放 `docs/decisions/`）。
 
 工程技能在探查代码库时应当如何使用这个仓库的领域文档。
 
 ## 探查之前，先读这些
 
 - 仓库根目录的 **`GLOSSARY.md`**。
-- **`docs/adr/`**：读与你要动的那块区域相关的 ADR。本仓库现有的 ADR 位于 `docs/decisions/`（`0001-工程基线与技术栈.md`、`0002-端侧模型选型.md`），一并查阅。
+- **`docs/decisions/`**：读与你要动的那块区域相关的 ADR。本仓库现有的 ADR 位于 `docs/decisions/`（`0001-工程基线与技术栈.md`、`0002-端侧模型选型.md`），一并查阅。
 
 如果这些文件里有缺失的，就**直接继续，不必声张**。不要指出它们缺失，也不要建议预先创建。`/domain-modeling` 技能（经由 `/grill-with-docs` 和 `/improve-codebase-architecture` 到达）会在术语或决定真正确定下来时按需创建它们。
 
@@ -18,7 +18,7 @@
 ```
 /
 ├── GLOSSARY.md
-├── docs/adr/
+├── docs/decisions/
 │   ├── 0001-event-sourced-orders.md
 │   └── 0002-postgres-for-write-model.md
 └── src/

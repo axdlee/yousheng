@@ -10,7 +10,7 @@ import com.yousheng.live.engine.ai.UrlHttpTransport
 import com.yousheng.live.engine.asr.AsrEngine
 import com.yousheng.live.engine.asr.ParaformerAsrEngine
 import com.yousheng.live.engine.asr.SenseVoiceAsrEngine
-import com.yousheng.live.probe.model.ModelStore
+import com.yousheng.live.engine.model.ModelStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob

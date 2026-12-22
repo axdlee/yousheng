@@ -39,6 +39,11 @@ if [ -f "$ROOT/models/SHA256SUMS.zipvoice" ]; then
    done < "$ROOT/models/SHA256SUMS.zipvoice")
   echo "ZipVoice 权重 sha256 与 models/SHA256SUMS.zipvoice 一致"
 fi
+# Suxin-Light 权重同样核对（第九轮审计：此前只校验 ZipVoice）
+if [ -f "$ROOT/models/SHA256SUMS.suxin" ]; then
+  (cd "$DST/suxin-light" && shasum -a 256 -c "$ROOT/models/SHA256SUMS.suxin") || { echo "Suxin-Light 权重 sha256 与 models/SHA256SUMS.suxin 不一致" >&2; exit 1; }
+  echo "Suxin-Light 权重 sha256 与 models/SHA256SUMS.suxin 一致"
+fi
 
 echo "内置模型目录：$DST"
 du -sh "$DST"/*

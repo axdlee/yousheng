@@ -24,9 +24,14 @@ object ModelDownloadManager {
         val inProgress: Boolean get() = this == DOWNLOADING || this == VERIFYING
     }
     data class Manifest(val id: String, val version: String, val url: String, val sha256: String, val bytes: Long)
-    data class Progress(val state: State = State.IDLE, val downloaded: Long = 0, val total: Long = 0, val message: String = "")
+    /** 失败原因分类：换源时 NETWORK/HTTP 保留 .part 续传，CONTENT（大小/SHA 不对）删 .part 重下 */
+    enum class Failure { NONE, NETWORK, HTTP, CONTENT, OTHER }
+    data class Progress(val state: State = State.IDLE, val downloaded: Long = 0, val total: Long = 0, val message: String = "", val source: String = "", val failure: Failure = Failure.NONE)
+
+    private class SourceHttp(val code: Int) : IllegalStateException("下载源返回 HTTP $code")
+    private class BadContent(msg: String) : IllegalStateException(msg)
     data class InstallResult(val pkg: ModelPackage, val dir: File, val missing: List<String>, val state: State, val message: String) {
-        val ok: Boolean get() = state == State.READY && missing.isEmpty()
+        val ok: Boolean get() = state == State.READY && missing.isEmpty() // 整包就绪；state 单看这条目是否装好
     }
 
     /** 当前（或最近一次）下载任务；页面退出不中断，再进来还能看到进度与结果 */
@@ -44,25 +49,35 @@ object ModelDownloadManager {
     }
 
     /** 在应用级作用域里把一个模型包缺的条目依次下载安装（归档在前、声码器在后）；同一时间只跑一个，避免抢带宽和磁盘。 */
-    fun start(scope: CoroutineScope, context: Context, pkg: ModelPackage, allowInsecureHttp: Boolean = false) {
+    /** 下载源计划：preferred = 用户选的源（DownloadMirrors.AUTO = 按测速排名）；rank / testedAt = 最近一次测速 */
+    data class MirrorPlan(val preferred: String = DownloadMirrors.AUTO, val rank: List<String> = emptyList(), val testedAt: Long = 0L)
+
+    /**
+     * 在应用级作用域里把一个模型包缺的条目依次下载安装（归档在前、声码器在后）；同一时间只跑一个，避免抢带宽和磁盘。
+     * 选「自动」且没有测速排名或排名已过期时，先在手机当前网络上测速（约 6 s），再从最快的源开始下；
+     * 每个条目都带完整的源顺序，某个源连不上/报错/内容不对就自动换下一个（见 downloadMirrored）。
+     */
+    fun start(scope: CoroutineScope, context: Context, pkg: ModelPackage, allowInsecureHttp: Boolean = false, plan: MirrorPlan = MirrorPlan(), onRanked: (List<String>) -> Unit = {}) {
         if (isBusy()) return
         val entries = ModelDownloadCatalog.forPackage(pkg.id)
         if (entries.isEmpty()) return
-        _active.value = Active(pkg, entries.first(), Progress(State.DOWNLOADING, 0, 0, "正在检查已安装文件"), null)
+        val first = entries.first()
+        _active.value = Active(pkg, first, Progress(State.DOWNLOADING, 0, 0, "正在检查已安装文件"), null)
         job = scope.launch(Dispatchers.IO) { // 缺哪些文件要查磁盘，放进 IO 线程（主线程只负责发起）
-            var cur = entries.first()
-            var last: InstallResult? = null
-            for (e in entries) {
-                if (!isActive) break
-                if (provides(e, pkg).none { it in pkg.missingIn(pkg.targetDir(context)) }) continue
-                cur = e
-                last = install(context, e, onProgress = { _active.value = Active(pkg, e, it) { job?.cancel() } }, isCancelled = { !isActive }, allowInsecureHttp = allowInsecureHttp)
-                if (last.state != State.READY) break
+            val report: (ModelDownloadCatalog.Entry, Progress) -> Unit = { e, p -> _active.value = Active(pkg, e, p) { job?.cancel() } }
+            val stale = plan.rank.isEmpty() || System.currentTimeMillis() - plan.testedAt > DownloadMirrors.RANK_TTL_MS
+            val order = if (plan.preferred == DownloadMirrors.AUTO && stale) {
+                report(first, Progress(State.DOWNLOADING, 0, 0, "正在测速选下载源…"))
+                val probes = DownloadMirrors.speedTest(first.url)
+                DownloadMirrors.order(DownloadMirrors.AUTO, probes.map { it.mirror.id }).also { onRanked(it.map { m -> m.id }) }
+            } else DownloadMirrors.order(plan.preferred, plan.rank)
+            if (!isActive) {
+                _active.value = Active(pkg, first, Progress(State.CANCELLED, 0, 0, "已取消"), null)
+                return@launch
             }
-            val missing = pkg.missingIn(pkg.targetDir(context))
-            val state = if (missing.isEmpty()) State.READY else last?.state?.takeIf { it != State.READY } ?: State.FAILED
-            val msg = if (missing.isEmpty()) "「${pkg.title}」已就绪" else "「${pkg.title}」还缺：" + missing.joinToString("、")
-            _active.value = Active(pkg, cur, Progress(state, 0, 0, msg), null)
+            val r = installMissing(pkg, entries, File(context.filesDir, "models"), File(context.cacheDir, "model-dl").apply { mkdirs() }, isActive = { isActive }, onProgress = report,
+                fetch = { e, target -> downloadMirrored(e, order.map { DownloadMirrors.resolve(e.url, it) }, target, { p -> report(e, p) }, { !isActive }, allowInsecureHttp) })
+            _active.value = Active(pkg, r.entry, Progress(r.state, 0, 0, r.message), null)
         }
     }
 
@@ -96,7 +111,7 @@ object ModelDownloadManager {
             }
             conn.connect()
             if (conn.responseCode !in 200..299 && conn.responseCode != HttpURLConnection.HTTP_PARTIAL) {
-                throw IllegalStateException("下载源返回 HTTP ${conn.responseCode}")
+                throw SourceHttp(conn.responseCode)
             }
             val append = existing > 0 && conn.responseCode == HttpURLConnection.HTTP_PARTIAL
             val start = if (append) existing else 0L
@@ -113,14 +128,14 @@ object ModelDownloadManager {
                     }
                     val n = input.read(buf); if (n < 0) break
                     raf.write(buf, 0, n); done += n
-                    if (done > manifest.bytes) throw IllegalStateException("下载内容超过声明大小")
+                    if (done > manifest.bytes) throw BadContent("下载内容超过声明大小")
                     onProgress(Progress(State.DOWNLOADING, done, total, "正在下载"))
                 }
             }
             raf.close(); raf = null
-            if (part.length() != manifest.bytes) throw IllegalStateException("文件大小不匹配：${part.length()} / ${manifest.bytes}")
+            if (part.length() != manifest.bytes) throw BadContent("文件大小不匹配：${part.length()} / ${manifest.bytes}")
             onProgress(Progress(State.VERIFYING, part.length(), manifest.bytes, "正在校验 SHA-256"))
-            if (!sha256(part).equals(manifest.sha256, true)) { part.delete(); throw IllegalStateException("SHA-256 校验失败：文件与目录登记不一致，已删除，请重新下载") }
+            if (!sha256(part).equals(manifest.sha256, true)) { part.delete(); throw BadContent("SHA-256 校验失败：文件与目录登记不一致，已删除，请重新下载") }
             val old = File(parent, target.name + ".old")
             old.delete()
             val hadTarget = target.exists()
@@ -131,15 +146,77 @@ object ModelDownloadManager {
             onProgress(ready); ready
         } catch (e: Throwable) {
             raf?.close()
-            val failed = Progress(State.FAILED, if (part.isFile) part.length() else 0L, manifest.bytes, e.message ?: "下载失败")
+            val failure = when (e) {
+                is SourceHttp -> Failure.HTTP
+                is BadContent -> Failure.CONTENT
+                is java.io.IOException -> Failure.NETWORK
+                else -> Failure.OTHER
+            }
+            val failed = Progress(State.FAILED, if (part.isFile) part.length() else 0L, manifest.bytes, e.message ?: "下载失败", DownloadMirrors.titleOf(manifest.url), failure)
             onProgress(failed); failed
         } finally { conn?.disconnect() }
+    }
+
+    /**
+     * 多源下载：按 urls 顺序试。网络/HTTP 失败保留 .part 换下一个源续传；内容不对（大小/SHA）的 .part 删掉再换源。
+     * 进度文案带源名，页面能看出正在从哪个镜像下；全部失败时把每个源的原因合在一句里。
+     */
+    fun downloadMirrored(entry: ModelDownloadCatalog.Entry, urls: List<String>, target: File, onProgress: (Progress) -> Unit = {}, isCancelled: () -> Boolean = { false }, allowInsecureHttp: Boolean = false): Progress {
+        if (urls.isEmpty()) return Progress(State.FAILED, 0, entry.bytes, "没有可用的下载源", failure = Failure.OTHER).also(onProgress)
+        val part = File(target.parentFile, target.name + ".part")
+        val tried = mutableListOf<String>()
+        urls.distinct().forEachIndexed { i, url ->
+            val title = DownloadMirrors.titleOf(url)
+            val p = download(Manifest(entry.targetPackageId, entry.id, url, entry.sha256, entry.bytes), target, { onProgress(it.copy(source = title)) }, isCancelled, allowInsecureHttp)
+            if (p.state != State.FAILED) return p.copy(source = title)
+            tried += "$title：${p.message}"
+            if (p.failure == Failure.CONTENT) part.delete()
+            if (i < urls.lastIndex) onProgress(Progress(State.DOWNLOADING, if (part.isFile) part.length() else 0L, entry.bytes, "换源重试（${i + 2}/${urls.size}）", title))
+        }
+        val failed = Progress(State.FAILED, if (part.isFile) part.length() else 0L, entry.bytes, "所有下载源都失败：" + tried.joinToString("；"), DownloadMirrors.titleOf(urls.last()), Failure.NETWORK)
+        onProgress(failed)
+        return failed
     }
 
     fun install(context: Context, entry: ModelDownloadCatalog.Entry, onProgress: (Progress) -> Unit = {}, isCancelled: () -> Boolean = { false }, allowInsecureHttp: Boolean = false): InstallResult =
         install(entry, File(context.filesDir, "models"), File(context.cacheDir, "model-dl").apply { mkdirs() }, onProgress) { e, target ->
             download(e, target, onProgress, isCancelled, allowInsecureHttp)
         }
+
+    /** 一次安装的整包结论：entry 是最后处理的那条，供页面展示 */
+    data class PackageResult(val entry: ModelDownloadCatalog.Entry, val missing: List<String>, val state: State, val message: String)
+
+    /**
+     * 依次装上包里缺的条目（归档在前、声码器在后）：某条目自身装好就继续下一条，下载失败或取消才停；
+     * 纯 JVM，start() 把它放到应用级作用域里跑，单测用本地归档驱动。
+     */
+    fun installMissing(pkg: ModelPackage, entries: List<ModelDownloadCatalog.Entry>, modelsRoot: File, work: File, isActive: () -> Boolean = { true }, onProgress: (ModelDownloadCatalog.Entry, Progress) -> Unit = { _, _ -> }, fetch: (ModelDownloadCatalog.Entry, File) -> Progress): PackageResult {
+        val dir = File(modelsRoot, pkg.dirName)
+        var cur = entries.first()
+        var last: InstallResult? = null
+        for (e in entries) {
+            if (!isActive()) break
+            if (provides(e, pkg).none { it in pkg.missingIn(dir) }) continue
+            cur = e
+            last = install(e, modelsRoot, work, { onProgress(e, it) }, fetch)
+            if (last.state != State.READY) break
+        }
+        val missing = pkg.missingIn(dir)
+        val state = when {
+            missing.isEmpty() -> State.READY
+            last?.state == State.CANCELLED -> State.CANCELLED
+            last?.state == State.FAILED -> State.FAILED
+            else -> if (isActive()) State.FAILED else State.CANCELLED
+        }
+        val stillMissing = "「${pkg.title}」还缺：" + missing.joinToString("、")
+        val msg = when {
+            missing.isEmpty() -> "「${pkg.title}」已就绪"
+            state == State.CANCELLED -> stillMissing + "（已取消，已下载部分保留，可续传）"
+            last?.state == State.FAILED -> last.message + "；" + stillMissing // 把下载失败的原因带出来，页面只显示这一句
+            else -> stillMissing
+        }
+        return PackageResult(cur, missing, state, msg)
+    }
 
     /**
      * 纯 JVM 核心：fetch 负责把 entry 下载到给定归档文件（生产走 download()，测试可直接拷一个本地归档）。
@@ -170,8 +247,10 @@ object ModelDownloadManager {
                 ModelImporter.installFrom(src, modelsRoot, pkg)
             }
             val missing = pkg.missingIn(dir)
-            val msg = if (missing.isEmpty()) "「${pkg.title}」已就绪" else "已安装，但「${pkg.title}」还缺：" + missing.joinToString("、") + (if (ModelDownloadCatalog.forPackage(pkg.id).any { it.id != entry.id }) "（继续下载其余条目）" else "")
-            val state = if (missing.isEmpty()) State.READY else State.FAILED
+            // 条目自己负责的文件都到位就算这条装好（READY）：包还缺别的条目要接着下，不能在这里判失败把后面的声码器挡掉
+            val state = if (provides(entry, pkg).none { it in missing }) State.READY else State.FAILED
+            val others = ModelDownloadCatalog.forPackage(pkg.id).filter { it.id != entry.id }.flatMap { provides(it, pkg) }
+            val msg = if (missing.isEmpty()) "「${pkg.title}」已就绪" else "「${pkg.title}」还缺：" + missing.joinToString("、") + (if (state == State.READY && missing.any { it in others }) "（继续下载其余条目）" else "")
             onProgress(Progress(state, 0, 0, msg))
             return InstallResult(pkg, dir, missing, state, msg)
         } catch (e: Throwable) {

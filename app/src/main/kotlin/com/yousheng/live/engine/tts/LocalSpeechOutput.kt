@@ -1,6 +1,6 @@
 package com.yousheng.live.engine.tts
 
-import com.yousheng.live.probe.audio.WavIo
+import com.yousheng.live.engine.audio.WavIo
 import java.io.File
 
 /** 两种本地驱动共用后处理与计时口径，推理耗时不含写盘。 */

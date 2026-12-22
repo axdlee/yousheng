@@ -5,7 +5,7 @@ import android.app.Application
 import com.yousheng.live.core.data.AppGraph
 import kotlinx.coroutines.launch
 
-class YouShengApp : Application() {
+open class YouShengApp : Application() {
     override fun onCreate() {
         // 恢复备份中途被杀（旧库已改名 .bak、新库还没拷完）：主库缺失就把 .bak 挪回去；主库在而 .bak 还在说明上次恢复成功只是没来得及删
         runCatching {

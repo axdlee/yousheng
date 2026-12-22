@@ -15,6 +15,8 @@ $ADB logcat -c 2>/dev/null || true
 echo "time,session_state,our_player_state,active_recordings,focus,headroom,battery_c" > "$OUT"
 $ADB shell am start-foreground-service -n "$SVC" --es cmd set_repeat --ez repeat true >/dev/null 2>&1
 $ADB shell am start-foreground-service -n "$SVC" --es cmd play_sample --ei index 0 >/dev/null 2>&1
+# 启动失败（未装 debug 包 / 锁屏）不能静默采样出一份全空的 CSV
+$ADB shell "dumpsys activity services $PKG" 2>/dev/null | grep -q ProbePlaybackService || { echo "后台播讲服务没起来（未装 debug 包 / 系统拒绝），先看 logcat" >&2; exit 1; }
 echo "后台播讲已启动，采样 $SECS 秒 → $OUT；现在去开直播。"
 end=$(( $(date +%s) + SECS ))
 while [ "$(date +%s)" -lt "$end" ]; do

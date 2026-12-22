@@ -1,6 +1,6 @@
 ---
 name: yousheng-local-ai
-description: 有声小筑端侧 AI 的选型结论与实测数据：TTS 内置 CosyVoice3 0.5B 2512 RL（CrispASR C 运行时 + JNI，ADR 0006；模型文件、C API、环境变量、限制、文本正则化），云端 TTS（硅基流动 CosyVoice2，ADR 0008）优先、内置兜底，Kokoro 已删除；ASR 轻量优先，SenseVoice / X-ASR / Paraformer Small 三选一（POC-08 待测），本地优先指令引擎。含声音剧本协议、sherpa-onnx 调用方式、资源调度与温控退让。改 TTS/ASR 引擎、做语音导演/剧本转译、做语音指令解析、选线程或温控退让时读。
+ddescription: 有声小筑端侧 AI 的选型结论与实测数据：TTS 云端 CosyVoice2（硅基流动）优先 + 本地 ZipVoice-Distill INT8 / Suxin-Light 兜底（ADR 0010/0016，模型随 APK 内置；云端克隆与本地零样本克隆口径 ADR 0019），CosyVoice3 / Kokoro / VoiceBag 已移除；ASR 定稿 Paraformer-Small int8（POC-08 真机 CER 0.037，ADR 0005）；多音字消歧与补充词典、文本归一、声音剧本协议、sherpa-onnx 调用方式、资源调度与温控退让、本地指令引擎。改 TTS/ASR 引擎、做语音导演/剧本转译、做语音指令解析、选线程或温控退让时读。
 ---
 
 # 端侧 AI（有声小筑）
@@ -19,7 +19,7 @@ description: 有声小筑端侧 AI 的选型结论与实测数据：TTS 内置 C
 
 **不要**再引入 Kokoro 或给内置 CosyVoice3 找「更快版本」（FLOW_STEPS 已是 6、Vulkan 在 Adreno 不可用、MNN 移植 1–2 周且收益不如云端），也不要给 ASR 换模型（FireRedASR2 / Fun-ASR-Nano / Qwen3-ASR / Whisper 均不考虑）。CosyVoice3 真机冷态复核（2026-12-19）：RTF 3–7、75 s 触温控，结论见 docs/testing/云端TTS-接入与去Kokoro记录.md；唯一公开的 Android 实测（Nian27/CosyVoice3-MNN，8 Elite）热态 RTF 0.79–0.96、PSS 2.25 GB，并记录 CrispASR Vulkan 在 Adreno 上 DeviceLost/FP16 噪声，所以本项目 **CPU 推理、不开 --vulkan**。
 
-## CosyVoice3 内置链路事实（ADR 0006，docs/testing/CosyVoice3-内置TTS接入记录.md）
+## （历史，已移除）CosyVoice3 内置链路事实（ADR 0006，docs/testing/CosyVoice3-内置TTS接入记录.md；结论对任何 C 运行时 + JNI 方案仍有参考价值）
 - 模型 `models/cosyvoice3/`（HF cstr/cosyvoice3-0.5b-2512-GGUF）：`cosyvoice3-llm-rl-q4_k.gguf` 384 MB + `cosyvoice3-flow-q8_0.gguf` 361 MB + `cosyvoice3-hift-f16.gguf` 42 MB + `cosyvoice3-voices.gguf` 0.7 MB；运行时按 LLM 同目录自动找 flow（f16 / q8_0）、hift、voices；s3tok/campplus 仅 WAV 克隆需要（省 475 MiB 不装）。环境变量 COSYVOICE3_FLOW_PATH/HIFT_PATH/VOICES_PATH/CAMPPLUS_PATH 可覆盖。
 - 构建：`scripts/build-native.sh`（FORCE=1 重编 CrispASR：NDK 27、API 31、GGML_VULKAN=OFF、CRISPASR_AMR=OFF、OPUS_FETCH=ON，约 10 分钟）；产物 libcrispasr.so 23 MB + libggml* + libomp + libys_tts.so 进 `app/src/main/jniLibs/arm64-v8a/`。
 - C API（`include/crispasr_session.h` / `crispasr.h`）：open(model_path, threads) / set_voice(path|音色库名, ref_text?) / set_target_language / set_tts_seed / set_max_new_tokens / output_sample_rate / last_synth_error / synthesize(text, &n) → float32 24 kHz（需 crispasr_pcm_free）/ synthesize_streaming(cb) / close。**CosyVoice3 不支持 set_instruct**（只对 qwen3_tts/omnivoice 生效）；`CRISPASR_COSYVOICE3_FLOW_STEPS` 默认 10，文档实测 6 为甜点（引擎已设 6）。
@@ -38,13 +38,13 @@ description: 有声小筑端侧 AI 的选型结论与实测数据：TTS 内置 C
 - CPU 频率随调度/温控在 1056–2188 MHz 波动，RTF 有噪声，比较时看同一轮 cpuMHz。
 - 单次合成 CPU 62→69 ℃、Thermal Status 2；连续合成用 adb `synth_loop`（count/threads/variant）+ SOAK 日志。
 
-## ASR 评测口径（POC-08，待执行）
+## ASR 评测口径（POC-08，已定稿 Paraformer-Small，见下方 2026-12-19 23:08 节）
 - 三模型同一批 100–200 条真实指令；记录**指令执行成功率**（不是 CER）、松手到本地执行 P95、PSS、直播同开时温控余量/电池温度。
 - 目标：≥99%（安静）/ ≥97%（直播环境）；≤500 ms；待机麦克风占用 0。错别字但匹配到栏目算成功，「不要暂停」执行成暂停算严重错误。
 - X-ASR 热词：栏目/音色/音乐/方案名 + 标签动态词典（如「葫说八道」「静享手作」）；Transducer 解码才支持，SenseVoice/Paraformer 走应用层纠错。
 - 麦克风冲突 7 项验收见 ADR 0005；不兼容则保留浮窗快捷操作 + 可选局域网副机遥控。
 
-## VoiceBag 本地 HTTP API（2026-12-19 读 main 源码核对，未真机验证）
+## （历史，已移除）VoiceBag 本地 HTTP API（2026-12-19 读 main 源码核对，未真机验证；用户同日改为内置，App 内已无此引擎）
 - 路由：`GET /health` `/status` `/models` `/result/latest`，`GET|POST /infer`，`POST /cancel`；127.0.0.1，端口看 /status；`adb forward tcp:端口 tcp:端口` 可从 Mac 调。
 - `/infer` 载荷：`backend` `modelId` `language` `promptLanguage` `text` `referenceAudioPath` `referenceText` `options{}`。
 - Ming `options`：`seed` + 互斥控制组 `speed|pitch|volume` / `emotion`(neutral happy sad angry fearful disgusted surprised) / `dialect` / `instruction`(+`use_reference`) / `ip`。**官方音色 `ip` 本身是控制组**，不能与 emotion/instruction/speed 叠加；官方音色的情感用 `ip` 变体（如 `灵晓声_高兴`，93 个）。默认 TTS 任务支持正文内副语言标签 `[Laughter]` `[Sigh]` `[Breathing]` `[Cough]` `[Uhm]` `[Surprise-ah/oh]` `[Dissatisfaction-hnn]` `[Confirmation-en]` `[Question-ei/ah/en/oh/huh]`；IP 任务是否保留标签待测。
@@ -78,7 +78,7 @@ description: 有声小筑端侧 AI 的选型结论与实测数据：TTS 内置 C
 - 云端 WAV 读取：服务商流式写出的 wav 长度字段可能是 0xFFFFFFFF，读取器必须按实际文件长度截断（WavIo.read / CloudTtsEngine.WavHeader.read 已修）。
 - 云端 API 事实（2026-12-19）：硅基流动 `GET /v1/audio/voice/list` 取克隆音色 uri（`speech:...`）；预设音色 8 个 alex/anna/bella/benjamin/charles/claire/david/diana；MOSS-TTSD id 为 `fnlp/MOSS-TTSD-v0.5`、音色名未核实；429 为 TPM 限制；智谱 TTS 模型名 `glm-tts`。
 
-## 2026-12-19 POC-09 轻量本地 TTS 候选（探针已接入，待盲听与真机）
+## 2026-12-19 POC-09 轻量本地 TTS 候选（探针已接入；Suxin-Light 后由另一会话接入为第二本地引擎，见 SuxinLexicon 节）
 - 记录与数据：docs/testing/POC-09-轻量TTS复评记录.md；盲听 docs/testing/poc09-盲听.html / 评分表。Mac M4 实测：Matcha-Baker rtf 0.018–0.024 / 323 MB、Suxin-Light 0.007–0.015 / 257 MB、Pocket 中文拼音 0.086–0.102 / 615 MB（CC-BY-NC）、ZipVoice distill int8 0.40–0.95 / ~650 MB。当前口径：云端优先不变；若本地引擎回归，首选 Matcha（Apache-2.0，sherpa-onnx AAR 直接可用，前端自带 jieba+lexicon）。
 - 探针：`probe/tts/Poc09TtsEngine.kt`（更多→阶段 00 探针→TTS），模型 `models/downloads/poc09/{matcha-icefall-zh-baker, sherpa-onnx-zipvoice-distill-int8-zh-en-emilia}` + 声码器 `vocos-22khz-univ.onnx`（Matcha）/ `vocos_24khz.onnx`（ZipVoice，必须 24k 版）；Matcha 配置 `OfflineTtsMatchaModelConfig(acousticModel, vocoder, lexicon, tokens, dataDir, dictDir)` + `ruleFsts="phone.fst,date.fst,number.fst"`；ZipVoice 配置 `OfflineTtsZipVoiceModelConfig(tokens, encoder, decoder, vocoder, lexicon)`，克隆用 `GenerationConfig().apply{ referenceAudio / referenceSampleRate / referenceText / numSteps / speed }` + `generateWithConfigAndCallback`。
 - **sherpa-onnx ≥1.12.30 Kotlin 回调语义：lambda `(FloatArray) -> Int` 返回 0 = 停止、1 = 继续**（与旧 C API「1 = 停止」相反，源码 offline-tts-matcha-impl.h `should_continue = callback(...)`）。写错会只合成第一句且无任何报错。取消写法：`{ _ -> if (cancelRequested) 0 else 1 }`。
@@ -168,3 +168,7 @@ description: 有声小筑端侧 AI 的选型结论与实测数据：TTS 内置 C
 - SpokenText 第七轮边界：「第二天 / 第二点」的「二」保留 èr（lookbehind 含「第」）；U+2212 / ﹣ / － 统一成「-」再走负号规则（emoji 规则不再吃负号）；带单位/百分号的范围读「到」不读「负」；数字后的 kg/km/cm/mm/ml/GB/MB/KB/g/k/min/h/L/t 读单位；ISO 日期读年月日。
 - TimeMention：钟点后的逗号可省（「晚上八点开播」也抹），守卫不成立时整段原样保留；「早上好 / 晚上好」这类问候语先剥掉再判时段。
 - 云端音色表：`CloudTtsEngine.fetchCustomVoices` 返回 null 表示「没拉到」，服务沿用库里的克隆音色，绝不能按空表删克隆；合成时 speakerId 不在表里直接报错。
+
+## 限流、超时与边界命令（2026-12-22 第八轮审计）
+- LlmClient：HTTP 429 / 503 带 `Retry-After`（整数秒或 RFC 1123 日期）时按它等待（封顶 60 s），否则才指数退避；失败文案带「（服务商要求 N s 后再试）」。AI 设置「超时」= 两段数据之间的最长等待（`stallMsFor`，夹到 30–300 s），连接超时 = min(20 s, 超时)。
+- Room v9：play_events(type)、sessions(startedAt)、materials(reviewStatus,deletedAt) 三个索引由 MIGRATION_8_9 建；旧备份恢复走迁移链。

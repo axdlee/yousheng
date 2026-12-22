@@ -13,7 +13,6 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- F-12 OpenAI-compatible 自定义 Provider（用户自填 Base URL / Key） -->
     <uses-permission android:name="android.permission.INTERNET" />
-    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <!-- F-19 悬浮窗：可选权限，不授权仍可触屏 / 通知完整使用 -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.VIBRATE" />
@@ -37,13 +36,6 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-
-        <!-- 阶段 00 探针播放服务只在 debug 包注册（app/src/debug/AndroidManifest.xml），release 不暴露 -->
-        <!-- POC-02 麦克风前台服务：只能由本应用前台 Activity 启动（后台启动会被系统拒绝），与播放服务分离 -->
-        <service
-            android:name=".probe.audio.ProbeMicService"
-            android:exported="false"
-            android:foregroundServiceType="microphone" />
 
         <!-- 阶段 01 核心播讲服务：不导出，只由本应用 UI / 通知栏驱动 -->
         <service

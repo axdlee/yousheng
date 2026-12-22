@@ -19,6 +19,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -56,10 +57,22 @@ data class Settings(
     val zipThreads: Int = 4,
     /** ZipVoice flow 步数：2 快速 / 3 均衡（默认）/ 4 稳。2026-12-20 用户要求默认 2→3：Mac 回环评测 3 步 CER 2.0% 优于 2 步 3.7%、相似度 0.881 对 0.865、大跳变 22/s 对 29/s */
     val zipSteps: Int = 3,
+    /** 模型下载源（engine/model/DownloadMirrors）：auto = 按测速排名自动选最快 / 某个源的 id */
+    val mirrorId: String = "auto",
+    /** 最近一次测速排名（快的在前）与测速时间；排名过期或为空时下次下载前自动重测 */
+    val mirrorRank: List<String> = emptyList(),
+    val mirrorTestedAt: Long = 0L,
     /** 已应用的多音字规则版本（PolyphoneFixer.VERSION）：不一致时播放服务作废全部音频缓存 */
     val pronVersion: Int = 0,
     /** 停顿倍率（%）：作用于剧本停顿与段落间静音 */
     val pauseScale: Int = 150,
+    /** 底乐闪避渐变时长（ms，PRD F-17 可配置） */
+    val duckAttackMs: Int = 250,
+    val duckReleaseMs: Int = 600,
+    /** 人工接管提醒间隔（秒；0 关，PRD F-19 可设 30/60/120，只提醒不自动抢话） */
+    val takeoverRemindSec: Int = 60,
+    /** 已合成音频缓存上限（MB；0 不限），超出按最久未用淘汰（PRD F-13） */
+    val audioCacheMaxMb: Int = 2048,
     /** 示例内容包的一次性升级清理是否已做（ADR 0019） */
     val sampleUpgradeDone: Boolean = false,
     /** 主播档案：主题/背景/特长/语气/观众/禁忌/直播阶段，云端 LLM 的上下文来源 */
@@ -103,8 +116,15 @@ class SettingsRepository(private val context: Context, private val secrets: Secr
         val thermalGuard = stringPreferencesKey("thermal_guard")
         val zipThreads = intPreferencesKey("zip_threads")
         val zipSteps = intPreferencesKey("zip_steps")
+        val mirrorId = stringPreferencesKey("mirror_id")
+        val mirrorRank = stringPreferencesKey("mirror_rank")
+        val mirrorTestedAt = longPreferencesKey("mirror_tested_at")
         val pronVersion = intPreferencesKey("pron_version")
         val pauseScale = intPreferencesKey("pause_scale")
+        val duckAttackMs = intPreferencesKey("duck_attack_ms")
+        val duckReleaseMs = intPreferencesKey("duck_release_ms")
+        val takeoverRemindSec = intPreferencesKey("takeover_remind_sec")
+        val audioCacheMaxMb = intPreferencesKey("audio_cache_max_mb")
         val sampleUpgradeDone = booleanPreferencesKey("sample_upgrade_done")
         val remoteEnabled = booleanPreferencesKey("remote_enabled")
         val remoteTokens = stringSetPreferencesKey("remote_tokens")
@@ -154,8 +174,15 @@ class SettingsRepository(private val context: Context, private val secrets: Secr
             thermalGuard = p[K.thermalGuard] ?: "relaxed",
             zipThreads = (p[K.zipThreads] ?: 4).coerceIn(1, 8),
             zipSteps = (p[K.zipSteps] ?: 3).let { if (it == 2 || it == 3) it else 4 },
+            mirrorId = p[K.mirrorId] ?: "auto",
+            mirrorRank = (p[K.mirrorRank] ?: "").split(',').filter { it.isNotBlank() },
+            mirrorTestedAt = p[K.mirrorTestedAt] ?: 0L,
             pronVersion = p[K.pronVersion] ?: 0,
             pauseScale = p[K.pauseScale] ?: 150,
+            duckAttackMs = p[K.duckAttackMs] ?: 250,
+            duckReleaseMs = p[K.duckReleaseMs] ?: 600,
+            takeoverRemindSec = p[K.takeoverRemindSec] ?: 60,
+            audioCacheMaxMb = p[K.audioCacheMaxMb] ?: 2048,
             remoteEnabled = p[K.remoteEnabled] ?: false,
             remoteTokens = p[K.remoteTokens] ?: emptySet(),
             craftStage = p[K.craftStage] ?: StageRules.DEFAULT_KEY,
@@ -207,8 +234,15 @@ class SettingsRepository(private val context: Context, private val secrets: Secr
     suspend fun setThermalGuard(v: String) = context.dataStore.edit { it[K.thermalGuard] = v }
     suspend fun setZipThreads(n: Int) = context.dataStore.edit { it[K.zipThreads] = n.coerceIn(1, 8) }
     suspend fun setZipSteps(n: Int) = context.dataStore.edit { it[K.zipSteps] = n }
+    suspend fun setMirror(id: String) = context.dataStore.edit { it[K.mirrorId] = id }
+    /** 保存一次测速结果：排名 + 测速时间 */
+    suspend fun saveMirrorRank(rank: List<String>) = context.dataStore.edit { it[K.mirrorRank] = rank.joinToString(","); it[K.mirrorTestedAt] = System.currentTimeMillis() }
     suspend fun setPronVersion(v: Int) = context.dataStore.edit { it[K.pronVersion] = v }
     suspend fun setPauseScale(percent: Int) = context.dataStore.edit { it[K.pauseScale] = percent.coerceIn(50, 200) }
+    suspend fun setDuckAttackMs(ms: Int) = context.dataStore.edit { it[K.duckAttackMs] = ms.coerceIn(50, 2000) }
+    suspend fun setDuckReleaseMs(ms: Int) = context.dataStore.edit { it[K.duckReleaseMs] = ms.coerceIn(100, 4000) }
+    suspend fun setTakeoverRemindSec(n: Int) = context.dataStore.edit { it[K.takeoverRemindSec] = if (n == 0 || n == 30 || n == 60 || n == 120) n else 60 }
+    suspend fun setAudioCacheMaxMb(mb: Int) = context.dataStore.edit { it[K.audioCacheMaxMb] = mb.coerceIn(0, 16384) }
     suspend fun setSampleUpgradeDone(on: Boolean) = context.dataStore.edit { it[K.sampleUpgradeDone] = on }
     suspend fun setRemoteEnabled(on: Boolean) = context.dataStore.edit { it[K.remoteEnabled] = on }
     suspend fun addRemoteToken(sha: String) = context.dataStore.edit { it[K.remoteTokens] = (it[K.remoteTokens] ?: emptySet()) + sha }

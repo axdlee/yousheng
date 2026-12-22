@@ -94,3 +94,8 @@ description: 一加 Ace 3 真机调试流程（无线 adb、亮屏保活、探�
 ## 备份恢复的只读陷阱（2026-12-22 第七轮审计）
 - 对备份快照跑 `PRAGMA integrity_check` 必须用 `OPEN_READWRITE` 打开：库里有 FTS4 表，integrity_check 校验倒排索引要写 shadow 表，只读打开会报「unable to validate the inverted index for FTS4 table … attempt to write a readonly database」。第五轮 D2 用只读打开，导致 12-22 12:30 起所有恢复都失败 —— 当时只做了代码审阅没在模拟器跑往返。教训：恢复/重置这类破坏性路径每次改动都要在模拟器做一次「备份 → 恢复 → 计数核对」。
 - 恢复往返脚本（模拟器）：数据管理 → 备份到文件（SAF 保存页 SAVE 在 (927,2274)，重名先改名）→ 从文件恢复 → 确定 → 选 Downloads 里刚生成的 zip → 看页面「已恢复（schema N）」+ 素材库计数；`run-as … ls databases/` 不应残留 .bak/.tmp。
+
+## 并发构建与 release 走查（2026-12-22 第八轮审计）
+- 同一工程被两个 DSH 会话同时 `./gradlew` 时，dex 合并产物可能被写坏：APK 装上即崩 `ClassNotFoundException: com.yousheng.live.YouShengApp`（exit-info reason=4）。装机前先校验：python zipfile 遍历 `classes*.dex` 搜 `b'YouShengApp'`（`grep -c` 对二进制不可靠）；坏了就删 `app/build/intermediates/{dex,merge*}Debug` 与 `outputs/apk/debug` 单独重建。
+- 验证前先 `adb shell dumpsys package <pkg> | grep lastUpdateTime`，确认在跑的是刚装的包（另一会话也会往同一台模拟器装包）。
+- release 包走查：`walk.py --pkg com.yousheng.live`；`pages.walk` 里 debug 专属页（阶段 00 探针）用 `tapopt=` / `backopt=`，找不到只记 skip。

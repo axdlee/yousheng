@@ -44,6 +44,13 @@ import com.yousheng.live.ui.components.YsSecondaryButton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.collectAsState
+import com.yousheng.live.ui.components.YsPill
+import kotlinx.coroutines.flow.map
 
 /** 数据管理（PRD 470）：备份/恢复（不含 Key）、缓存空间、清理、重置；版本随备份 meta 走。 */
 @Composable
@@ -87,6 +94,18 @@ fun DataScreen(onBack: () -> Unit) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("缓存空间：" + cache / 1024 / 1024 + " MB", style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium), modifier = Modifier.alignByBaseline())
                     YsHelpTip("已合成音频与临时文件；不含模型", modifier = Modifier.alignByBaseline())
+                }
+                // PRD F-13 LRU 淘汰：超过上限按最久未用自动删，当前播讲与接下来几条不动（第九轮审计）
+                val capFlow = remember { AppGraph.settings.settings.map { it.audioCacheMaxMb } }
+                val cacheCap by capFlow.collectAsState(initial = 2048)
+                Column(Modifier.fillMaxWidth().padding(top = 10.dp)) {
+                    Text("缓存上限", style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium))
+                    Spacer(Modifier.height(8.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(1024, 2048, 4096, 8192, 0).forEach { mb ->
+                            YsPill(text = if (mb <= 0) "不限" else (mb / 1024).toString() + " GB", selected = cacheCap == mb, onClick = { scope.launch { AppGraph.settings.setAudioCacheMaxMb(mb) } })
+                        }
+                    }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     YsSecondaryButton("清理缓存", onClick = { confirm = "清理缓存" }, modifier = Modifier.weight(1f), fill = true)

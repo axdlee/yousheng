@@ -4,7 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import com.yousheng.live.engine.tts.ZipVoiceTtsEngine
-import com.yousheng.live.probe.model.ModelStore
+import com.yousheng.live.engine.model.ModelStore
 import java.io.File
 import java.io.InputStream
 import java.util.zip.ZipInputStream
@@ -17,8 +17,8 @@ class ModelPackage(val id: String, val title: String, val dirName: String, val r
     /** 导入目标固定在内部存储 files/models/<dirName>：不依赖外部私有目录，adb push 的目录同样会被引擎优先级规则识别 */
     fun targetDir(context: Context): File = File(context.filesDir, "models/$dirName")
 
-    /** 必需文件缺失或为空都算缺 */
-    fun missingIn(dir: File): List<String> = required.filter { f -> File(dir, f).let { !it.isFile || it.length() == 0L } }
+    /** 必需文件缺失或为空都算缺；先做纯词法归一（折叠 ..），包目录本身还不存在时 ../声码器 也能判对 */
+    fun missingIn(dir: File): List<String> = required.filter { f -> dir.toPath().resolve(f).normalize().toFile().let { !it.isFile || it.length() == 0L } }
 }
 
 object ModelPackages {

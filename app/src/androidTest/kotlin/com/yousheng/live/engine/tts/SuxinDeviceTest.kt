@@ -5,7 +5,7 @@ import android.util.Log
 import androidx.test.core.app.ApplicationProvider
 import com.yousheng.live.engine.asr.ParaformerAsrEngine
 import com.yousheng.live.engine.model.BundledModels
-import com.yousheng.live.probe.audio.WavIo
+import com.yousheng.live.engine.audio.WavIo
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import java.io.File
