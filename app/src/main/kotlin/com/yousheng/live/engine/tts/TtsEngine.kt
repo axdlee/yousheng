@@ -44,6 +44,7 @@ data class SynthesisResult(val file: File, val durationMs: Long, val sampleRate:
 class TtsException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
 /** F-15 TtsEngine 契约：云端 TTS 按此接口接入（本地引擎已于 ADR 0009 移除，接口保留便于日后换服务商或再接入）。 */
+/** 故障时间戳统一记 SystemClock.elapsedRealtime()（单调钟）：播放服务用「lastFaultAt ≥ 合成开始时刻」判断本次是否真故障，系统时间回拨不会把真故障误判成音色配置问题（第十一轮）。 */
 interface FaultReportingTtsEngine {
     val lastFaultAt: Long
     val lastFault: String?

@@ -62,7 +62,7 @@ class StudioViewModel(
     private fun dayStart(): Long = clock().let { now -> java.util.Calendar.getInstance().apply { timeInMillis = now; set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0); set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0) }.timeInMillis }
     /** 今日已用 token：按 ai_call_log 全天精确求和（原先只统计最近 30 条调用记录，调用多了会少算）。 */
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    val todayTokens = flow { emit(dayStart()) }.flatMapLatest { calls.observeTokensSince(it) }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0L)
+    val todayTokens = com.yousheng.live.core.data.dayStartFlow(clock).flatMapLatest { calls.observeTokensSince(it) }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0L)
 
     private val _message = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val message = _message
@@ -98,18 +98,20 @@ class StudioViewModel(
 
     // —— 今日主题（PRD 特色功能）：按日期 / 档案 / 最近讲过的内容定选题，再用「换个主题」模式生成 ——
     val todayTheme = MutableStateFlow<CreativeAssistant.TodayTheme?>(null)
-    val todayLine: String = run {
-        val cal = java.util.Calendar.getInstance().apply { timeInMillis = clock() }
+    private fun lineFor(now: Long): String {
+        val cal = java.util.Calendar.getInstance().apply { timeInMillis = now }
         val season = when (cal.get(java.util.Calendar.MONTH) + 1) { 12, 1, 2 -> "冬"; 3, 4, 5 -> "春"; 6, 7, 8 -> "夏"; else -> "秋" }
-        java.text.SimpleDateFormat("M月d日 EEEE", java.util.Locale.CHINA).format(java.util.Date(cal.timeInMillis)) + "，" + season + "季"
+        return java.text.SimpleDateFormat("M月d日 EEEE", java.util.Locale.CHINA).format(java.util.Date(cal.timeInMillis)) + "，" + season + "季"
     }
+    /** 日期行随零点刷新（此前是构造期算死的 val，页面停过午夜日期不变） */
+    val todayLine: kotlinx.coroutines.flow.StateFlow<String> = com.yousheng.live.core.data.dayStartFlow(clock).map { lineFor(it) }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), lineFor(clock()))
 
     fun proposeTodayTheme() = viewModelScope.launch {
         if (!configured.value) { AiMissingPrompt.show(); return@launch }
         _busy.value = true
         val logs = ArrayList<AiCallLog>()
         val recent = withContext(Dispatchers.IO) { materials.allLive().sortedByDescending { it.createdAt }.take(30).map { it.title } }
-        assistant.todayTheme(settings.llmConfig(), todayLine, recent) { logs += it }
+        assistant.todayTheme(settings.llmConfig(), todayLine.value, recent) { logs += it }
             .onSuccess { todayTheme.value = it }
             .onFailure { _message.emit("今日主题失败：" + LlmClient.redact(it.message)) }
         logs.forEach { calls.insert(it) }

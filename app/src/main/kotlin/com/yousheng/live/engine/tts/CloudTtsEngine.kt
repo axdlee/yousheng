@@ -108,7 +108,7 @@ class CloudTtsEngine(val cfg: CloudTtsConfig, customVoices: List<TtsVoice> = emp
             SynthesisResult(target, durationMs, head.sampleRate, wall, if (durationMs > 0) wall / durationMs.toFloat() else 0f)
         } catch (e: Exception) {
             if (cancelGen.get() != gen) throw TtsException("已取消", e)   // 被抢占后连接被 cancel() 断开：不是故障
-            lastFaultAt = System.currentTimeMillis(); lastFault = (e.message ?: e.javaClass.simpleName).take(200)
+            lastFaultAt = android.os.SystemClock.elapsedRealtime(); lastFault = (e.message ?: e.javaClass.simpleName).take(200)
             throw e
         } finally {
             runCatching { c.disconnect() }

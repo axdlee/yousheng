@@ -238,7 +238,7 @@ class RemoteControlServer(
             val raw = java.io.BufferedInputStream(client.getInputStream(), 8 * 1024)
             val out = client.getOutputStream()
             // 整个请求（头 + 正文）必须在 HEAD_DEADLINE_MS 内读完：半截请求（慢速连接）不能长期占着线程
-            val deadline = System.currentTimeMillis() + HEAD_DEADLINE_MS
+            val deadline = clock() + HEAD_DEADLINE_MS
             val requestLine = readHttpLine(raw, client, deadline) ?: return
             val parts = requestLine.split(" ")
             if (parts.size < 2) return
@@ -258,7 +258,7 @@ class RemoteControlServer(
             val bodyBytes = ByteArray(contentLength)
             var read = 0
             while (read < contentLength) {
-                client.soTimeout = (deadline - System.currentTimeMillis()).toInt().coerceAtLeast(1)
+                client.soTimeout = (deadline - clock()).toInt().coerceAtLeast(1)
                 val n = raw.read(bodyBytes, read, contentLength - read)
                 if (n < 0) break
                 read += n
@@ -277,7 +277,7 @@ class RemoteControlServer(
     private fun readHttpLine(input: java.io.InputStream, client: Socket, deadline: Long): String? {
         val buf = java.io.ByteArrayOutputStream(256)
         while (buf.size() <= MAX_LINE_BYTES) {
-            client.soTimeout = (deadline - System.currentTimeMillis()).toInt().coerceAtLeast(1)
+            client.soTimeout = (deadline - clock()).toInt().coerceAtLeast(1)
             val c = input.read()
             if (c < 0) return if (buf.size() == 0) null else String(buf.toByteArray(), Charsets.UTF_8)
             if (c == '\n'.code) return String(buf.toByteArray(), Charsets.UTF_8).removeSuffix("\r")

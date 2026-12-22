@@ -187,3 +187,12 @@ ddescription: 有声小筑端侧 AI 的选型结论与实测数据：TTS 云端 
 - 引擎的冷却/释放/重载与 ZipVoice、Suxin 同一套（`matchaCooldownUntil`、`reloadZipIfIdle`/`releaseEngineIfIdle` 带三实例）；模型缺失时引擎初始化失败 → 冷却 + 底乐垫场，与其它本地引擎一致。
 - ASR：`XAsrEngine`（流式 Zipformer，`Settings.asrModel = auto|paraformer|sensevoice|x-asr`），X-ASR 需先「预加载」（模拟器 loadMs≈5 s）；缺失时按住说话回退 Paraformer/SenseVoice。默认仍 auto（Paraformer 优先）。
 - 下载：`DownloadMirrors` 新增魔搭直连（不经 GitHub，`ModelDownloadCatalog` 按包登记直链）与用户自填镜像前缀（`Settings.mirrorCustom`）；模拟器实测魔搭直连 14.2 MB/s 排第一（开发机走代理，不代表国内裸网），应用内测速自动选最快、失败换源、跨源续传。记录见 docs/testing/模型镜像测速与可用性核验-2026-12-22.md。
+
+
+## 故障判定必须用单调钟（第十一轮，2026-12-22）
+
+- 四个 TTS 引擎的 @lastFaultAt@（ZipVoice / Suxin / Matcha / Cloud）与 @PlaybackService.synthesizeMaterial / synthesizeWith@ 的 @t0@ 都是 @SystemClock.elapsedRealtime()@（服务里是 @nowMs()@）。此前是 @System.currentTimeMillis()@：系统时间回拨后 @lastFaultAt >= t0@ 永不成立，故障引擎不进冷却每条都撞失败；时间往前跳则所有引擎瞬间「故障」全部进冷却。
+- 冷却、节流、空闲释放、云端冷却、遥控请求头 deadline、@AiJobRunner@ 都已经是单调钟；新增任何「过了多久」判断一律用单调钟，墙上钟只用于给人看的时间和落库时间戳。
+- 落库的播放/调用时间戳仍是墙上钟，但读的地方要 @coerceAtLeast(0L)@（冷却、「N 天内播过」、历史时长），启动清理以最近一条播放事件为基准而不是当前时间。
+- @AiCallLog.at@ 记完成时刻（不是请求开始时刻），否则跨零点的大稿算进昨天。
+- 「今日已用 token」「今日主题日期」用 @core/data/DayFlow.dayStartFlow()@：页面停过午夜会刷新；以前只发一次。

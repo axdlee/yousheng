@@ -123,12 +123,16 @@ object AppGraph {
             }
             // FTS 与主表行数不一致（首次建库/迁移）时重建索引
             if (db.materialFtsDao().count() != db.materialDao().count()) MaterialRepository(db).rebuildFts()
-            // 运行日志只留 90 天：command_log / ai_call_log / play_events 长期只增不减，家庭自用跑几个月就会涨到几万行；90 天前已结束的会话连同其队列一起清掉（D7）
+            // 运行日志只留 90 天（command_log / ai_call_log），播放事件留 365 天：PRD F-21 要求本地长期记录播放/跳过，跳过率与偏好统计要用；90 天前已结束的会话连同其队列一起清掉（D7；第十一轮把 play_events 从 90 天放宽到 365 天）
             runCatching {
-                val before = System.currentTimeMillis() - 90L * 24 * 3600 * 1000
+                // 时钟被调远（最近一条播放事件比现在早一天以上）时以它为基准：否则一次启动就把播放历史清光且不可逆（第十一轮）
+                val nowAt = System.currentTimeMillis()
+                val newestAt = db.playEventDao().newestAt() ?: 0L
+                val base = if (newestAt > 0 && nowAt - newestAt > 24L * 3600 * 1000) newestAt else nowAt
+                val before = base - 90L * 24 * 3600 * 1000
                 db.commandLogDao().prune(before)
                 db.aiCallLogDao().prune(before)
-                db.playEventDao().prune(before)
+                db.playEventDao().prune(base - 365L * 24 * 3600 * 1000)
                 db.generationJobDao().pruneFinished(200)
                 db.sessionDao().endedBefore(before).forEach { s ->
                     db.queueDao().deleteBySession(s.id)

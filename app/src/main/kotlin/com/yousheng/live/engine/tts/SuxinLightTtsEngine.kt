@@ -69,7 +69,7 @@ class SuxinLightTtsEngine(private val context: Context, private val numThreads: 
     } catch (e: Throwable) {
         if (e !is Exception && e !is LinkageError) throw e
         lastFault = (e.message ?: e.javaClass.simpleName).take(240)
-        lastFaultAt = System.currentTimeMillis()
+        lastFaultAt = android.os.SystemClock.elapsedRealtime()
         throw TtsException("Suxin-Light：$lastFault", e)
     }
 

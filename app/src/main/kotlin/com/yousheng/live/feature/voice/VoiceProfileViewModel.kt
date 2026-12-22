@@ -83,7 +83,9 @@ class VoiceProfileViewModel(private val db: YouShengDatabase, private val settin
             v.id.startsWith("zv:") -> {
                 val dir = java.io.File(AppGraph.appCtx.filesDir, "voices")
                 val base = v.id.removePrefix("zv:")
-                for (ext in listOf("wav", "txt", "name")) java.io.File(dir, base + "." + ext).takeIf { it.exists() }?.copyTo(java.io.File(dir, uuid + "." + ext), overwrite = true)
+                // 拷文件放 IO 线程；拷失败（空间不足）要说清楚，不能留下半个音色（第十一轮审计）
+                val copied = withContext(Dispatchers.IO) { runCatching { for (ext in listOf("wav", "txt", "name")) java.io.File(dir, base + "." + ext).takeIf { it.exists() }?.copyTo(java.io.File(dir, uuid + "." + ext), overwrite = true) } }
+                if (copied.isFailure) { for (ext in listOf("wav", "txt", "name")) java.io.File(dir, uuid + "." + ext).delete(); message.emit("复制失败：" + (copied.exceptionOrNull()?.message ?: "检查手机剩余空间")); return@launch }
                 v.copy(id = "zv:" + uuid, displayName = v.displayName + " 副本", builtin = false, favorite = false)
             }
             v.id.startsWith("cloud-") -> v.copy(id = "cloud-" + uuid, displayName = v.displayName + " 副本", builtin = false, favorite = false)

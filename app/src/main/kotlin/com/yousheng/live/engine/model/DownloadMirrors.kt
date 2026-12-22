@@ -75,6 +75,7 @@ object DownloadMirrors {
     /** 某个实际地址属于哪个源（给页面显示「正在从 xx 下载」） */
     fun titleOf(url: String): String = when {
         url.startsWith(MODELSCOPE_HOST) -> MODELSCOPE.title
+        url.startsWith("https://huggingface.co/") -> "Hugging Face 官方"
         else -> all.lastOrNull { it.prefix.isNotEmpty() && url.startsWith(it.prefix) }?.title ?: OFFICIAL.title
     }
 

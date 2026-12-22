@@ -23,4 +23,19 @@ class InventoryManagerTest {
         assertEquals(60_000L + TextNormalizer.estimateSpeechMs(long), report.textReadyMs)
         assertTrue(report.textReadyMs < report.targetMs)
     }
+
+    /** PRD：音频库存 30 分钟、文字库存 60 分钟；文字不够才让 LLM 写稿，音频不够只合成（第十一轮） */
+    @Test
+    fun 文字库存目标独立于音频目标_默认60分钟() {
+        val long = "字".repeat(600)
+        val seg = listOf(ProgramSegment(id = "s", categoryId = "c", value = 3))
+        val cached = mapOf("a" to 25 * 60_000L)
+        val report = InventoryManager(30).report(seg, mapOf("c" to listOf(mat("a", long, 25 * 60_000L))), cachedMs = cached)
+        assertTrue(report.totalReadyMs < report.targetMs)
+        assertEquals(60 * 60_000L, report.textTargetMs)
+        assertTrue("文字 25 分钟不够 60 分钟，要让 LLM 写稿", report.textReadyMs < report.textTargetMs)
+        val lenient = InventoryManager(30, textTargetMinutes = 20).report(seg, mapOf("c" to listOf(mat("a", long, 25 * 60_000L))), cachedMs = cached)
+        assertTrue("文字目标 20 分钟已够，只补合成不写稿", lenient.textReadyMs >= lenient.textTargetMs)
+        assertTrue(lenient.totalReadyMs < lenient.targetMs)
+    }
 }

@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- 阶段 00 探针所需的最小权限集；F-25 要求权限最小化，后续阶段新增权限须在 docs/decisions 记录理由 -->
+    <!-- F-25 权限最小化：每个权限都要有真实使用点，新增须在 docs/decisions 记录理由；阶段 00 探针的权限只在 debug 清单 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
-    <!-- POC-02：Android 14+ 后台应用只有在「前台启动 + microphone 类型 FGS」下才允许持续录音，见 ProbeMicService / PttMicService -->
+    <!-- POC-02：Android 14+ 后台应用只有在「前台启动 + microphone 类型 FGS」下才允许持续录音，见 PttMicService（探针 ProbeMicService 只在 debug 清单） -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <!-- AI 生成作业：用户 2026-12-20 要求生成能当后台任务跑，页面退出 / 切后台不中断（ColorOS 会冻结后台应用，需要前台服务） -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />

@@ -106,3 +106,16 @@ description: 一加 Ace 3 真机调试流程（无线 adb、亮屏保活、探�
 - 正式代码共用的 ProbeLog/SystemMonitor/DeviceInfo 在 `core/diag`，WavIo 在 `engine/audio`，ModelStore 在 `engine/model`——写探针时 import 这些路径。
 - 并发会话坑：另一个 DSH 会话可能同时在同一模拟器装包/停在某页（exit-info PACKAGE UPDATED 不是你触发的），验证前先 `dumpsys package` 看 lastUpdateTime；UI 自动化前先 `dumpsys window | grep mCurrentFocus` 确认在预期页面。
 - 截图用 `adb exec-out screencap -p`（`adb shell exec-out` 不存在）；`uiautomator dump /sdcard/ys.xml` + `shell cat` 比 `exec-out dump /dev/tty` 稳。
+
+## 并发会话与前台包核对（第十轮，2026-12-22）
+- 模拟器上同时装着 debug（com.yousheng.live.debug）与 release（com.yousheng.live），另一个 DSH 会话会把 release 包切到前台：判断「新 UI 没出现」之前先 @adb shell dumpsys window | grep mCurrentFocus@ 看包名，再看 @dumpsys package <pkg> | grep lastUpdateTime@；改用 @am start -n com.yousheng.live.debug/com.yousheng.live.MainActivity@ 回到 debug 包再验证。
+- 探针页入口：更多 → 设置组最末「阶段 00 探针」（@YsDebug.entries@ 生成，只在 debug 包；release 走查用 @tapopt=阶段 00 探针@ 记 skip）。
+- 辅助脚本（/tmp，丢了按注释重写）：@taptext.sh <serial> <文案> [s]@（dump 后点第一个匹配，s = 子串）、@findnode.py <文案> [s]@（只打印坐标）、@pull.sh <serial>@（run-as 拉 yousheng.db + -wal + -shm 到 /tmp/r10db 并打印 play_events / sessions / queue 概览）、@dexcheck.py <apk>@（统计 dex 里某字符串命中数）。
+- 库核对口径：@play_events.reason@ 新事件应有 SkipReason 值；@sessions.state@ 在暂停 / 继续 / 接管后分别 PAUSED / PLAYING / TAKEOVER（persistState）。
+
+
+## 模拟器验证不了、必须真机的项（第十一轮）
+
+- 系统时间回拨 / 前跳：模拟器 @adb shell date@ 需要 root（google_apis_playstore 镜像不行），真机也要 root；只能用代码审读 + 单测覆盖（单调钟、coerceAtLeast、清理基准），真机有条件再验。
+- 存储写满：往 /data 写满会影响同机其它会话，不在模拟器做；真机专项验证时先备份。
+- 并发会话正在改的文件（本轮是 @ModelDownloadManager@ / @MossTtsEngine@ 新引擎）：编译红了先看该文件 mtime 是否在几分钟内，等它绿了再跑门禁，不要去改别人的半成品。

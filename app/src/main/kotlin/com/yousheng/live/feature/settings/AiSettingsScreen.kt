@@ -55,6 +55,7 @@ import com.yousheng.live.ui.components.YsShape
 import com.yousheng.live.ui.components.YsSwitchRow
 import com.yousheng.live.ui.components.YsRow
 import com.yousheng.live.core.data.AppGraph
+import com.yousheng.live.core.data.DAILY_TOKEN_LIMIT_DEFAULT
 import com.yousheng.live.engine.tts.CloudTtsConfig
 import com.yousheng.live.engine.tts.VoiceCatalog
 import androidx.compose.material.icons.Icons
@@ -91,8 +92,8 @@ fun AiSettingsScreen(onBack: () -> Unit, vm: AiSettingsViewModel = viewModel(fac
             onDismissRequest = { confirmClearKey = false },
             title = { Text("清除 API Key？") },
             text = { Text("清掉后云端 AI 生成、云端 TTS 音色、知识库 / 风格 AI 起草都不可用，进行中的生成任务会失败；本地播讲不受影响。要换 Key 直接在输入框粘贴新的再保存即可，不必先清。") },
-            confirmButton = { androidx.compose.material3.TextButton(onClick = { confirmClearKey = false; apiKey = ""; vm.clearKey() }) { Text("清除") } },
-            dismissButton = { androidx.compose.material3.TextButton(onClick = { confirmClearKey = false }) { Text("取消") } },
+            confirmButton = { TextAction("清除", onClick = { confirmClearKey = false; apiKey = ""; vm.clearKey() }) },
+            dismissButton = { TextAction("取消", onClick = { confirmClearKey = false }) },
         )
     }
     var temperature by remember { mutableStateOf("") }
@@ -119,8 +120,8 @@ fun AiSettingsScreen(onBack: () -> Unit, vm: AiSettingsViewModel = viewModel(fac
         headers = headers.lines().mapNotNull { l -> l.split(":", limit = 2).takeIf { it.size == 2 }?.let { it[0].trim() to it[1].trim() } }.toMap(),
         model = model.trim(), lightModel = lightModel.trim(), fallbackModel = fallbackModel.trim(),
         apiKey = apiKey, // 空串 = 保持原 Key（saveLlm 的约定）
-        temperature = temperature.toFloatOrNull() ?: 0.7f, maxOutputTokens = maxTokens.toIntOrNull() ?: 20480,
-        timeoutSec = timeout.toIntOrNull() ?: 120, concurrency = concurrency.toIntOrNull() ?: 1, dailyTokenLimit = dailyLimit.toLongOrNull() ?: 200_000,
+        temperature = (temperature.toFloatOrNull() ?: 0.7f).coerceIn(0f, 2f), maxOutputTokens = (maxTokens.toIntOrNull() ?: 20480).coerceIn(1024, 32000),
+        timeoutSec = (timeout.toIntOrNull() ?: 120).coerceIn(30, 300), concurrency = (concurrency.toIntOrNull() ?: 1).coerceIn(1, 8), dailyTokenLimit = (dailyLimit.toLongOrNull() ?: DAILY_TOKEN_LIMIT_DEFAULT).coerceAtLeast(0),
     )
     val cs = MaterialTheme.colorScheme
     val cloud by AppGraph.settings.cloudTts.collectAsState(initial = CloudTtsConfig("", ""))
@@ -195,12 +196,12 @@ fun AiSettingsScreen(onBack: () -> Unit, vm: AiSettingsViewModel = viewModel(fac
                     Column(Modifier.weight(1f)) { Lab("超时 s"); YsField(value = timeout, onValueChange = { timeout = it.filter(Char::isDigit) }, placeholder = "") }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Column(Modifier.weight(1f)) { Lab("并发"); YsField(value = concurrency, onValueChange = { concurrency = it.filter(Char::isDigit) }, placeholder = "") }
+                    Column(Modifier.weight(1f)) { Lab("并发（1–8）"); YsField(value = concurrency, onValueChange = { concurrency = it.filter(Char::isDigit) }, placeholder = "") }
                     Column(Modifier.weight(1f)) {
                         Lab("每日 token 上限")
                         YsField(value = dailyLimit, onValueChange = { dailyLimit = it.filter(Char::isDigit) }, placeholder = "")
                         Spacer(Modifier.height(6.dp))
-                        Text("今日已用 " + todayTokens + " · 达到上限后不再发起新的生成", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                        Text("今日已用 " + com.yousheng.live.core.data.TextNormalizer.tokens(todayTokens) + " · 达到上限后不再发起新的生成 · 默认 " + (DAILY_TOKEN_LIMIT_DEFAULT / 10_000) + " 万，填 0 不限", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {

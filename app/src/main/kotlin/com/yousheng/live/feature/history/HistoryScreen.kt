@@ -109,7 +109,11 @@ fun HistoryScreen(onBack: () -> Unit, onOpenHome: () -> Unit = {}, onEditMateria
                                 Text((planNames[s.planId] ?: s.planId) + " · " + stateLabel(s.state), style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold))
                                 Spacer(Modifier.height(6.dp))
                                 Text(
-                                    fmt.format(Date(s.startedAt)) + (s.endedAt?.let { " → " + fmt.format(Date(it)) + "（" + ((it - s.startedAt) / 60000) + " 分钟）" } ?: "（进行中）"),
+                                    // 同一天只写一次日期；暂停 / 接管中未结束的场次不叫「进行中」
+                                    fmt.format(Date(s.startedAt)) + (s.endedAt?.let {
+                                        val day = SimpleDateFormat("MM-dd", Locale.CHINA).format(Date(it)) == SimpleDateFormat("MM-dd", Locale.CHINA).format(Date(s.startedAt))
+                                        " → " + (if (day) SimpleDateFormat("HH:mm", Locale.CHINA).format(Date(it)) else fmt.format(Date(it))) + "（" + ((it - s.startedAt).coerceAtLeast(0L) / 60000) + " 分钟）"
+                                    } ?: if (s.state == SessionState.PLAYING) "（进行中）" else "（未结束）"),
                                     style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant,
                                 )
                             }

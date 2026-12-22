@@ -3,6 +3,7 @@ package com.yousheng.live.feature.settings
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -27,6 +28,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.yousheng.live.feature.plan.TextAction
 import com.yousheng.live.core.data.AppGraph
 import com.yousheng.live.core.data.db.CategorySkipStat
 import com.yousheng.live.core.data.db.SkipReasonStat
@@ -83,8 +85,8 @@ fun PreferenceScreen(onBack: () -> Unit) {
             onDismissRequest = { confirmReset = null },
             title = { Text(if (all) "清除全部播放记录？" else "清除跳过记录？") },
             text = { Text(if (all) "播放历史、会话复盘与平台数据一起清掉，无法恢复；素材、方案与设置不动。" else "只清跳过事件：栏目跳过率归零，「连续被跳过」的素材重新出现；收藏与播放历史保留。") },
-            confirmButton = { androidx.compose.material3.TextButton(onClick = { doReset(if (all) "all" else "skips") }) { Text("清除") } },
-            dismissButton = { androidx.compose.material3.TextButton(onClick = { confirmReset = null }) { Text("取消") } },
+            confirmButton = { TextAction("清除", onClick = { doReset(if (all) "all" else "skips") }) },
+            dismissButton = { TextAction("取消", onClick = { confirmReset = null }) },
         )
     }
 
@@ -118,7 +120,11 @@ fun PreferenceScreen(onBack: () -> Unit) {
                 rows.forEach { r ->
                     val name = r.reason?.let { x -> runCatching { com.yousheng.live.core.model.SkipReason.valueOf(x).label() }.getOrNull() } ?: "早期记录（按备注判断）"
                     val sec = r.avgPosMs?.let { "平均听到 " + (it / 1000).toInt() + " 秒" } ?: ""
-                    Text("· " + name + "  " + r.count + " 次" + if (sec.isNotBlank()) "   " + sec else "", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
+                    // 名称一行、统计一行：大字号下不再把「平均听到」拆成两行
+                    Column(Modifier.padding(vertical = 2.dp)) {
+                        Text("· " + name, style = MaterialTheme.typography.bodyMedium, color = cs.onSurface)
+                        Text(r.count.toString() + " 次" + if (sec.isNotBlank()) " · " + sec else "", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                    }
                 }
             }
             YsSectionLabel("连续被跳过的素材", help = "连续被跳过 2 次的素材已不再出现")

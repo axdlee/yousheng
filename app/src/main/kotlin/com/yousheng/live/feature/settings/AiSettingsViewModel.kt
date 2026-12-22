@@ -30,10 +30,7 @@ class AiSettingsViewModel(private val settings: SettingsRepository, private val 
     val callTotal = calls.observeCount().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
     fun loadMoreCalls() = callPager.more()
     /** 今日已用 token：按 ai_call_log 全天精确求和（原先只统计最近 30 条调用记录，调用多了会少算）。 */
-    val todayTokens = callLog.map {
-        val day = java.time.LocalDate.now().atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
-        calls.tokensSince(day)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0L)
+    val todayTokens = kotlinx.coroutines.flow.combine(callLog, com.yousheng.live.core.data.dayStartFlow()) { _, day -> day }.map { calls.tokensSince(it) }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0L)
 
     private val _message = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val message = _message

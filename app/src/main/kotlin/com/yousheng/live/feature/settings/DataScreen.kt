@@ -45,6 +45,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -53,6 +54,7 @@ import com.yousheng.live.ui.components.YsPill
 import kotlinx.coroutines.flow.map
 
 /** 数据管理（PRD 470）：备份/恢复（不含 Key）、缓存空间、清理、重置；版本随备份 meta 走。 */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DataScreen(onBack: () -> Unit) {
     val ctx = LocalContext.current
@@ -63,7 +65,7 @@ fun DataScreen(onBack: () -> Unit) {
     var confirm by remember { mutableStateOf("") }
     LaunchedEffect(Unit) { cache = withContext(Dispatchers.IO) { mgr.cacheBytes() } }
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
-        uri?.let { u -> scope.launch { runCatching { ctx.contentResolver.openOutputStream(u)?.use { mgr.exportTo(it) } }.onSuccess { msg = "已备份到 " + displayName(ctx, u) }.onFailure { msg = "备份失败：" + it.message } } }
+        uri?.let { u -> scope.launch { runCatching { val out = ctx.contentResolver.openOutputStream(u) ?: error("打不开目标文件（换个位置再试）"); out.use { mgr.exportTo(it) } }.onSuccess { msg = "已备份到 " + displayName(ctx, u) }.onFailure { msg = "备份失败：" + it.message } } }
     }
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let { u -> scope.launch { ctx.contentResolver.openInputStream(u)?.use { ins -> val r = mgr.restoreFrom(ins); msg = r.fold({
@@ -85,7 +87,7 @@ fun DataScreen(onBack: () -> Unit) {
                     YsHelpTip("备份包含素材、方案、知识库、播放历史，以及主播档案、多音字规则、引擎与语音等非敏感偏好；不含 API Key、AI 服务商与云端 TTS 配置、遥控配对。恢复会覆盖当前数据")
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    YsSecondaryButton("备份到文件", onClick = { exportLauncher.launch("yousheng-backup.zip") }, icon = Icons.Outlined.Upload, modifier = Modifier.weight(1f), fill = true)
+                    YsSecondaryButton("备份到文件", onClick = { exportLauncher.launch("yousheng-backup-" + java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US).format(java.util.Date()) + ".zip") }, icon = Icons.Outlined.Upload, modifier = Modifier.weight(1f), fill = true)
                     YsSecondaryButton("从文件恢复", onClick = { confirm = "恢复" }, icon = Icons.Outlined.Download, modifier = Modifier.weight(1f), fill = true)
                 }
                 if (msg.isNotBlank()) Text(msg, style = MaterialTheme.typography.bodyMedium, color = if (msg.contains("失败")) cs.error else cs.primary)
@@ -107,7 +109,8 @@ fun DataScreen(onBack: () -> Unit) {
                         }
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                // 大字号下两个按钮放不下时自动换行，不再截成「重置全部…」
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     YsSecondaryButton("清理缓存", onClick = { confirm = "清理缓存" }, modifier = Modifier.weight(1f), fill = true)
                     YsSecondaryButton("重置全部数据", onClick = { confirm = "重置" }, icon = Icons.Outlined.DeleteOutline, modifier = Modifier.weight(1f), fill = true)
                 }

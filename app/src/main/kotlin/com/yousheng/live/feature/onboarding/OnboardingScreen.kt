@@ -26,7 +26,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -304,10 +303,10 @@ private fun InitStep(vm: OnboardingViewModel) {
             title = { Text("重新初始化？") },
             text = { Text("会再生成一个节目方案（同名就沿用已有的），并给栏目各写 1 条素材，写好的直接入库可播。已有内容保留。") },
             confirmButton = {
-                TextButton(onClick = { askReinit = false; vm.confirmInit() }) { Text("重新初始化", color = GoldPrimary) }
+                TextAction("重新初始化", onClick = { askReinit = false; vm.confirmInit() })
             },
             dismissButton = {
-                TextButton(onClick = { askReinit = false }) { Text("取消", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                TextAction("取消", onClick = { askReinit = false }, color = MaterialTheme.colorScheme.onSurfaceVariant)
             },
         )
     } else {

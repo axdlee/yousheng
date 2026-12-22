@@ -102,3 +102,16 @@ description: 有声小筑的 Android 音频实现事实：Media3 MediaSessionSer
 
 - 底乐压低/回升的 ramp 不再写死：`Settings.duckAttackMs`（默认 250）/ `Settings.duckReleaseMs`（默认 600），语音控制页「底乐闪避」两滑杆；日志 `YS/BED … rampMs=N` 应等于设置值。
 - 「我要说话」接管后 `Settings.takeoverRemindSec`（关/30/60/120 秒，默认 60）循环提醒，只改 statusText + publish，不自动恢复播讲（PRD F-19 不抢话）；离开接管态取消 job。
+
+## 语速走播放器与跳过原因（第十轮，2026-12-22）
+- 语速不再进合成参数与缓存签名（ADR 0023）：合成固定 1.0×，方案语速 × 主音色语速由 @PlaybackService.applyPlaybackSpeed@ 设 Media3 @PlaybackParameters(speed)@（夹 0.7–1.4，保音高），起播与切方案时各算一次；改语速 = 下一条即时生效、不重合成。只有对话第二音色的语速与剧本段 @speedScale@ 仍参与合成。
+- 跳过事件带 @SkipReason@（USER_NEXT / PREEMPTED / MODE_SWITCH / BLOCKED / MISSING / PLAY_ERROR / STOP）写进 @play_events.reason@；「连续被跳过」只算 USER_NEXT 与 PREEMPTED，切音乐 / 留白 / 点播打断不再把素材判死，回收站素材不计。
+- REPLENISH 失败有退避：撞每日 token 上限 30 分钟、其它错误 3 分钟内不再自动补货（@replenishBackoffUntil@，单调钟）。
+
+
+## 音频缓存的 LRU 与写盘失败（第十一轮，2026-12-22）
+
+- @startSpeech@ 命中缓存即 @audioCacheDao().touch(id, now)@：@trimAudioCache@ 按 @lastUsedAt@ 淘汰，此前 @touch@ 全仓没人调用，LRU 实为 FIFO（按首次合成时间淘汰，常听条目照样被删）。
+- @trimAudioCache@ 的 keep 含 @currentItem@、接下来 6 条、@synthesizing@ 里的素材与 @preSynthQueue@：正在合成的不会被写完就淘汰。
+- 写 wav 失败（存储满）：删半截文件、@lastSynthError = 「音频写不进存储（检查手机剩余空间）…」@、返回 null 走底乐垫场；写缓存记录失败只记日志（音频在，下次重合成）。服务 scope 带 @CoroutineExceptionHandler@，静音文件写失败 @runCatching@ 不让 lazy 初始化崩。
+- @WavIo.write@ 先写 @.tmp@ 再 @renameTo@；克隆三件套（wav/txt/name）先写临时名再整体改名，失败删三件；内置底乐预览与复制音色同理。所有「写成一半也不留下半个文件」的场景都照这个做。

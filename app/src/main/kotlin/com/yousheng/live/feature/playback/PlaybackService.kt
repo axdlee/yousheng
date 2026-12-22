@@ -90,6 +90,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -113,10 +114,11 @@ import kotlin.math.roundToInt
  * 阶段 01 核心播讲服务（真相源，ADR 0003）。
  * 所有队列项（播讲 / 只听音乐 / 留白）都经会话播放器 [speech] 播出，保证 Media3 始终持有前台与通知；
  * 背景底乐走独立 [music] 播放器，播讲时压低 12 dB（×0.25）。
- * 播放与生成解耦：当前条按需合成，后台按库存目标补货；温控到 MODERATE 即暂停补货。
+ * 播放与生成解耦：当前条按需合成，后台按库存目标补货；温控到 Settings.thermalGuard 阈值（默认 ≥4 CRITICAL）即暂停本地补货。
  */
 class PlaybackService : MediaSessionService() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    // 协程里没接住的异常（IO / 编解码）只记日志：SupervisorJob 下未捕获异常会直接杀进程（第十一轮审计）
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + CoroutineExceptionHandler { _, e -> Log.e(TAG, "播讲服务协程未捕获异常", e) })
     private val db get() = AppGraph.db
     private val monitor by lazy { SystemMonitor(this) }
     private val scheduler = ProgramScheduler(idGen = { UUID.randomUUID().toString() })
@@ -196,7 +198,9 @@ class PlaybackService : MediaSessionService() {
     private val audioDir by lazy { File(filesDir, "audio").apply { mkdirs() } }
     private val silenceFile by lazy {
         File(filesDir, "silence_60s_8k.wav").apply {
-            if (!exists() || length() < 1_000) WavIo.write(this, ShortArray(60 * 8000), 8000)
+            // 存储满时写不出静音文件：留白段会播不出声，但不能让整个服务在初始化时崩掉
+            runCatching { if (!exists() || length() < 1_000) WavIo.write(this, ShortArray(60 * 8000), 8000) }
+                .onFailure { Log.e(TAG, "静音文件写失败，留白段可能无声", it) }
         }
     }
     private var bedMusicItem: MediaItem? = null
@@ -630,7 +634,9 @@ class PlaybackService : MediaSessionService() {
                         // 不直接停播（真机 2026-12-20：几条播完就「方案无可播内容」结束，用户以为应用坏了）：底乐垫场等补货/合成，连续几轮仍没有才结束
                         exhaustedWaits++
                         log("PLAN", "方案无可播内容", mapOf("reason" to step.reason, "wait" to exhaustedWaits))
-                        if (exhaustedWaits > MAX_EXHAUSTED_WAITS) {
+                        // 还有在途合成 / 预合成 / 补货作业时再等一轮：本地一条长稿要合成 4–8 分钟，刚好赶在垫场结束后就绪却被停播（第十一轮）
+                        val workInFlight = synthesizing.isNotEmpty() || preSynthing.get() || refreshing()
+                        if (exhaustedWaits > MAX_EXHAUSTED_WAITS && !workInFlight) {
                             statusText = "方案可播内容已播完，垫场 " + MAX_EXHAUSTED_WAITS * EXHAUSTED_WAIT_MIN + " 分钟仍没有新内容，播讲结束"
                             endSession(SessionState.STOPPED)
                         } else {
@@ -749,6 +755,8 @@ class PlaybackService : MediaSessionService() {
     }
 
     private fun startSpeech(item: QueueItem, mat: Material, audio: AudioCache) {
+        // 命中即 touch：trimAudioCache 按 lastUsedAt 淘汰，不 touch 的话常听的条目也会被当成最久未用（第十一轮审计）
+        scope.launch(Dispatchers.IO) { runCatching { db.audioCacheDao().touch(audio.id, System.currentTimeMillis()) } }
         itemAudioMs = audio.durationMs
         val meta = MediaMetadata.Builder()
             .setTitle(mat.title)
@@ -983,6 +991,8 @@ class PlaybackService : MediaSessionService() {
         if (total <= cap) return
         val keep = HashSet<String>()
         currentItem?.materialId?.let { keep.add(it) }
+        synthesizing.forEach { keep.add(it) }   // 正在合成的素材不删，否则写完就被淘汰
+        preSynthQueue.forEach { keep.add(it) }
         session?.let { s -> withContext(Dispatchers.IO) { db.queueDao().bySession(s.id) }.filter { it.status == QueueItemStatus.PENDING }.take(6).mapNotNull { it.materialId }.forEach { keep.add(it) } }
         var dropped = 0
         for (r in rows) {
@@ -1022,10 +1032,10 @@ class PlaybackService : MediaSessionService() {
     private var zipFailLogged = false
 
     /**
-     * 按设置与温控依次尝试引擎（ADR 0010）：auto = 本地 ZipVoice 优先、云端兜底；机身温控 ≥2 且云端已配置时云端优先；
+     * 按设置与温控依次尝试引擎（ADR 0010）：auto = 跟随所选音色家族（选了云端音色先云端、选了本地克隆先本地；没选固定音色时云端优先）；
      * zipvoice / cloud 只用指定的一个。任一引擎成功即返回；失败者进入冷却并释放，全部失败交给调用方垫场。
      */
-    /** 引擎在本次合成里记了故障（lastFaultAt ≥ t0）：进冷却、写 lastSynthError。主音色与第二音色引擎共用，返回是否记了故障。 */
+    /** 引擎在本次合成里记了故障（lastFaultAt ≥ t0，两者都是单调钟 nowMs）：进冷却、写 lastSynthError。主音色与第二音色引擎共用，返回是否记了故障。 */
     private fun penalize(e: TtsEngine, t0: Long): Boolean {
         val faultAt = when (e) { is CloudTtsEngine -> e.lastFaultAt; is ZipVoiceTtsEngine -> e.lastFaultAt; is SuxinLightTtsEngine -> e.lastFaultAt; is MatchaTtsEngine -> e.lastFaultAt; else -> 0L }
         if (faultAt < t0) return false
@@ -1042,7 +1052,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     private suspend fun synthesizeMaterial(mat: Material): AudioCache? {
-        val t0 = System.currentTimeMillis()
+        val t0 = nowMs()
         val gen = synthGen.get()
         lastSynthError = null
         for (engineId in engineOrder()) {
@@ -1245,10 +1255,10 @@ class PlaybackService : MediaSessionService() {
         val parts = if (eng is ZipVoiceTtsEngine || duoEng is ZipVoiceTtsEngine) mergeForLocal(rendered) else rendered
         var mainRole: String? = null
         val target = File(audioDir, mat.id + "_" + v.id + (duo?.let { "_" + it.id } ?: "") + ".wav")
-        val tmpDir = File(cacheDir, "tts").apply { mkdirs(); listFiles()?.filter { System.currentTimeMillis() - it.lastModified() > 10 * 60_000L }?.forEach { it.delete() } }
+        val tmpDir = File(cacheDir, "tts").apply { mkdirs(); listFiles()?.filter { (System.currentTimeMillis() - it.lastModified()).coerceAtLeast(0L) > 10 * 60_000L }?.forEach { it.delete() } }
         val rate = eng.capabilities().sampleRate.takeIf { it > 0 } ?: 24000
         val chunks = ArrayList<ShortArray>()
-        val t0 = System.currentTimeMillis()
+        val t0 = nowMs()
         // 角色分配在合成前一次算好（并行时首段角色即主播）
         val roleVoices = parts.map { part ->
             when {
@@ -1324,17 +1334,29 @@ class PlaybackService : MediaSessionService() {
         }
         lastSynthAt = nowMs()
         val samples = concat(chunks)
-        withContext(Dispatchers.IO) { WavIo.write(target, samples, rate) }
         val durationMs = samples.size * 1000L / rate
         val now = System.currentTimeMillis()
+        // 存储满 / IO 错误不能让播讲协程崩掉：删掉半截文件、报错走底乐垫场（第十一轮审计）
+        val wrote = runCatching { withContext(Dispatchers.IO) { WavIo.write(target, samples, rate) } }
+        if (wrote.isFailure) {
+            val e = wrote.exceptionOrNull() ?: IllegalStateException("未知写盘错误")
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            target.delete()
+            lastSynthError = "音频写不进存储（检查手机剩余空间）：" + (e.message ?: e.javaClass.simpleName)
+            Log.e(TAG, "写音频缓存失败 " + target.absolutePath, e)
+            log("TTS", "写音频缓存失败", mapOf("material" to mat.title, "error" to (e.message ?: "")))
+            return null
+        }
         val cache = AudioCache(mat.id + ":" + v.id, mat.id, v.id, eng.id, eng.modelVersion, target.absolutePath, durationMs, rate, target.length(), now, now, sig = cacheSigOf(mat, v, duoRaw, settings.pauseScale, settings.polySig, settings.polyphoneFix))
+        try {
         withContext(Dispatchers.IO) {
             // 同一素材换过第二音色后文件名不同：旧行指向的旧文件顺手删掉，不留孤儿音频
             db.audioCacheDao().find(mat.id, v.id)?.takeIf { it.path != target.absolutePath }?.let { old -> File(old.path).delete(); log("CACHE", "换第二音色，旧缓存作废", mapOf("material" to mat.title, "old" to File(old.path).name)) }
             db.audioCacheDao().upsert(cache)
         }
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { Log.e(TAG, "写音频缓存记录失败（音频文件已在，下次会重合成）", e) }
         trimAudioCache()
-        log("TTS", "合成完成", mapOf("engine" to eng.id, "duo" to duoEng?.id, "material" to mat.title, "durationMs" to durationMs, "wallMs" to now - t0, "srcRate" to rawRate[0], "rtf" to "%.2f".format((now - t0).toFloat() / durationMs.coerceAtLeast(1))))
+        log("TTS", "合成完成", mapOf("engine" to eng.id, "duo" to duoEng?.id, "material" to mat.title, "durationMs" to durationMs, "wallMs" to nowMs() - t0, "srcRate" to rawRate[0], "rtf" to "%.2f".format((now - t0).toFloat() / durationMs.coerceAtLeast(1))))
         return cache
     }
 
@@ -1617,7 +1639,7 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
-    /** 后台补货：库存目标 30 分钟（每栏目均分），温控 ≥ MODERATE 暂停，按需合成可随时抢占。 */
+    /** 后台补货：库存目标音频 30 分钟（每栏目均分）/ 文字 60 分钟，温控 ≥ Settings.thermalGuard 阈值（默认 ≥4 CRITICAL）暂停本地补货，按需合成可随时抢占。 */
     private fun refreshing() = refreshJob?.isActive == true
 
     /**
@@ -1706,7 +1728,7 @@ class PlaybackService : MediaSessionService() {
                 val report = inventory.report(segs, pool.byCategory, cachedMs)
                 // 文本库存不足且原创比例 > 0：交给内容导演补货（自动审核关时产物进「未审核」等人工放行）
                 // 文字库存（非简注估算时长）不足才让 LLM 写稿；音频不足只是还没合成，不该再生成更多长稿把本地合成压垮
-                if (settings.aiRatio > 0f && !poolDirty && report.textReadyMs < report.targetMs && !refreshing()) {
+                if (settings.aiRatio > 0f && !poolDirty && report.textReadyMs < report.textTargetMs && !refreshing()) {
                     val cfg = AppGraph.settings.llmConfig()
                     val last = AppGraph.director.lastJob()
                     if (cfg.isConfigured && nowMs() >= replenishBackoffUntil && (last == null || nowMs() - lastReplenishEl > REPLENISH_INTERVAL_MS)) {
@@ -2565,7 +2587,7 @@ class PlaybackService : MediaSessionService() {
         const val STOCK_TARGET_MINUTES = 30
         /** 方案可播内容耗尽时每轮底乐垫场的分钟数与最多轮数（补货循环按库存目标工作，云端一条稿子 1–2 分钟就能到） */
         const val EXHAUSTED_WAIT_MIN = 2
-        const val MAX_EXHAUSTED_WAITS = 3
+        const val MAX_EXHAUSTED_WAITS = 5
         /** 本地合成过热保护阈值（用户反馈「机身不热却停补货」）：off 不拦 / relaxed ≥ 4 CRITICAL（默认）/ standard ≥ 3 SEVERE；只拦本地引擎 */
         fun pauseStatus(guard: String): Int = when (guard) { "off" -> 99; "standard" -> 3; else -> 4 }
         const val REPLENISH_INTERVAL_MS = 20_000L

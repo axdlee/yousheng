@@ -73,6 +73,8 @@ class BackupManager(private val context: Context, private val settings: Settings
         val tmp = File(context.cacheDir, "backup").apply { mkdirs() }
         val snapshot = File(tmp, "db.sqlite")
         if (snapshot.exists()) snapshot.delete()
+        // 快照只是导出用的临时副本：中途失败（SAF 拒绝、空间不足）也不能留在 cache 里占几百 MB
+        try {
         // VACUUM INTO 不能在事务里跑；Room 的 query 默认不开事务
         db.openHelper.writableDatabase.query("VACUUM INTO '" + snapshot.absolutePath + "'").use { it.moveToFirst() }
         val meta = Meta(
@@ -104,6 +106,7 @@ class BackupManager(private val context: Context, private val settings: Settings
         }
         snapshot.delete()
         meta
+        } finally { snapshot.delete() }
     }
 
     /** 校验、替换数据库文件、恢复偏好；返回旧备份的元信息。 */
@@ -207,7 +210,7 @@ class BackupManager(private val context: Context, private val settings: Settings
             File(context.filesDir, "audio").deleteRecursively()
             AppGraph.db.audioCacheDao().clear()
             m
-        }
+        }.also { File(context.cacheDir, "backup").deleteRecursively() }
     }
 
     /** 用备份解出的目录内容整体替换目标目录（先删旧内容，避免恢复后残留旧参考音频）。 */

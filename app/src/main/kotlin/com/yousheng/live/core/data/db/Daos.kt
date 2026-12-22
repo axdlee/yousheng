@@ -213,6 +213,7 @@ interface PlayEventDao {
     @Query("SELECT * FROM play_events WHERE sessionId = :sessionId ORDER BY at") suspend fun bySession(sessionId: String): List<PlayEvent>
     @Query("SELECT * FROM play_events WHERE materialId = :materialId AND type = 'COMPLETE' ORDER BY at DESC")
     suspend fun completesFor(materialId: String): List<PlayEvent>
+    @Query("SELECT MAX(at) FROM play_events") suspend fun newestAt(): Long?
     @Query("DELETE FROM play_events WHERE at < :before") suspend fun prune(before: Long): Int
 }
 

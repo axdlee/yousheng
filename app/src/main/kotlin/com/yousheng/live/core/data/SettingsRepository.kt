@@ -49,7 +49,7 @@ data class Settings(
     val craftStage: String = StageRules.DEFAULT_KEY,
     /** F-16 音色选择：fixed 固定 / random 收藏随机池 / ai 按标签搭配 */
     val voiceMode: String = "fixed",
-    /** 播讲引擎（ADR 0010）：auto 本地 ZipVoice 优先、云端兜底 / zipvoice 只用本地 / cloud 只用云端 */
+    /** 播讲引擎（ADR 0010）：auto 跟随所选音色家族（没选固定音色时云端优先）、云端兜底 / zipvoice 只用本地 / cloud 只用云端 */
     val ttsEngine: String = "auto",
     /** 本地合成过热保护：off 不拦 / relaxed 只在系统 Thermal Status ≥ 4（CRITICAL）才停本地补货（默认）/ standard ≥ 3 */
     val thermalGuard: String = "relaxed",
@@ -93,8 +93,8 @@ data class Settings(
     val polySig: String = "",
 )
 
-/** 语音控制（F-20）：PTT 默认关闭，直到 POC-02 真机确认与直播麦克风不冲突；单次录音默认 30 秒（V1.2）。 */
-data class PttSettings(val enabled: Boolean = true, val maxSeconds: Int = 30, val keepAsrLoaded: Boolean = false)
+/** 语音控制（F-20）：按住说话默认开（POC-02 真机已验证不抢直播麦克风）；单次录音默认 30 秒（V1.2）；识别后 ASR 常驻默认开——旗舰机上 230 MB 可接受，松手少等 1.5 秒（第十一轮）。 */
+data class PttSettings(val enabled: Boolean = true, val maxSeconds: Int = 30, val keepAsrLoaded: Boolean = true)
 
 /** AI 编导偏好（F-12）：自动入库开启时 AI 生成的内容直接入库可播（默认开，用户 12-20），否则进「未审核」等人工确认。 */
 data class AiSettings(val autoReview: Boolean = true)
@@ -163,6 +163,7 @@ class SettingsRepository(private val context: Context, private val secrets: Secr
         val llmDailyLimit = stringPreferencesKey("llm_daily_token_limit")
         /** 一次性迁移：旧默认 2048/60 抬到 20480/120（2026-12-20） */
         val llmDefaultsV2 = booleanPreferencesKey("llm_defaults_v2")
+        val llmDefaultsV3 = booleanPreferencesKey("llm_defaults_v3")
     }
 
     val settings: Flow<Settings> = context.dataStore.data.map { p ->
@@ -265,7 +266,7 @@ class SettingsRepository(private val context: Context, private val secrets: Secr
     val aiSettings: Flow<AiSettings> = context.dataStore.data.map { AiSettings(autoReview = it[K.aiAutoReview] ?: true) }
     suspend fun setAutoReview(on: Boolean) = context.dataStore.edit { it[K.aiAutoReview] = on }
 
-val pttSettings: Flow<PttSettings> = context.dataStore.data.map { PttSettings(it[K.pttEnabled] ?: true, it[K.pttMaxSeconds] ?: 30, it[K.pttKeepAsr] ?: false) }
+val pttSettings: Flow<PttSettings> = context.dataStore.data.map { PttSettings(it[K.pttEnabled] ?: true, it[K.pttMaxSeconds] ?: 30, it[K.pttKeepAsr] ?: true) }
 suspend fun setPttEnabled(on: Boolean) = context.dataStore.edit { it[K.pttEnabled] = on }
 suspend fun setPttMaxSeconds(n: Int) = context.dataStore.edit { it[K.pttMaxSeconds] = n.coerceIn(5, 60) }
 suspend fun setPttKeepAsr(on: Boolean) = context.dataStore.edit { it[K.pttKeepAsr] = on }
@@ -304,8 +305,8 @@ suspend fun setPolySig(sig: String) = context.dataStore.edit { it[K.polySig] = s
             temperature = p[K.llmTemperature]?.toFloatOrNull() ?: 0.7f,
             maxOutputTokens = p[K.llmMaxTokens]?.toIntOrNull() ?: 20480,
             timeoutSec = p[K.llmTimeout]?.toIntOrNull() ?: 120,
-            concurrency = (p[K.llmConcurrency]?.toIntOrNull() ?: 1).coerceIn(1, 4),
-            dailyTokenLimit = p[K.llmDailyLimit]?.toLongOrNull() ?: 200_000L,
+            concurrency = (p[K.llmConcurrency]?.toIntOrNull() ?: 1).coerceIn(1, 8),
+            dailyTokenLimit = p[K.llmDailyLimit]?.toLongOrNull() ?: DAILY_TOKEN_LIMIT_DEFAULT,
         )
     }.flowOn(Dispatchers.IO)
     suspend fun llmConfig(): LlmConfig = llm.first()
@@ -337,16 +338,27 @@ suspend fun setPolySig(sig: String) = context.dataStore.edit { it[K.polySig] = s
     /**
      * 2026-12-20 用户要求默认 max_tokens ≥20480、超时 ≥120 s：老配置里仍是旧默认值（2048 / 60）的抬到新默认，
      * 用户自己改过的数值不动。只做一次（llmDefaultsV2 标记）。
+     *
+     * 2026-12-22 用户要求默认每日 token 上限 2000 万（自动补货 + 整库写稿一天跑不满；旧默认 20 万会把补货默默卡死）：
+     * 老配置里仍是旧默认 200000 的抬到新默认，用户自己改过的数值不动（llmDefaultsV3 标记）。
      */
     suspend fun migrateLlmDefaults() = context.dataStore.edit { p ->
-        if (p[K.llmDefaultsV2] == true) return@edit
-        if (p[K.llmMaxTokens] == "2048") p[K.llmMaxTokens] = "20480"
-        if (p[K.llmTimeout] == "60") p[K.llmTimeout] = "120"
-        p[K.llmDefaultsV2] = true
+        if (p[K.llmDefaultsV2] != true) {
+            if (p[K.llmMaxTokens] == "2048") p[K.llmMaxTokens] = "20480"
+            if (p[K.llmTimeout] == "60") p[K.llmTimeout] = "120"
+            p[K.llmDefaultsV2] = true
+        }
+        if (p[K.llmDefaultsV3] != true) {
+            if (p[K.llmDailyLimit] == null || p[K.llmDailyLimit] == "200000") p[K.llmDailyLimit] = DAILY_TOKEN_LIMIT_DEFAULT.toString()
+            p[K.llmDefaultsV3] = true
+        }
     }
     /** 重置全部偏好（含 Key）；LlmConfig 的其他字段一并清掉。 */
     suspend fun clearAll() = context.dataStore.edit { it.clear() }
 }
+
+/** 每日 token 上限的默认值（2026-12-22 用户要求 2000 万；≤0 表示不限） */
+const val DAILY_TOKEN_LIMIT_DEFAULT = 20_000_000L
 
 /** 已停用引擎（Kokoro / CosyVoice3）留下的音色 id：任何地方都不该再选到 */
 fun isLegacyVoiceId(id: String): Boolean = id.isNotEmpty() && !com.yousheng.live.engine.tts.FixedLocalEngines.isVoice(id) && !(id.startsWith("zv:") || id.startsWith("cloud-"))

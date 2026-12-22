@@ -165,7 +165,7 @@ class MaterialViewModel(private val repo: MaterialRepository) : ViewModel() {
     /** 使用时间档：未播过 / 7 天内 / 30 天内（更早的记 old，筛选只关心最近用过没有） */
     private fun playedBucket(m: Material, now: Long): String {
         val at = m.lastPlayedAt ?: return "never"
-        val d = now - at
+        val d = (now - at).coerceAtLeast(0L)
         return if (d <= 7L * 86_400_000) "week" else if (d <= 30L * 86_400_000) "month" else "old"
     }
 

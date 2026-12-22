@@ -17,12 +17,14 @@ open class YouShengApp : Application() {
                 else bak.delete()
             }
             if (tmp.exists()) tmp.delete()
+            // 恢复备份时 voices / music 先拷到同级 .tmp 再整目录交换：中途被杀留下的 .tmp 要清掉，否则一直占着空间
+            for (n in listOf("voices", "music")) java.io.File(filesDir, n + ".tmp").takeIf { it.exists() }?.let { it.deleteRecursively(); android.util.Log.w("YS/DB", "清掉上次恢复备份没做完的 " + n + ".tmp") }
         }
         AiLog.sink = { android.util.Log.i("YS/AI", it) }
         // 模型回非法 JSON 时全文落盘（日志只留头尾），文件名含用途，便于事后排查
         com.yousheng.live.engine.ai.LlmFailureSink.dump = { purpose, content, finish ->
             val dir = java.io.File(filesDir, "ai-failures").apply { mkdirs() }
-            val name = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date()) + "-" + purpose.replace(Regex("[^A-Za-z0-9_-]"), "_") + ".txt"
+            val name = java.text.SimpleDateFormat("yyyyMMdd-HHmmss-SSS", java.util.Locale.US).format(java.util.Date()) + "-" + purpose.replace(Regex("[^A-Za-z0-9_-]"), "_") + ".txt"
             java.io.File(dir, name).writeText("finish=" + finish + "\nlen=" + content.length + "\n\n" + content)
             // 只留最近 20 个：每次非法 JSON 都落全文，长期只增不减
             dir.listFiles()?.sortedByDescending { it.lastModified() }?.drop(20)?.forEach { it.delete() }

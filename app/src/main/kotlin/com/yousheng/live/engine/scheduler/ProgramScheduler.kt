@@ -275,7 +275,8 @@ class ProgramScheduler(
         if (sourced.isEmpty()) return null
         // 3. 冷却；全部在冷却中则放宽（库存不足优先真实性，不生成伪事实）
         val cooldownMs = pool.cooldownMsFor(seg.categoryId)
-        val fresh = sourced.filter { it.lastPlayedAt == null || now - it.lastPlayedAt >= cooldownMs }
+        // 时间回拨后 lastPlayedAt 可能落在未来：按 0 算，刚播过的仍留在冷却里（第十一轮）
+        val fresh = sourced.filter { it.lastPlayedAt == null || (now - it.lastPlayedAt).coerceAtLeast(0L) >= cooldownMs }
         val relaxed = fresh.isEmpty()
         var candidates = if (relaxed) sourced else fresh
         // 4. 已合成音频优先（放在配额之前：配额是软策略、库存不足本来就会放宽，而冷场一分钟比比例失真严重得多；

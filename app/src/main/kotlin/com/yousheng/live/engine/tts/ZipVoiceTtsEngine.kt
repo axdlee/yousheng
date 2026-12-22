@@ -105,7 +105,7 @@ class ZipVoiceTtsEngine(private val context: Context, private val numThreads: In
         } catch (e: TtsException) {
             throw e
         } catch (e: Throwable) {
-            lastFaultAt = System.currentTimeMillis(); lastFault = e.message?.take(200) ?: e.javaClass.simpleName
+            lastFaultAt = android.os.SystemClock.elapsedRealtime(); lastFault = e.message?.take(200) ?: e.javaClass.simpleName
             throw TtsException("ZipVoice 合成失败: " + lastFault, e)
         }
     }
@@ -228,9 +228,19 @@ class ZipVoiceTtsEngine(private val context: Context, private val numThreads: In
             val name = displayName.trim().ifEmpty { "音色" }
             val stem = System.currentTimeMillis().toString(36) + "_" + name.map { if (it.isLetterOrDigit()) it else '_' }.joinToString("").take(16)
             val dir = voicesDir(context)
-            WavIo.write(File(dir, stem + ".wav"), pcmCapped, SAMPLE_RATE)
-            File(dir, stem + ".txt").writeText(text)
-            File(dir, stem + ".name").writeText(name)
+            // 三件套先写临时名再一起改名：中途失败不留半个音色目录（缺 txt 会被判不可用还删不掉）
+            val exts = listOf("wav", "txt", "name")
+            val staged = exts.map { File(dir, stem + "." + it + ".tmp") }
+            try {
+                WavIo.write(staged[0], pcmCapped, SAMPLE_RATE)
+                staged[1].writeText(text)
+                staged[2].writeText(name)
+                exts.forEachIndexed { i, ext -> if (!staged[i].renameTo(File(dir, stem + "." + ext))) error("音色文件改名失败：$ext") }
+            } catch (e: Exception) {
+                staged.forEach { it.delete() }
+                exts.forEach { File(dir, stem + "." + it).delete() }
+                throw e
+            }
             return TtsVoice(id = VOICE_ID_PREFIX + stem, speakerId = -1, displayName = name, lang = "zh", ref = File(dir, stem + ".wav").absolutePath)
         }
 

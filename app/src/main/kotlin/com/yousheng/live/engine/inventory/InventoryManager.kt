@@ -10,7 +10,7 @@ data class CategoryStock(val categoryId: String, val readyMs: Long, val targetMs
 }
 
 /** textReadyMs：按文字估算的可播时长（不含简注）——决定要不要再让 LLM 写稿；totalReadyMs 是已合成音频，只驱动合成 */
-data class InventoryReport(val totalReadyMs: Long, val targetMs: Long, val categories: List<CategoryStock>, val textReadyMs: Long = 0L) {
+data class InventoryReport(val totalReadyMs: Long, val targetMs: Long, val categories: List<CategoryStock>, val textReadyMs: Long = 0L, /** 文字库存目标（默认 60 分钟，高于音频目标） */ val textTargetMs: Long = 60 * 60_000L) {
     val sufficient: Boolean get() = totalReadyMs >= targetMs && categories.none { it.deficient }
 }
 
@@ -18,7 +18,7 @@ data class InventoryReport(val totalReadyMs: Long, val targetMs: Long, val categ
  * 库存与补货（F-09 子集，纯 Kotlin）：按方案涉及的栏目统计已合成音频时长，
  * 不足目标（默认 30 分钟）时挑出最缺的栏目里尚未合成的素材；库存不足只放宽冷却，绝不生成伪内容。
  */
-class InventoryManager(private val targetMinutes: Int = 30) {
+class InventoryManager(/** 音频库存目标（分钟） */ private val targetMinutes: Int = 30, /** 文字库存目标（分钟）：PRD 要求音频 30 / 文本 60，本地合成追不上文本消耗 */ private val textTargetMinutes: Int = 60) {
 
     fun report(segments: List<ProgramSegment>, pool: Map<String, List<Material>>, cachedMs: Map<String, Long>): InventoryReport {
         val cats = segments.filter { it.kind == SegmentKind.SPEECH }.map { it.categoryId }.distinct()
@@ -33,7 +33,7 @@ class InventoryManager(private val targetMinutes: Int = 30) {
         val textMs = cats.sumOf { cat ->
             pool[cat].orEmpty().filterNot { com.yousheng.live.engine.ai.ContentSpec.isSketch(it) }.sumOf { cachedMs[it.id] ?: (it.durationMs ?: com.yousheng.live.core.data.TextNormalizer.estimateSpeechMs(it.speechText)) }
         }
-        return InventoryReport(stocks.sumOf { it.readyMs }, targetMs, stocks, textMs)
+        return InventoryReport(stocks.sumOf { it.readyMs }, targetMs, stocks, textMs, textTargetMinutes * 60_000L)
     }
 
     /** 下一步该补哪些素材：优先当前栏目，其次最缺的栏目；每次最多 limit 条，按冷却/播放记录排序让老素材先补。 */

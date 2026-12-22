@@ -124,8 +124,8 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
                     onDismissRequest = { confirmClear = false },
                     title = { Text("清空运行日志？") },
                     text = { Text("只清本机的运行日志（最近 200 行），不影响素材、方案与设置；排问题时建议先「导出诊断」再清。") },
-                    confirmButton = { androidx.compose.material3.TextButton(onClick = { confirmClear = false; RunLog.clear(); refresh++ }) { Text("清空") } },
-                    dismissButton = { androidx.compose.material3.TextButton(onClick = { confirmClear = false }) { Text("取消") } },
+                    confirmButton = { TextAction("清空", onClick = { confirmClear = false; RunLog.clear(); refresh++ }) },
+                    dismissButton = { TextAction("取消", onClick = { confirmClear = false }) },
                 )
             }
             YsSectionLabel("运行日志", help = "最近 200 行；导出诊断已脱敏，不含 Key")

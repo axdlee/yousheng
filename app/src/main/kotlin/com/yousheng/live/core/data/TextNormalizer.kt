@@ -1,6 +1,7 @@
 package com.yousheng.live.core.data
 
 import java.security.MessageDigest
+import java.util.Locale
 import kotlin.math.abs
 
 /** 文本归一化与去重指纹（F-09）：精确哈希用于完全重复，N-gram SimHash 用于近似重复。 */
@@ -8,6 +9,13 @@ object TextNormalizer {
     private val noise = Regex("[\\s\\p{P}\\p{S}，。！？、；：“”‘’（）《》【】…—·]+")
 
     fun normalize(text: String): String = noise.replace(text.lowercase(), "")
+
+    /** 今日 token 之类的大数：≥1 万写成「43.6 万」，其余千分位；给设置页与创作室用。 */
+    fun tokens(n: Long): String = when {
+        n >= 100_000_000 -> String.format(Locale.CHINA, "%.1f 亿", n / 100_000_000.0)
+        n >= 10_000 -> String.format(Locale.CHINA, "%.1f 万", n / 10_000.0)
+        else -> String.format(Locale.CHINA, "%,d", n)
+    }
 
     fun sha256(text: String): String {
         val md = MessageDigest.getInstance("SHA-256")

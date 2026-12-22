@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import com.yousheng.live.core.data.db.VoiceProfileDao
 import com.yousheng.live.core.model.VoiceProfile
+import com.yousheng.live.engine.tts.moss.MossTtsEngine
 import java.io.File
 
 /**
@@ -29,6 +30,21 @@ object VoiceCatalog {
             MatchaTtsEngine.MODEL_VERSION, 0, MatchaTtsEngine.VOICE_NAME, tags = "zh,本地,备用", builtin = true)
         val current = profile.copy(engineId = MatchaTtsEngine.ID, modelVersion = MatchaTtsEngine.MODEL_VERSION)
         if (current != old) dao.upsert(current)
+    }
+
+    /** MOSS-TTS-Nano 的 18 个内置音色：模型就绪才建行；speakerId 跟 manifest 顺序（引擎 listVoices 同一下标），禁用态与收藏保留 */
+    suspend fun syncMoss(context: Context, dao: VoiceProfileDao) {
+        val voices = MossTtsEngine.builtinVoices(context)
+        if (voices.isEmpty()) return
+        val existing = dao.all().filter { it.id.startsWith(MossTtsEngine.VOICE_ID_PREFIX) }.associateBy { it.id }
+        for (fv in voices) {
+            val old = existing[fv.id]
+            val profile = (old ?: VoiceProfile(fv.id, MossTtsEngine.ID, MossTtsEngine.MODEL_VERSION, fv.speakerId, fv.displayName,
+                tags = listOfNotNull(fv.lang, "本地", "备用").joinToString(","), builtin = true))
+                .copy(engineId = MossTtsEngine.ID, modelVersion = MossTtsEngine.MODEL_VERSION, speakerId = fv.speakerId, displayName = fv.displayName)
+            if (profile != old) dao.upsert(profile)
+        }
+        existing.keys.filter { k -> voices.none { it.id == k } }.forEach { dao.deleteById(it) }
     }
 
     const val FAMILY_LOCAL = "zipvoice"
@@ -102,7 +118,7 @@ object VoiceCatalog {
             return Meta(name, uriName, family, cloudModelLabel(v.modelVersion) + " · 云端克隆", sample = false)
         }
         if (family == FAMILY_LOCAL) {
-            FixedLocalEngines.spec(v.engineId)?.let { return Meta(v.displayName.ifBlank { it.voiceName }, null, family, it.label + " · " + it.note, sample = true) }
+            FixedLocalEngines.spec(v.engineId)?.let { return Meta(FixedLocalEngines.voiceName(it, v.id, v.displayName), null, family, it.label + " · " + it.note, sample = true) }
             localStem(v.id)?.removePrefix("test-")?.takeIf { isLocalSample(v.id) }?.let { stem ->
                 // 参考音频底噪（2026-12-20 实测 5% 分位帧响度）：零样本克隆会把参考的底噪一起复刻，这是「第二音色有电磁音」的来源
                 // 爆裂点 = 相邻样本突变 >0.3 满幅，2026-12-20 18:50 逐样本实测参考 WAV：news-female 84 次/秒，其余 ≤0.2

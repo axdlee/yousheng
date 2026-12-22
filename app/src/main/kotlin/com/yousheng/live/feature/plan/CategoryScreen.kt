@@ -29,6 +29,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.yousheng.live.feature.plan.TextAction
 import com.yousheng.live.core.model.Category
 import com.yousheng.live.engine.ai.AiMissingPrompt
 import com.yousheng.live.feature.playback.PlaybackLink
@@ -130,8 +131,8 @@ fun CategoryListScreen(
                     onDismissRequest = { deleteTarget = null },
                     title = { Text("删除栏目「" + c.name + "」？") },
                     text = { Text("这个栏目下的 " + (counts[c.id] ?: 0) + " 条素材会进回收站，节目方案里引用它的段会一并去掉（段删光的方案跟着删）。内置栏目删了也能用「放入示例栏目」找回。") },
-                    confirmButton = { androidx.compose.material3.TextButton(onClick = { deleteTarget = null; vm.delete(c.id) {} }) { Text("删除", color = MaterialTheme.colorScheme.error) } },
-                    dismissButton = { androidx.compose.material3.TextButton(onClick = { deleteTarget = null }) { Text("取消") } },
+                    confirmButton = { TextAction("删除", onClick = { deleteTarget = null; vm.delete(c.id) {} }, danger = true) },
+                    dismissButton = { TextAction("取消", onClick = { deleteTarget = null }) },
                 )
             }
             writeTarget?.let { c ->

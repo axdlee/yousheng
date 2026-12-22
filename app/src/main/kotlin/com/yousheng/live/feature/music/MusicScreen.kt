@@ -50,6 +50,7 @@ import com.yousheng.live.ui.components.YsCard
 import com.yousheng.live.ui.components.clickableNoRipple
 import com.yousheng.live.ui.components.YsField
 import com.yousheng.live.ui.components.YsHelpTip
+import com.yousheng.live.ui.components.YsSectionLabel
 import com.yousheng.live.ui.components.YsIconButton
 import com.yousheng.live.ui.components.YsPill
 import com.yousheng.live.ui.components.YsScaffold
@@ -86,7 +87,12 @@ fun MusicScreen(onBack: () -> Unit) {
         val src = if (m.path.startsWith("asset://")) {
             // MediaPlayer 不收 InputStream：内置资产先拷到缓存文件
             val f = File(ctx.cacheDir, "preview_" + m.id + ".mp3")
-            if (!f.exists()) ctx.assets.open(m.path.removePrefix("asset:///")).use { ins -> f.outputStream().use { ins.copyTo(it) } }
+            // 先写 .tmp 再改名：拷到一半失败不会留下半个 mp3 被当完整文件播
+            if (!f.exists()) {
+                val t = File(ctx.cacheDir, "preview_" + m.id + ".mp3.tmp")
+                ctx.assets.open(m.path.removePrefix("asset:///")).use { ins -> t.outputStream().use { ins.copyTo(it) } }
+                if (!t.renameTo(f)) { t.copyTo(f, overwrite = true); t.delete() }
+            }
             f.absolutePath
         } else File(File(ctx.filesDir, "music"), m.path).absolutePath
         runCatching { p.setDataSource(src); p.prepare(); p.start(); player = p; playingId = m.id }.onFailure { p.release() }
@@ -102,7 +108,7 @@ fun MusicScreen(onBack: () -> Unit) {
     ) { padding ->
         LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PagePadding, verticalArrangement = Arrangement.spacedBy(14.dp)) {
             item {
-                YsHelpTip("收藏的曲子作为底乐优先播放（下一段起生效）。可导入 mp3 / wav / flac / aac / ogg / m4a，单个不超过 50 MB；内置底乐不可删除。")
+                YsSectionLabel("曲库", help = "收藏的曲子作为底乐优先播放（下一段起生效）。可导入 mp3 / wav / flac / aac / ogg / m4a，单个不超过 50 MB；内置底乐不可删除。")
             }
             item { YsField(value = query, onValueChange = { query = it }, placeholder = "搜索曲名或分类") }
             item {

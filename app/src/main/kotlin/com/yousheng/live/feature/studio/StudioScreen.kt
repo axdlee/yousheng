@@ -124,11 +124,11 @@ fun StudioScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("生成内容", style = YsCardTitleStyle(), modifier = Modifier.weight(1f))
                         if (!configured) Text("未配置 AI 服务", color = Danger, style = MaterialTheme.typography.labelSmall)
-                        else Text("今日 " + todayTokens + " tokens", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        else Text("今日 " + com.yousheng.live.core.data.TextNormalizer.tokens(todayTokens) + " tokens", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     ModePills(mode) { mode = it }
                     TodayThemeBlock(
-                        dateLine = vm.todayLine, today = today, busy = busy,
+                        dateLine = vm.todayLine.collectAsState().value, today = today, busy = busy,
                         onPropose = { vm.proposeTodayTheme() },
                         onUse = { t ->
                             mode = GenerationMode.THEME.name; theme = t.theme; goal = t.goal

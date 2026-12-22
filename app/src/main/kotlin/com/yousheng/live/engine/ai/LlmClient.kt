@@ -48,7 +48,8 @@ data class LlmConfig(
     /** 2026-12-20 用户要求：默认 ≥120 s（云端长稿生成常超 60 s） */
     val timeoutSec: Int = 120,
     val concurrency: Int = 1,
-    val dailyTokenLimit: Long = 200_000,
+    /** 每日 token 上限：2026-12-22 用户要求默认 2000 万；≤0 不限 */
+    val dailyTokenLimit: Long = 20_000_000,
 ) {
     val isConfigured: Boolean get() = baseUrl.isNotBlank() && model.isNotBlank()
     fun endpoint(): String = baseUrl.trimEnd('/') + (if (path.startsWith("/")) path else "/" + path)
@@ -176,11 +177,11 @@ class LlmClient(private val transport: HttpTransport = UrlHttpTransport(), priva
             val t0 = System.currentTimeMillis()
             try {
                 val r = request(config, messages, useModel, t0, maxTokens)
-                onCall(AiCallLog(at = t0, model = useModel, purpose = purpose, promptTokens = r.promptTokens, completionTokens = r.completionTokens, latencyMs = r.latencyMs, ok = true))
+                onCall(AiCallLog(at = System.currentTimeMillis(), model = useModel, purpose = purpose, promptTokens = r.promptTokens, completionTokens = r.completionTokens, latencyMs = r.latencyMs, ok = true))
                 AiLog.log("$purpose ok model=$useModel ${r.latencyMs}ms in=${r.promptTokens} out=${r.completionTokens} attempt=$attempt")
                 reply = r
             } catch (e: LlmException) {
-                onCall(AiCallLog(at = t0, model = useModel, purpose = purpose, promptTokens = 0, completionTokens = 0, latencyMs = System.currentTimeMillis() - t0, ok = false, error = redact(e.message)))
+                onCall(AiCallLog(at = System.currentTimeMillis(), model = useModel, purpose = purpose, promptTokens = 0, completionTokens = 0, latencyMs = System.currentTimeMillis() - t0, ok = false, error = redact(e.message)))
                 AiLog.log("$purpose fail model=$useModel ${redact(e.message)} attempt=$attempt retryable=${e.retryable}")
                 if (!e.retryable) { failure = e; break }
                 // 被 max_tokens 截断（GLM 思考把额度用完、正文为空）：放大上限再试，而不是原样重跑三次

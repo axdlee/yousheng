@@ -306,7 +306,7 @@ fun VoiceSettingsScreen(onBack: () -> Unit, onOpenVoices: () -> Unit = {}, vm: V
         val modelTick2 by vm.modelTick.collectAsState()
         val bundle2 by com.yousheng.live.engine.model.BundledModels.progress.collectAsState()
         YsScrollColumn(padding) {
-            YsSectionLabel("播讲引擎", help = "云端 CosyVoice2 优先（音质好、延迟低）；没配 Key、云端失败或选「只用本地」时由本地 ZipVoice-Distill INT8 兜底（零样本克隆，音色来自导入的参考音频 + 参考文本，离线可用）；两者都不可用时底乐垫场。")
+            YsSectionLabel("播讲引擎", help = "「自动」跟随所选音色：选了云端音色先云端（音质好、延迟低）、选了本地克隆先本地；没选固定音色时云端优先。没配 Key、云端失败或选「只用本地」时由本地 ZipVoice / Matcha / Suxin 兜底（零样本克隆音色来自导入的参考音频 + 参考文本，离线可用）；全部不可用时底乐垫场。")
             YsCard {
                 Text("引擎选择", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -574,7 +574,8 @@ private fun ModelDownloadRows(vm: VoiceSettingsViewModel, modelTick: Int, bundle
                     ready -> "已就绪"
                     else -> "未安装 · 缺 " + miss.size + " 个文件"
                 }
-                Text(status, style = MaterialTheme.typography.bodySmall, color = if (ready || p?.state == ModelDownloadManager.State.READY) cs.primary else cs.onSurfaceVariant)
+                // 已就绪时右侧已有「已就绪」，副标题不再重复一遍
+                if (!ready || p != null) Text(status, style = MaterialTheme.typography.bodySmall, color = if (ready || p?.state == ModelDownloadManager.State.READY) cs.primary else cs.onSurfaceVariant)
             }
             if (p != null && p.state.inProgress) TextAction("取消", onClick = { ModelDownloadManager.cancel() }, danger = true)
             else if (ready) TextAction("已就绪", onClick = {}, enabled = false)

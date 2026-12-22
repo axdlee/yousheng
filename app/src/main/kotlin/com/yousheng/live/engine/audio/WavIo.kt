@@ -20,7 +20,15 @@ object WavIo {
         buf.put("data".toByteArray()); buf.putInt(dataBytes)
         samples.forEach { buf.putShort(it) }
         file.parentFile?.mkdirs()
-        file.writeBytes(buf.array())
+        // 先写 .tmp 再改名：写到一半被杀/断电不会留下半个 WAV 被当成完整缓存（第十一轮审计）
+        val tmp = File(file.parentFile, file.name + ".tmp")
+        try {
+            tmp.writeBytes(buf.array())
+            if (!tmp.renameTo(file)) { tmp.copyTo(file, overwrite = true); tmp.delete() }
+        } catch (e: Exception) {
+            tmp.delete()
+            throw e
+        }
     }
 
     /** 读 WAV：支持 PCM16 / PCM32 / float32，多声道只取第一声道。 */

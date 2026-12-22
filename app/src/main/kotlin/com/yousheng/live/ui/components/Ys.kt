@@ -62,7 +62,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
@@ -105,6 +104,7 @@ import androidx.compose.ui.unit.dp
 import com.yousheng.live.engine.ai.AiActivity
 import androidx.compose.ui.unit.sp
 import com.yousheng.live.ui.theme.GoldInk
+import com.yousheng.live.feature.plan.TextAction
 import com.yousheng.live.ui.theme.GoldPrimary
 
 /**
@@ -574,8 +574,8 @@ fun YsConfirmDialog(title: String, text: String, confirmLabel: String = "删除"
         onDismissRequest = onDismiss,
         title = { Text(title, style = MaterialTheme.typography.titleMedium) },
         text = { Text(text, style = MaterialTheme.typography.bodyMedium) },
-        confirmButton = { TextButton(onClick = onConfirm) { Text(confirmLabel, color = MaterialTheme.colorScheme.error) } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+        confirmButton = { TextAction(confirmLabel, onClick = onConfirm, danger = true) },
+        dismissButton = { TextAction("取消", onClick = onDismiss, color = MaterialTheme.colorScheme.onSurfaceVariant) },
     )
 }
 
@@ -694,7 +694,7 @@ fun YsAiMissingDialog(onDismiss: () -> Unit, onOpenAiSettings: () -> Unit) {
         containerColor = MaterialTheme.colorScheme.surface,
         title = { Text("还没配置 AI 服务", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface) },
         text = { Text("AI 生成需要先在「AI 设置」里选服务商、填 API Key 并测试连接。配好后再回来试。", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) },
-        confirmButton = { TextButton(onClick = onOpenAiSettings) { Text("去 AI 设置", color = GoldPrimary) } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消", color = MaterialTheme.colorScheme.onSurfaceVariant) } },
+        confirmButton = { TextAction("去 AI 设置", onClick = onOpenAiSettings) },
+        dismissButton = { TextAction("取消", onClick = onDismiss, color = MaterialTheme.colorScheme.onSurfaceVariant) },
     )
 }

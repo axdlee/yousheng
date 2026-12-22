@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import com.yousheng.live.engine.tts.ZipVoiceTtsEngine
+import com.yousheng.live.engine.tts.moss.MossTtsEngine
 import com.yousheng.live.engine.model.ModelStore
 import java.io.File
 import java.io.InputStream
@@ -51,7 +52,21 @@ object ModelPackages {
         "x-asr", "离线 ASR 可选 · X-ASR Zipformer int8（流式）", ModelStore.XASR_DIR.removePrefix("models/"),
         listOf("encoder.int8.onnx", "decoder.onnx", "joiner.int8.onnx", "tokens.txt"),
     )
-    val all = listOf(ZIPVOICE, SUXIN_LIGHT, PARAFORMER, SENSEVOICE, MATCHA, XASR)
+    /**
+     * MOSS-TTS-Nano 100M（OpenMOSS 官方 ONNX 固定采样路径，18 个内置音色，48 kHz）：四张图 + 三份外部权重 + 分词器 + 两份 meta。
+     * prefill/decode_step 共用 moss_tts_global_shared.data，采样帧图用 moss_tts_local_shared.data，声码器 decode_full 用 moss_audio_tokenizer_decode_shared.data；
+     * 全部放同一目录，ONNX Runtime 按模型文件所在目录解析外部权重。meta 记录张量名，缺失时引擎按 12 层规则生成名字。
+     */
+    val MOSS_TTS_NANO = ModelPackage(
+        MossTtsEngine.ID, "本地 TTS 备用 · MOSS-TTS-Nano 100M（18 个内置音色）", MossTtsEngine.MODEL_DIR,
+        listOf(
+            MossTtsEngine.FILE_PREFILL, MossTtsEngine.FILE_DECODE_STEP, MossTtsEngine.FILE_FRAME,
+            MossTtsEngine.FILE_GLOBAL_DATA, MossTtsEngine.FILE_LOCAL_DATA,
+            MossTtsEngine.FILE_DECODE_FULL, MossTtsEngine.FILE_CODEC_DATA,
+            MossTtsEngine.FILE_TOKENIZER, MossTtsEngine.FILE_TTS_META, MossTtsEngine.FILE_CODEC_META,
+        ),
+    )
+    val all = listOf(ZIPVOICE, SUXIN_LIGHT, PARAFORMER, SENSEVOICE, MATCHA, MOSS_TTS_NANO, XASR)
     fun byId(id: String) = all.firstOrNull { it.id == id }
     fun byDirName(name: String) = all.firstOrNull { it.dirName == name }
 }

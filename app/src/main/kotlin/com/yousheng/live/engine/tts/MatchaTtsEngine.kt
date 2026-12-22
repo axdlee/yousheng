@@ -54,7 +54,7 @@ class MatchaTtsEngine(private val context: Context, private val numThreads: Int 
         } catch (e: TtsException) {
             throw e
         } catch (e: Throwable) {
-            lastFaultAt = System.currentTimeMillis(); lastFault = e.message?.take(200) ?: e.javaClass.simpleName
+            lastFaultAt = android.os.SystemClock.elapsedRealtime(); lastFault = e.message?.take(200) ?: e.javaClass.simpleName
             throw TtsException("Matcha-Baker 合成失败: " + lastFault, e)
         }
     }

@@ -38,4 +38,18 @@ class WavIoTest {
         assertEquals(32767, WavIo.peak(loud))
         assertEquals(0.0, WavIo.rmsDb(loud), 0.01)
     }
+
+    /** 先写 .tmp 再改名：写完后目录里只有目标文件，没有半截临时文件（第十一轮） */
+    @Test
+    fun 写入后不留临时文件且长度正确() {
+        val dir = java.nio.file.Files.createTempDirectory("wavio").toFile()
+        try {
+            val f = java.io.File(dir, "a.wav")
+            WavIo.write(f, shortArrayOf(1, -2, 3), 16000)
+            assertTrue(f.exists())
+            assertEquals(44L + 6L, f.length())
+            assertEquals("目录里只能有目标文件", 1, dir.listFiles()!!.size)
+            assertEquals(3, WavIo.read(f).samples.size)
+        } finally { dir.deleteRecursively() }
+    }
 }

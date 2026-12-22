@@ -9,6 +9,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.outlined.PictureInPictureAlt
 import androidx.compose.material.icons.outlined.SettingsVoice
 import androidx.compose.ui.semantics.Role
+import com.yousheng.live.feature.plan.TextAction
 import com.yousheng.live.feature.overlay.FloatingWindow
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -266,7 +267,7 @@ fun HomeScreen(
             }
         },
         confirmButton = {},
-        dismissButton = { androidx.compose.material3.TextButton(onClick = { showEngine = false }) { Text("取消") } },
+        dismissButton = { TextAction("取消", onClick = { showEngine = false }) },
     )
     fun go(tab: RootTab) {
         when (tab) {
@@ -287,7 +288,10 @@ fun HomeScreen(
                 Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                YsBrandHeader("有声小筑", greeting() + "，今天想怎么播", actions = {
+                // 问候语按小时刷新：首页常驻直播整晚，不能停在组合时算的那一句（第十一轮）
+                var hourNow by remember { mutableStateOf(Calendar.getInstance().get(Calendar.HOUR_OF_DAY)) }
+                LaunchedEffect(Unit) { while (true) { hourNow = Calendar.getInstance().get(Calendar.HOUR_OF_DAY); kotlinx.coroutines.delay(60_000) } }
+                YsBrandHeader("有声小筑", greeting(hourNow) + "，今天想怎么播", actions = {
                     HeaderAction(Icons.Outlined.PictureInPictureAlt, if (overlayShown) "隐藏浮窗" else "显示浮窗", active = overlayShown) {
                         if (overlayOk) FloatingWindow.toggle(context)
                         else overlayLauncher.launch(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + context.packageName)))
@@ -400,8 +404,7 @@ if (stages.isNotEmpty()) {
     }
 }
 
-private fun greeting(): String {
-    val h = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+private fun greeting(h: Int): String {
     return when (h) { in 5..10 -> "早上好"; in 11..13 -> "中午好"; in 14..17 -> "下午好"; in 18..22 -> "晚上好"; else -> "夜深了" }
 }
 
@@ -438,7 +441,7 @@ private fun SetupCard(aiOk: Boolean, profile: BroadcasterProfile, ttsOk: Boolean
         SetupRow(!profileUnset, "主播档案", if (profileUnset) "一句话介绍自己" else profile.name + " · " + profile.topicLine(), onProfile)
         SetupRow(ttsOk, "播讲声音", if (ttsOk) ttsLabel else "配云端 TTS Key 或导入本地模型包", onVoice)
         // 直播时 App 要在后台活着、浮窗能按住说话：通知 / 悬浮窗 / 电池优化三项缺一不可（PRD F-18 开播前准备）
-        SetupRow(bgOk, "后台与浮窗", if (bgOk) "通知 / 悬浮窗 / 电池优化已就绪" else "去运行诊断逐项授权，直播时后台不被冻", onBg)
+        SetupRow(bgOk, "后台与浮窗", if (bgOk) "通知 / 悬浮窗 / 电池优化已就绪" else "去运行诊断逐项授权，直播时后台不被冻结", onBg)
         Spacer(Modifier.height(6.dp))
         // 只是重看流程，不会重跑初始化（重跑要在引导第 4 步里确认）
         YsSecondaryButton("重看使用引导", onClick = onGuide, icon = Icons.Outlined.AutoAwesome)
