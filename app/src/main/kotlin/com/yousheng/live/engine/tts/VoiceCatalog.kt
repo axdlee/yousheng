@@ -22,6 +22,15 @@ object VoiceCatalog {
         if (current != old) dao.upsert(current)
     }
 
+    suspend fun syncMatcha(context: Context, dao: VoiceProfileDao) {
+        if (!MatchaTtsEngine.isModelReady(context)) return
+        val old = dao.byId(MatchaTtsEngine.VOICE_ID)
+        val profile = old ?: VoiceProfile(MatchaTtsEngine.VOICE_ID, MatchaTtsEngine.ID,
+            MatchaTtsEngine.MODEL_VERSION, 0, MatchaTtsEngine.VOICE_NAME, tags = "zh,本地,备用", builtin = true)
+        val current = profile.copy(engineId = MatchaTtsEngine.ID, modelVersion = MatchaTtsEngine.MODEL_VERSION)
+        if (current != old) dao.upsert(current)
+    }
+
     const val FAMILY_LOCAL = "zipvoice"
     const val FAMILY_CLOUD = "cloud"
 
@@ -47,7 +56,7 @@ object VoiceCatalog {
     data class Meta(val name: String, val original: String?, val family: String, val note: String, val sample: Boolean)
 
     fun familyOf(engineId: String): String = when {
-        engineId.startsWith("zv") || engineId.startsWith(FAMILY_LOCAL) || engineId.startsWith(SuxinLightTtsEngine.ID) -> FAMILY_LOCAL
+        engineId.startsWith("zv") || engineId.startsWith(FAMILY_LOCAL) || FixedLocalEngines.isFixed(engineId) -> FAMILY_LOCAL
         engineId.startsWith(FAMILY_CLOUD) -> FAMILY_CLOUD
         else -> engineId
     }
@@ -93,9 +102,7 @@ object VoiceCatalog {
             return Meta(name, uriName, family, cloudModelLabel(v.modelVersion) + " · 云端克隆", sample = false)
         }
         if (family == FAMILY_LOCAL) {
-            if (v.engineId == SuxinLightTtsEngine.ID) {
-                return Meta(v.displayName.ifBlank { "苏心·轻量" }, null, family, "Suxin-Light · 固定轻量中英音色 · 本地备用", sample = true)
-            }
+            FixedLocalEngines.spec(v.engineId)?.let { return Meta(v.displayName.ifBlank { it.voiceName }, null, family, it.label + " · " + it.note, sample = true) }
             localStem(v.id)?.removePrefix("test-")?.takeIf { isLocalSample(v.id) }?.let { stem ->
                 // 参考音频底噪（2026-12-20 实测 5% 分位帧响度）：零样本克隆会把参考的底噪一起复刻，这是「第二音色有电磁音」的来源
                 // 爆裂点 = 相邻样本突变 >0.3 满幅，2026-12-20 18:50 逐样本实测参考 WAV：news-female 84 次/秒，其余 ≤0.2
@@ -119,7 +126,7 @@ object VoiceCatalog {
      */
     /** 本地克隆被自动停用的具体原因（参考文本为空 / 含英文 / 参考音频丢失 / 模型缺失）；不是本地克隆或没问题返回 null */
     fun localProblem(v: VoiceProfile, localReady: Boolean, localUsable: Boolean): String? {
-        if (v.engineId == SuxinLightTtsEngine.ID || familyOf(v.engineId) != FAMILY_LOCAL || isLocalSample(v.id)) return null
+        if (FixedLocalEngines.isFixed(v.engineId) || familyOf(v.engineId) != FAMILY_LOCAL || isLocalSample(v.id)) return null
         if (!localReady) return "本地模型文件缺失"
         if (!localUsable) return "参考文本为空或含英文，本地引擎用不了"
         return null
@@ -129,8 +136,9 @@ object VoiceCatalog {
         if (v.disabled) localProblem(v, localReady, localUsable)?.let { return it } ?: return "已禁用"
         val family = familyOf(v.engineId)
         if (family != FAMILY_LOCAL && family != FAMILY_CLOUD) return "来自已停用的引擎，用不了"
-        if (ttsEngine == SuxinLightTtsEngine.ID && v.engineId != ttsEngine) return "当前只用 Suxin-Light"
-        if (ttsEngine == "zipvoice" && v.engineId == SuxinLightTtsEngine.ID) return "当前只用 ZipVoice"
+        // 固定了某个本地引擎（Suxin-Light / Matcha-Baker / ZipVoice）：其它引擎的音色都用不了
+        FixedLocalEngines.spec(ttsEngine)?.let { if (v.engineId != ttsEngine) return "当前只用 " + it.label }
+        if (ttsEngine == "zipvoice" && FixedLocalEngines.isFixed(v.engineId)) return "当前只用 ZipVoice"
         if (ttsEngine == "zipvoice" && family != FAMILY_LOCAL) return "云端音色 · 当前设置为「只用本地」"
         if (ttsEngine == "cloud" && family != FAMILY_CLOUD) return "本地音色 · 当前设置为「只用云端」"
         if (family == FAMILY_LOCAL && !localReady) return "本地模型文件缺失"
@@ -173,6 +181,14 @@ object ZipVoiceProfiles {
         if (broken.isNotEmpty()) android.util.Log.i("YS/Model", "本地克隆参考文本不可用，已停用待修正 " + broken.joinToString(",") { it.id })
         (existing.keys + lost).filter { k -> fresh.none { it.id == k } || k in lost }.distinct().forEach { k -> dao.deleteById(k) }
         return SyncResult(removed = fresh.filter { it.id in lost }, disabled = broken)
+    }
+
+    /** 同步删掉的克隆（参考音频已丢）：连带清掉它们合成的音频文件与缓存行，否则是永远清不掉的孤儿（第十轮审计）。 */
+    suspend fun purgeAudio(db: com.yousheng.live.core.data.db.YouShengDatabase, voiceIds: Collection<String>) {
+        for (id in voiceIds) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { db.audioCacheDao().byVoiceRows(id).forEach { r -> runCatching { File(r.path).delete() } } }
+            db.audioCacheDao().deleteByVoice(id)
+        }
     }
 }
 

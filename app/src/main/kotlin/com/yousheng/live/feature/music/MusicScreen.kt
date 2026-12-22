@@ -68,6 +68,7 @@ fun MusicScreen(onBack: () -> Unit) {
     val msg by vm.message.collectAsStateWithLifecycle()
     val importing by vm.importing.collectAsStateWithLifecycle()
     var filter by remember { mutableStateOf<String?>(null) }
+    var query by remember { mutableStateOf("") }
     var pendingUri by remember { mutableStateOf<android.net.Uri?>(null) }
     var playingId by remember { mutableStateOf<String?>(null) }
     var deleteTarget by remember { mutableStateOf<MusicAsset?>(null) }
@@ -87,7 +88,7 @@ fun MusicScreen(onBack: () -> Unit) {
             val f = File(ctx.cacheDir, "preview_" + m.id + ".mp3")
             if (!f.exists()) ctx.assets.open(m.path.removePrefix("asset:///")).use { ins -> f.outputStream().use { ins.copyTo(it) } }
             f.absolutePath
-        } else m.path
+        } else File(File(ctx.filesDir, "music"), m.path).absolutePath
         runCatching { p.setDataSource(src); p.prepare(); p.start(); player = p; playingId = m.id }.onFailure { p.release() }
     }
 
@@ -103,13 +104,14 @@ fun MusicScreen(onBack: () -> Unit) {
             item {
                 YsHelpTip("收藏的曲子作为底乐优先播放（下一段起生效）。可导入 mp3 / wav / flac / aac / ogg / m4a，单个不超过 50 MB；内置底乐不可删除。")
             }
+            item { YsField(value = query, onValueChange = { query = it }, placeholder = "搜索曲名或分类") }
             item {
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     YsPill(text = "全部", selected = filter == null, onClick = { filter = null })
                     MusicViewModel.CATEGORIES.forEach { c -> YsPill(text = c, selected = filter == c, onClick = { filter = c }) }
                 }
             }
-            items(items.filter { filter == null || it.category == filter }, key = { it.id }) { m ->
+            items(items.filter { (filter == null || it.category == filter) && (query.isBlank() || it.title.contains(query, true) || it.category.contains(query, true)) }, key = { it.id }) { m ->
                 TrackCard(
                     m = m, playing = playingId == m.id, onPlay = { togglePlay(m) }, onFavorite = { vm.setFavorite(m, !m.favorite) },
                     onCategory = { vm.setCategory(m, it) }, onDelete = if (m.builtin) null else { { deleteTarget = m } },

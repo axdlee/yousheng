@@ -102,7 +102,8 @@ class ContentDirector(
         try {
             jobs.updateStatus(id, ProductionStatus.GENERATING, clock(), "")
             val cats = repo.categories()
-            val cat = categoryId ?: cats.firstOrNull()?.id ?: "thoughts"
+            // 重试旧任务时记录的栏目可能已被删除：产物归「未分类」，不写进不存在的栏目（第十轮审计）
+            val cat = (categoryId ?: cats.firstOrNull()?.id ?: "thoughts").let { c -> if (cats.any { it.id == c }) c else com.yousheng.live.core.data.UNCATEGORIZED_ID }
             // 栏目规则（PRD「每个分类可定义」）：用户填了的项覆盖引擎默认，没填的沿用
             val rule = cats.firstOrNull { it.id == cat }
             val live = repo.allLive()

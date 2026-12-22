@@ -44,6 +44,9 @@ class CommandDispatcher(private val control: PlaybackControl) {
         laterStage[command.action]?.let { stage ->
             return CommandResult(command.id, CommandStatus.FAILED, "「${describe(command)}」将在阶段 $stage 实现")
         }
+        // 同一动作只留最新一条（第十轮审计）：先点了「播完后切方案 A」又排队切方案 B，边界时不该连切两次；
+        // 立即执行的同类命令同样顶掉排队中的（用户从回执点了「立即切换」）
+        afterItem.values.filter { it.action == command.action }.forEach { afterItem.remove(it.id) }
         if (command.applyMode == ApplyMode.AFTER_ITEM && command.action in afterItemAllowed) {
             afterItem[command.id] = command
             control.afterItemQueued()

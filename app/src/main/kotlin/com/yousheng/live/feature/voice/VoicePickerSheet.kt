@@ -57,8 +57,8 @@ data class VoiceEntry(val profile: VoiceProfile, val meta: VoiceCatalog.Meta, va
 }
 
 /** 本地模型就绪状态与「哪些克隆的参考文本可用」：都要读盘，统一在 IO 线程算 */
-data class LocalModelReadiness(val zipReady: Boolean = true, val suxinReady: Boolean = true, val usableIds: Set<String> = emptySet()) {
-    companion object { val ALL = LocalModelReadiness(zipReady = true, suxinReady = true, usableIds = emptySet()) }
+data class LocalModelReadiness(val zipReady: Boolean = true, val suxinReady: Boolean = true, val matchaReady: Boolean = true, val usableIds: Set<String> = emptySet()) {
+    companion object { val ALL = LocalModelReadiness(zipReady = true, suxinReady = true, matchaReady = true, usableIds = emptySet()) }
 }
 
 /**
@@ -73,11 +73,12 @@ fun rememberLocalReadiness(voices: List<VoiceProfile>, key: Any?): LocalModelRea
             LocalModelReadiness(
                 zipReady = ZipVoiceTtsEngine.isModelReady(context),
                 suxinReady = com.yousheng.live.engine.tts.SuxinLightTtsEngine.isModelReady(context),
+                matchaReady = com.yousheng.live.engine.tts.MatchaTtsEngine.isModelReady(context),
                 usableIds = voices.filter { ZipVoiceTtsEngine.voiceUsable(context, it.id) }.map { it.id }.toSet(),
             )
         }
     }
-    return state ?: LocalModelReadiness(zipReady = true, suxinReady = true, usableIds = voices.map { it.id }.toSet())
+    return state ?: LocalModelReadiness(zipReady = true, suxinReady = true, matchaReady = true, usableIds = voices.map { it.id }.toSet())
 }
 
 /** 按当前设置算出每个音色能不能用；本地与云端分组，组内保持目录顺序 */
@@ -89,9 +90,11 @@ fun rememberVoiceEntries(voices: List<VoiceProfile>, ttsEngine: String): List<Vo
     return remember(voices, ttsEngine, cloud.isConfigured, readiness) {
         voices.map { v ->
             val m = VoiceCatalog.meta(v)
-            val suxin = v.engineId == com.yousheng.live.engine.tts.SuxinLightTtsEngine.ID
-            val localUsable = suxin || m.family != VoiceCatalog.FAMILY_LOCAL || VoiceCatalog.isLocalSample(v.id) || v.id in readiness.usableIds
-            VoiceEntry(v, m, VoiceCatalog.unavailableReason(v, ttsEngine, if (suxin) readiness.suxinReady else readiness.zipReady, cloud.isConfigured, localUsable))
+            val fixed = com.yousheng.live.engine.tts.FixedLocalEngines.spec(v.engineId)
+            val localUsable = fixed != null || m.family != VoiceCatalog.FAMILY_LOCAL || VoiceCatalog.isLocalSample(v.id) || v.id in readiness.usableIds
+            // 固定音色引擎各自看自己的模型就绪状态（Suxin-Light / Matcha-Baker），ZipVoice 家族看 zipReady
+            val localReady = when (fixed?.id) { null -> readiness.zipReady; com.yousheng.live.engine.tts.SuxinLightTtsEngine.ID -> readiness.suxinReady; else -> readiness.matchaReady }
+            VoiceEntry(v, m, VoiceCatalog.unavailableReason(v, ttsEngine, localReady, cloud.isConfigured, localUsable))
         }.sortedWith(compareBy({ it.meta.family != VoiceCatalog.FAMILY_LOCAL }, { it.meta.sample }, { it.meta.name }))
     }
 }

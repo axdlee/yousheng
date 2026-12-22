@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yousheng.live.core.data.AppGraph
 import com.yousheng.live.core.data.db.CategorySkipStat
+import com.yousheng.live.core.data.db.SkipReasonStat
 import com.yousheng.live.core.model.Material
 import com.yousheng.live.engine.preference.PreferenceMath
 import com.yousheng.live.engine.scheduler.DEPRIORITIZE_SKIP_RATE
@@ -46,7 +47,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private data class PrefState(val stats: List<CategorySkipStat>, val names: Map<String, String>, val disliked: List<Material>, val themes: List<Pair<String, Int>>)
+private data class PrefState(val stats: List<CategorySkipStat>, val names: Map<String, String>, val disliked: List<Material>, val themes: List<Pair<String, Int>>, val skipStats: List<SkipReasonStat>)
 
 /** 智能偏好 / 连续性记忆：只记录收藏、屏蔽、跳过与最近主题，可查看、可重置；不建观众画像。 */
 @OptIn(ExperimentalLayoutApi::class)
@@ -62,7 +63,7 @@ fun PreferenceScreen(onBack: () -> Unit) {
             val disliked = db.materialDao().byIds(db.playEventDao().repeatedlySkipped(2))
             val recent = db.materialDao().byIds(db.playEventDao().recentCompletes(60).mapNotNull { it.materialId })
             val themes = recent.flatMap { it.tagList }.groupingBy { it }.eachCount().toList().sortedByDescending { it.second }.take(12)
-            PrefState(stats, db.categoryDao().all().associate { it.id to it.name }, disliked, themes)
+            PrefState(stats, db.categoryDao().all().associate { it.id to it.name }, disliked, themes, db.playEventDao().skipReasonStats())
         }
     }
     val cs = MaterialTheme.colorScheme
@@ -108,6 +109,16 @@ fun PreferenceScreen(onBack: () -> Unit) {
                             style = MaterialTheme.typography.bodyMedium.copy(color = cs.onSurfaceVariant),
                         )
                     }
+                }
+            }
+            YsSectionLabel("跳过原因", help = "跳过事件按原因结构化记录：只有手动换下一条 / 被点播打断算观众不爱听，切到只听音乐、留白、屏蔽、缺素材、播放错误都不计入跳过率")
+            YsCard {
+                val rows = st?.skipStats.orEmpty().sortedByDescending { it.count }
+                if (rows.isEmpty()) Text("暂无跳过记录", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
+                rows.forEach { r ->
+                    val name = r.reason?.let { x -> runCatching { com.yousheng.live.core.model.SkipReason.valueOf(x).label() }.getOrNull() } ?: "早期记录（按备注判断）"
+                    val sec = r.avgPosMs?.let { "平均听到 " + (it / 1000).toInt() + " 秒" } ?: ""
+                    Text("· " + name + "  " + r.count + " 次" + if (sec.isNotBlank()) "   " + sec else "", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
                 }
             }
             YsSectionLabel("连续被跳过的素材", help = "连续被跳过 2 次的素材已不再出现")

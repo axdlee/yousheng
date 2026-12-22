@@ -160,6 +160,7 @@ fun HomeScreen(
     onOpenOnboarding: (String?) -> Unit = {},
     onPlans: () -> Unit = {},
     onMaterials: () -> Unit = {},
+    onOpenDiagnostics: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -183,12 +184,14 @@ fun HomeScreen(
     val cloudTtsCfg by remember { AppGraph.settings.cloudTts }.collectAsState(initial = com.yousheng.live.engine.tts.CloudTtsConfig())
     var localTtsReady by remember { mutableStateOf(false) }
     var suxinTtsReady by remember { mutableStateOf(false) }
+    var matchaTtsReady by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         localTtsReady = withContext(Dispatchers.IO) { com.yousheng.live.engine.tts.ZipVoiceTtsEngine.isModelReady(context) }
         suxinTtsReady = withContext(Dispatchers.IO) { com.yousheng.live.engine.tts.SuxinLightTtsEngine.isModelReady(context) }
+        matchaTtsReady = withContext(Dispatchers.IO) { com.yousheng.live.engine.tts.MatchaTtsEngine.isModelReady(context) }
     }
-    val ttsReady = when (duo.ttsEngine) { "cloud" -> cloudTtsCfg.isConfigured; "zipvoice" -> localTtsReady; "suxin-light" -> suxinTtsReady; else -> cloudTtsCfg.isConfigured || localTtsReady || suxinTtsReady }
-    val ttsLabel = when { cloudTtsCfg.isConfigured && localTtsReady -> "云端 CosyVoice2 + 本地 ZipVoice"; cloudTtsCfg.isConfigured && suxinTtsReady -> "云端 CosyVoice2 + 本地 Suxin-Light"; cloudTtsCfg.isConfigured -> "云端 CosyVoice2"; localTtsReady -> "本地 ZipVoice"; suxinTtsReady -> "本地 Suxin-Light"; else -> "" }
+    val ttsReady = when (duo.ttsEngine) { "cloud" -> cloudTtsCfg.isConfigured; "zipvoice" -> localTtsReady; "suxin-light" -> suxinTtsReady; com.yousheng.live.engine.tts.MatchaTtsEngine.ID -> matchaTtsReady; else -> cloudTtsCfg.isConfigured || localTtsReady || suxinTtsReady || matchaTtsReady }
+    val ttsLabel = when { cloudTtsCfg.isConfigured && localTtsReady -> "云端 CosyVoice2 + 本地 ZipVoice"; cloudTtsCfg.isConfigured && suxinTtsReady -> "云端 CosyVoice2 + 本地 Suxin-Light"; cloudTtsCfg.isConfigured -> "云端 CosyVoice2"; localTtsReady -> "本地 ZipVoice"; suxinTtsReady -> "本地 Suxin-Light"; matchaTtsReady -> "本地 Matcha-Baker"; else -> "" }
     val needsSetup = !llmCfg.isConfigured || profileUnset || !ttsReady
     // 接下来（PRD 首页「队列」）：当前会话已排队的待播条目；待命/停止时不显示
     val queueSession = snap.sessionId?.takeIf { snap.phase != SessionState.IDLE && snap.phase != SessionState.STOPPED }
@@ -213,9 +216,20 @@ fun HomeScreen(
         }
     }
     // 首页快捷键：浮窗显示/隐藏（未授权时直接跳系统授权页，回来即显示）
-    val overlayShown by FloatingWindow.shown.collectAsState()
+    // 后台与浮窗就绪度：通知权限 + 悬浮窗权限 + 电池优化白名单（准备卡「后台与浮窗」行）
     var overlayOk by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
+    val bgReady = remember(overlayOk) {
+        val notif = android.os.Build.VERSION.SDK_INT < 33 || androidx.core.content.ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        val pm = context.getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager
+        notif && overlayOk && (pm?.isIgnoringBatteryOptimizations(context.packageName) == true)
+    }
+    val overlayShown by FloatingWindow.shown.collectAsState()
     androidx.lifecycle.compose.LifecycleResumeEffect(Unit) { overlayOk = Settings.canDrawOverlays(context); onPauseOrDispose {} }
+    // 进程被杀重建时浮窗会跟着消失：开着「按住说话」且正在播讲（含暂停 / 接管）就自动恢复浮窗，不用再手动点（第十轮审计）
+    val pttPrefs by AppGraph.settings.pttSettings.collectAsState(initial = null)
+    LaunchedEffect(overlayOk, pttPrefs?.enabled, snap.phase) {
+        if (overlayOk && pttPrefs?.enabled == true && snap.phase != com.yousheng.live.core.model.SessionState.IDLE && snap.phase != com.yousheng.live.core.model.SessionState.STOPPED && !FloatingWindow.shown.value) FloatingWindow.show(context)
+    }
     val overlayLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         overlayOk = Settings.canDrawOverlays(context)
         if (overlayOk && !FloatingWindow.shown.value) FloatingWindow.show(context)
@@ -243,7 +257,7 @@ fun HomeScreen(
         title = { Text("播讲引擎") },
         text = {
             Column {
-                listOf("auto" to "自动（云端优先）", "zipvoice" to "只用本地 ZipVoice", "suxin-light" to "只用本地 Suxin-Light", "cloud" to "只用云端").forEach { (k, label) ->
+                listOf("auto" to "自动（云端优先）", "zipvoice" to "只用本地 ZipVoice", "suxin-light" to "只用本地 Suxin-Light", com.yousheng.live.engine.tts.MatchaTtsEngine.ID to "只用本地 Matcha-Baker", "cloud" to "只用云端").forEach { (k, label) ->
                     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { scope.launch { AppGraph.settings.setTtsEngine(k) }; showEngine = false }, verticalAlignment = Alignment.CenterVertically) {
                         androidx.compose.material3.RadioButton(selected = duo.ttsEngine == k, onClick = null)
                         Text(label, style = MaterialTheme.typography.bodyLarge)
@@ -282,7 +296,7 @@ fun HomeScreen(
                 // 播放服务在后台发现的、需要用户处理的问题（如主音色参考文本坏了被清空）：粘住直到用户看到
                 PlaybackLink.notice.collectAsState().value?.let { NoticeCard(it, onDismiss = { PlaybackLink.clearNotice() }) }
                 PlaybackLink.info.collectAsState().value?.let { NoticeCard(it, onDismiss = { PlaybackLink.clearInfo() }, danger = false) }
-                if (needsSetup) SetupCard(llmCfg.isConfigured, profile, ttsReady, ttsLabel, onAi = onOpenAiSettings, onProfile = onOpenProfile, onVoice = onOpenVoiceSettings, onGuide = { onOpenOnboarding(null) })
+                if (needsSetup) SetupCard(llmCfg.isConfigured, profile, ttsReady, ttsLabel, bgOk = bgReady, onAi = onOpenAiSettings, onProfile = onOpenProfile, onVoice = onOpenVoiceSettings, onBg = onOpenDiagnostics, onGuide = { onOpenOnboarding(null) })
                 // 库空就引导（AI 没配也显示：主按钮按是否配好 AI 分流）；放在准备卡之后，首页一眼能看到下一步
                 if (libraryEmpty) YsEmptyGuide(
                     "库里还没有可播的内容",
@@ -321,7 +335,15 @@ fun HomeScreen(
             onRemove = { q -> dispatchNow(CommandAction.REMOVE_QUEUE, "itemId" to q.id) },
         )
                 YsSectionLabel("方案", help = "选好以后，当前这条播完就切到新方案")
-                PillRow(plans.map { it.id to it.name }, snap.planId) { id -> send(CommandAction.SET_PRESET, "id" to id, apply = ApplyMode.AFTER_ITEM) }
+                PillRow(plans.map { it.id to it.name }, snap.planId) { id ->
+                    send(CommandAction.SET_PRESET, "id" to id, apply = ApplyMode.AFTER_ITEM)
+                    // 默认等当前这条播完再切；想马上切的人从回执里一键改成立即（PRD：切方案两种时机都要有）
+                    val name = plans.firstOrNull { it.id == id }?.name ?: ""
+                    scope.launch {
+                        val r = snackbar.showSnackbar("当前这条播完后切到「" + name + "」", actionLabel = "立即切换", duration = SnackbarDuration.Short)
+                        if (r == SnackbarResult.ActionPerformed) send(CommandAction.SET_PRESET, "id" to id, apply = ApplyMode.NOW)
+                    }
+                }
 val stages = com.yousheng.live.core.model.StageRules.of(duo.profile)
 if (stages.isNotEmpty()) {
     YsSectionLabel("直播阶段")
@@ -368,9 +390,9 @@ if (stages.isNotEmpty()) {
                     HorizontalDivider(color = com.yousheng.live.ui.components.LineSubtle)
                     YsRow(
                         title = "播讲引擎", icon = Icons.Filled.Science,
-                        value = when (duo.ttsEngine) { "zipvoice" -> "本地 ZipVoice"; "suxin-light" -> "本地 Suxin-Light"; "cloud" -> "云端"; else -> "自动" },
+                        value = when (duo.ttsEngine) { "zipvoice" -> "本地 ZipVoice"; "suxin-light" -> "本地 Suxin-Light"; com.yousheng.live.engine.tts.MatchaTtsEngine.ID -> "本地 Matcha-Baker"; "cloud" -> "云端"; else -> "自动" },
                         onClick = { showEngine = true },
-                        help = when (duo.ttsEngine) { "zipvoice" -> "只用本地：离线、零流量，Ace 3 上合成本身就比实时慢"; "cloud" -> "只用云端：音质好、不发热，需要网络和 Key"; else -> "自动：云端优先，没配 Key 或云端失败时本地兜底" },
+                        help = when (duo.ttsEngine) { "zipvoice" -> "只用本地：离线、零流量，Ace 3 上合成本身就比实时慢"; "cloud" -> "只用云端：音质好、不发热，需要网络和 Key"; com.yousheng.live.engine.tts.MatchaTtsEngine.ID -> "只用本地固定女声：离线、零流量，合成快、不做克隆"; else -> "自动：云端优先，没配 Key 或云端失败时本地兜底" },
                     )
                 }
             }
@@ -404,7 +426,7 @@ private fun NoticeCard(text: String, onDismiss: () -> Unit, danger: Boolean = tr
 
 /** 「开播前准备」卡：每项一行，缺的带跳转；整卡只在有缺项时出现。 */
 @Composable
-private fun SetupCard(aiOk: Boolean, profile: BroadcasterProfile, ttsOk: Boolean, ttsLabel: String, onAi: () -> Unit, onProfile: () -> Unit, onVoice: () -> Unit, onGuide: () -> Unit) {
+private fun SetupCard(aiOk: Boolean, profile: BroadcasterProfile, ttsOk: Boolean, ttsLabel: String, bgOk: Boolean, onAi: () -> Unit, onProfile: () -> Unit, onVoice: () -> Unit, onBg: () -> Unit, onGuide: () -> Unit) {
     YsCard {
         Text("开播前准备", style = YsCardTitleStyle())
         Text(
@@ -415,6 +437,8 @@ private fun SetupCard(aiOk: Boolean, profile: BroadcasterProfile, ttsOk: Boolean
         val profileUnset = profile.name.isBlank() || profile.topics.isEmpty()
         SetupRow(!profileUnset, "主播档案", if (profileUnset) "一句话介绍自己" else profile.name + " · " + profile.topicLine(), onProfile)
         SetupRow(ttsOk, "播讲声音", if (ttsOk) ttsLabel else "配云端 TTS Key 或导入本地模型包", onVoice)
+        // 直播时 App 要在后台活着、浮窗能按住说话：通知 / 悬浮窗 / 电池优化三项缺一不可（PRD F-18 开播前准备）
+        SetupRow(bgOk, "后台与浮窗", if (bgOk) "通知 / 悬浮窗 / 电池优化已就绪" else "去运行诊断逐项授权，直播时后台不被冻", onBg)
         Spacer(Modifier.height(6.dp))
         // 只是重看流程，不会重跑初始化（重跑要在引导第 4 步里确认）
         YsSecondaryButton("重看使用引导", onClick = onGuide, icon = Icons.Outlined.AutoAwesome)
@@ -672,6 +696,13 @@ private fun ContentCard(snap: PlaybackSnapshot, ttsReady: Boolean, voiceName: St
         )
         if (!ttsReady) {
             YsSecondaryButton("去配置播讲声音", onFixTts, icon = Icons.Outlined.SettingsVoice)
+        }
+        // 焕新入口（PRD F-18 / F-14 三种焕新）：此前只有浮窗「焕新」和遥控网页能触发，而且只有轻焕新
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("焕新", style = MaterialTheme.typography.titleSmall)
+            YsPill(text = "轻焕新", selected = false, soft = true, onClick = { dispatchNow(CommandAction.REFRESH, "mode" to "light") })
+            YsPill(text = "换主题", selected = false, soft = true, onClick = { dispatchNow(CommandAction.REFRESH, "mode" to "theme") })
+            YsPill(text = "换一批", selected = false, soft = true, onClick = { dispatchNow(CommandAction.REFRESH, "mode" to "fresh") })
         }
         if (snap.status.contains("准备") || snap.status.contains("补充")) {
             YsSecondaryButton("取消准备新内容", { dispatchNow(CommandAction.CANCEL_REFRESH) })

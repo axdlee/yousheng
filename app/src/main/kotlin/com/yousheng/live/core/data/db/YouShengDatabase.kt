@@ -35,7 +35,7 @@ import com.yousheng.live.core.model.VoiceProfile
         BlockedMaterial::class, CommandLog::class, PlanRevision::class, MaterialFts::class,
         AiCallLog::class, GenerationJob::class, KnowledgeItem::class, com.yousheng.live.core.model.PlatformMetric::class,
     ],
-    version = 10, // 与 companion VERSION 同步（注解参数不能用伴生常量）
+    version = 11, // 与 companion VERSION 同步（注解参数不能用伴生常量）
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -85,7 +85,7 @@ abstract class YouShengDatabase : RoomDatabase() {
             }
         }
         const val NAME = "yousheng.db"
-        const val VERSION = 10
+        const val VERSION = 11
 
         /** v7→v8：音色禁用态（用户要求「不想用但不想删」），旧行默认启用。 */
         val MIGRATION_7_8 = object : Migration(7, 8) {
@@ -107,6 +107,15 @@ abstract class YouShengDatabase : RoomDatabase() {
         val MIGRATION_9_10 = object : Migration(9, 10) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE `audio_cache` ADD COLUMN `sig` TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
+        /** v10→v11：play_events 加 reason 列 = 结构化跳过原因（SkipReason.name），偏好统计不再靠 note 文案猜（第十轮）。 */
+        val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE play_events ADD COLUMN reason TEXT")
+                // 用户导入的音乐只存文件名：去掉目录前缀（rtrim 掉所有非 / 字符得到目录前缀，再整段替换掉），内置底乐的 asset:/// 路径不动
+                db.execSQL("UPDATE music_assets SET path = replace(path, rtrim(path, replace(path, '/', '')), '') WHERE builtin = 0 AND path LIKE '/%'")
             }
         }
 
@@ -147,6 +156,6 @@ abstract class YouShengDatabase : RoomDatabase() {
 
         fun build(context: Context): YouShengDatabase =
             Room.databaseBuilder(context.applicationContext, YouShengDatabase::class.java, NAME)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10).build()
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11).build()
     }
 }

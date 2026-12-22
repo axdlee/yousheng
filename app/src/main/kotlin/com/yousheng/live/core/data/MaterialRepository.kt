@@ -158,6 +158,8 @@ class MaterialRepository(private val db: YouShengDatabase) {
     suspend fun delete(ids: List<String>) {
         db.materialDao().softDeleteAll(ids, System.currentTimeMillis())
         for (id in ids) db.materialFtsDao().delete(id)
+        // 进回收站就清掉已合成的音频：调度只选在库素材，这些 wav 在回收站里永远不会被用到（从回收站恢复会重新合成，第十轮审计）
+        for (id in ids) purgeAudio(id)
     }
 
     suspend fun restore(ids: List<String>) {

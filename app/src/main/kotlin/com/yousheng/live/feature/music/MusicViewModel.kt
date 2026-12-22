@@ -60,7 +60,7 @@ class MusicViewModel(private val db: YouShengDatabase, private val ctx: Context)
                 } ?: error("无法读取所选文件") } catch (e: Exception) { file.delete(); throw e }
 
                 val dur = runCatching { MediaMetadataRetriever().let { r -> r.setDataSource(file.absolutePath); r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L } }.getOrDefault(0L)
-                db.musicAssetDao().upsert(MusicAsset(id = "music-" + UUID.randomUUID().toString().take(8), title = title.ifBlank { name }, category = category, path = file.absolutePath, durationMs = dur, builtin = false))
+                db.musicAssetDao().upsert(MusicAsset(id = "music-" + UUID.randomUUID().toString().take(8), title = title.ifBlank { name }, category = category, path = file.name, durationMs = dur, builtin = false))  // 只存文件名：绝对路径含包名，备份恢复到另一个包（debug↔release）就是死路径（第十轮审计）
             }
             message.value = "已导入「" + title + "」"
         } catch (e: Exception) { message.value = "导入失败：" + e.message } finally { importing.value = false }
@@ -68,7 +68,9 @@ class MusicViewModel(private val db: YouShengDatabase, private val ctx: Context)
 
     fun setFavorite(m: MusicAsset, on: Boolean) = viewModelScope.launch { db.musicAssetDao().setFavorite(m.id, on); if (on) message.value = "「" + m.title + "」已设为底乐优先（下一段起生效）" }
     fun setCategory(m: MusicAsset, category: String) = viewModelScope.launch { db.musicAssetDao().upsert(m.copy(category = category)) }
-    fun delete(m: MusicAsset) = viewModelScope.launch(Dispatchers.IO) { db.musicAssetDao().delete(m); if (!m.builtin) File(m.path).delete() }
+    /** 用户导入的音乐都在 files/music/<文件名>（Migration 10→11 已把旧的绝对路径规整成文件名）。 */
+    fun fileOf(m: MusicAsset): File = File(File(ctx.filesDir, "music"), m.path)
+    fun delete(m: MusicAsset) = viewModelScope.launch(Dispatchers.IO) { if (!m.builtin) fileOf(m).delete(); db.musicAssetDao().delete(m) }
     fun consume() { message.value = null }
 
     /** 导入对话框预填的名称：文档显示名 → 去掉扩展名；拿不到时用 URI 末段并去掉「audio:12345_」这类前缀。 */

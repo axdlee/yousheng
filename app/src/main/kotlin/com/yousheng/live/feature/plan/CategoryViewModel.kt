@@ -140,8 +140,9 @@ class CategoryViewModel : ViewModel() {
             val segs = runCatching { com.yousheng.live.core.data.PlanCodec.decodeSegments(p.segmentsJson) }.getOrDefault(emptyList())
             if (segs.none { it.categoryId == id }) continue
             val kept = segs.filter { it.categoryId != id }
-            if (kept.isEmpty()) { db.planDao().delete(p.id); removedPlans += p.id; plansDropped++ }
-            else { db.planDao().upsert(p.copy(segmentsJson = com.yousheng.live.core.data.PlanCodec.encodeSegments(kept), updatedAt = System.currentTimeMillis())); plansTrimmed++ }
+            // 删方案连修订记录一起删；改段走 PlanRepository.save 留修订（此前直接 upsert，方案历史里查不到这次改动，第十轮审计）
+            if (kept.isEmpty()) { db.planDao().delete(p.id); db.planRevisionDao().deleteByPlan(p.id); removedPlans += p.id; plansDropped++ }
+            else { AppGraph.plans.save(p, kept, "删除栏目"); plansTrimmed++ }
         }
         dao.deleteAny(id)
         val cur = AppGraph.settings.settings.first()

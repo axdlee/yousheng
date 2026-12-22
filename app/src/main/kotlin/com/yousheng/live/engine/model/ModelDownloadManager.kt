@@ -68,7 +68,7 @@ object ModelDownloadManager {
             val stale = plan.rank.isEmpty() || System.currentTimeMillis() - plan.testedAt > DownloadMirrors.RANK_TTL_MS
             val order = if (plan.preferred == DownloadMirrors.AUTO && stale) {
                 report(first, Progress(State.DOWNLOADING, 0, 0, "正在测速选下载源…"))
-                val probes = DownloadMirrors.speedTest(first.url)
+                val probes = DownloadMirrors.speedTest(first.url, altUrl = first.altUrls.firstOrNull())
                 DownloadMirrors.order(DownloadMirrors.AUTO, probes.map { it.mirror.id }).also { onRanked(it.map { m -> m.id }) }
             } else DownloadMirrors.order(plan.preferred, plan.rank)
             if (!isActive) {
@@ -76,7 +76,7 @@ object ModelDownloadManager {
                 return@launch
             }
             val r = installMissing(pkg, entries, File(context.filesDir, "models"), File(context.cacheDir, "model-dl").apply { mkdirs() }, isActive = { isActive }, onProgress = report,
-                fetch = { e, target -> downloadMirrored(e, order.map { DownloadMirrors.resolve(e.url, it) }, target, { p -> report(e, p) }, { !isActive }, allowInsecureHttp) })
+                fetch = { e, target -> downloadMirrored(e, DownloadMirrors.sourcesFor(e.url, e.altUrls, order), target, { p -> report(e, p) }, { !isActive }, allowInsecureHttp) })
             _active.value = Active(pkg, r.entry, Progress(r.state, 0, 0, r.message), null)
         }
     }

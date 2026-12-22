@@ -145,6 +145,22 @@ class DispatcherTest {
     }
 
     @Test
+    fun 排队的同类命令只留最新_立即执行顶掉排队的() = runBlocking {
+        val ctl = FakeControl()
+        val d = CommandDispatcher(ctl)
+        // 先点「播完后切 p1」又改点 p0：边界时只切最后一次点的（第十轮审计）
+        d.dispatch(Command(CommandAction.SET_PRESET, CommandSource.UI, ApplyMode.AFTER_ITEM, mapOf("id" to "p1")))
+        d.dispatch(Command(CommandAction.SET_PRESET, CommandSource.UI, ApplyMode.AFTER_ITEM, mapOf("id" to "p0")))
+        assertEquals(1, d.onItemBoundary().size)
+        assertEquals("plan:p0", ctl.calls.last())
+        // 排队后又从回执点「立即切换」：立即执行并顶掉排队的那条，边界不再重复切
+        d.dispatch(Command(CommandAction.SET_PRESET, CommandSource.UI, ApplyMode.AFTER_ITEM, mapOf("id" to "p1")))
+        val now = d.dispatch(Command(CommandAction.SET_PRESET, CommandSource.UI, ApplyMode.NOW, mapOf("id" to "p1")))
+        assertEquals(CommandStatus.APPLIED, now.status); assertEquals("plan:p1", ctl.calls.last())
+        assertTrue(d.onItemBoundary().isEmpty())
+    }
+
+    @Test
     fun 找不到方案返回FAILED且不改状态() = runBlocking {
         val ctl = FakeControl()
         val d = CommandDispatcher(ctl)

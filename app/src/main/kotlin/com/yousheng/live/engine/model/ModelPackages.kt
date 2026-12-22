@@ -39,16 +39,16 @@ object ModelPackages {
         listOf("model.int8.onnx", "tokens.txt"),
     )
     /**
-     * POC-09 候选。官方归档不带 22 kHz 声码器，vocos-22khz-univ.onnx 要单独下载；探针 ModelStore.poc09Config 从 poc09 根（与 matcha 目录平级）读它，
+     * Matcha-Baker（生产备用引擎，固定中文女声）。官方归档不带 22 kHz 声码器，vocos-22khz-univ.onnx 要单独下载；探针 ModelStore.poc09Config 从 poc09 根（与 matcha 目录平级）读它，
      * 所以必需文件写成 ../vocos-22khz-univ.onnx —— 与探针的既有布局一致，不改已冻结的探针代码。
      */
     val MATCHA = ModelPackage(
-        "matcha-baker", "本地 TTS 候选 · Matcha-Baker 中文女声（POC-09）", ModelStore.POC09_DIR.removePrefix("models/") + "/matcha-icefall-zh-baker",
+        "matcha-baker", "本地 TTS 备用 · Matcha-Baker 中文女声", ModelStore.POC09_DIR.removePrefix("models/") + "/matcha-icefall-zh-baker",
         listOf("model-steps-3.onnx", "lexicon.txt", "tokens.txt", "../vocos-22khz-univ.onnx"),
     )
-    /** POC-08 候选：中英流式 Zipformer，encoder/decoder/joiner 三个 onnx + tokens */
+    /** X-ASR（生产可选识别模型，流式）：中英 Zipformer，encoder/decoder/joiner 三个 onnx + tokens */
     val XASR = ModelPackage(
-        "x-asr", "流式 ASR 候选 · X-ASR Zipformer int8（POC-08）", ModelStore.XASR_DIR.removePrefix("models/"),
+        "x-asr", "离线 ASR 可选 · X-ASR Zipformer int8（流式）", ModelStore.XASR_DIR.removePrefix("models/"),
         listOf("encoder.int8.onnx", "decoder.onnx", "joiner.int8.onnx", "tokens.txt"),
     )
     val all = listOf(ZIPVOICE, SUXIN_LIGHT, PARAFORMER, SENSEVOICE, MATCHA, XASR)

@@ -143,7 +143,7 @@ class VoiceProfileViewModel(private val db: YouShengDatabase, private val settin
 
     /** 导入后立刻把 files/voices 同步进表（服务下次加载也会同步；这里是为了页面马上看到） */
     private suspend fun refreshLocal() = withContext(Dispatchers.IO) {
-        com.yousheng.live.engine.tts.VoiceCatalog.syncSuxin(AppGraph.appCtx, db.voiceProfileDao())
+        com.yousheng.live.engine.tts.FixedLocalEngines.syncAll(AppGraph.appCtx, db.voiceProfileDao())
         ZipVoiceProfiles.sync(AppGraph.appCtx, db.voiceProfileDao(), ZipVoiceTtsEngine.scanVoices(AppGraph.appCtx))
     }
 
@@ -243,8 +243,12 @@ class VoiceProfileViewModel(private val db: YouShengDatabase, private val settin
 
     fun deleteLocal(id: String) = viewModelScope.launch {
         ZipVoiceTtsEngine.deleteVoice(AppGraph.appCtx, id)
+        // 连带清掉这条音色合成的音频（文件 + 表行）：trimAudioCache 只按表行算量，留着就是永远清不掉的孤儿；第二音色指向它也要清（第十轮审计）
+        withContext(Dispatchers.IO) { db.audioCacheDao().byVoiceRows(id).forEach { r -> runCatching { java.io.File(r.path).delete() } } }
+        db.audioCacheDao().deleteByVoice(id)
         db.voiceProfileDao().deleteById(id)
         if (settings.settings.first().voiceId == id) settings.setVoice("")
+        if (settings.settings.first().duoVoiceId == id) settings.setDuoVoiceId("")
         refreshLocal()
         message.emit("已删除，播放服务下次加载时同步")
     }

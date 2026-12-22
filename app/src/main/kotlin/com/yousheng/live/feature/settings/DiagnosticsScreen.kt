@@ -99,6 +99,11 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
                     Item("麦克风权限", if (mic) "已授权" else "未授权", mic) { launcher.launch(Manifest.permission.RECORD_AUDIO) }
                     Item("悬浮窗权限", if (overlay) "已授权" else "未授权", overlay) { ctx.startActivity(android.content.Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, android.net.Uri.parse("package:" + ctx.packageName)).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
                     Item("电池优化白名单", if (batteryOk) "已忽略电池优化" else "受限制（ColorOS 可能冻结后台）", batteryOk) { ctx.startActivity(android.content.Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, android.net.Uri.parse("package:" + ctx.packageName)).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                    Item("自启动管理", "ColorOS 需允许自启动 / 关联启动，被杀后才会自己回来", true, alwaysFix = true) {
+                        // 自启动列表在「手机管家」里，ColorOS 版本间组件名可能变：打不开就退到应用详情页
+                        val Startup = android.content.Intent().setComponent(android.content.ComponentName("com.oplus.safe", "com.oplus.safe.permission.startup.StartupAppListActivity"))
+                        runCatching { ctx.startActivity(Startup) }.onFailure { ctx.startActivity(android.content.Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:" + ctx.packageName))) }
+                    }
                     Item("播放服务", if (snap.phase != SessionState.IDLE) "运行中 · " + snap.phase else "待命（点「开始」或试听时自动启动）", true)
                     Item("音频输出", outputs.joinToString("/").ifEmpty { "未知" }, true)
                     Item("当前录音会话数", recordings.size.toString() + (if (recordings.isEmpty()) "（待机麦克风占用 0）" else "（有 App 在用麦克风）"), recordings.isEmpty())
@@ -137,14 +142,15 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
 
 /** 诊断项行：标题 + 状态值（异常红字）+ 未通过时的「修复」 */
 @Composable
-private fun Item(label: String, value: String, ok: Boolean, divider: Boolean = true, fix: (() -> Unit)? = null) {
+private fun Item(label: String, value: String, ok: Boolean, divider: Boolean = true, alwaysFix: Boolean = false, fix: (() -> Unit)? = null) {
     Row(Modifier.fillMaxWidth().heightIn(min = 64.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
         Column(Modifier.weight(1f)) {
             Text(label, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium))
             Spacer(Modifier.height(3.dp))
             Text(value, style = MaterialTheme.typography.bodyMedium, color = if (ok) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error)
         }
-        if (fix != null && !ok) TextAction("修复", fix)
+        // alwaysFix：查不到系统开关状态的项（如 ColorOS 自启动）不管合不合格都给「去设置」入口
+        if (fix != null && (!ok || alwaysFix)) TextAction(if (alwaysFix) "去设置" else "修复", fix)
     }
     if (divider) Hairline()
 }

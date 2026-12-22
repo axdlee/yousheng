@@ -57,6 +57,7 @@ import kotlinx.coroutines.launch
 import com.yousheng.live.feature.plan.TextAction
 import com.yousheng.live.core.model.PlayEvent
 import com.yousheng.live.core.model.PlayEventType
+import com.yousheng.live.core.model.SkipReason
 import com.yousheng.live.core.model.SessionState
 import com.yousheng.live.ui.components.LineSubtle
 import com.yousheng.live.ui.components.YsRow
@@ -245,7 +246,7 @@ private fun EventRow(ev: PlayEvent, titles: Map<String, String>, fmt: SimpleDate
     ) {
         Text(fmt.format(Date(ev.at)), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(84.dp))
         Spacer(Modifier.width(10.dp))
-        YsStatusPill(typeLabel(ev.type), live = live)
+        YsStatusPill(if (ev.type == PlayEventType.SKIP) "跳过 · " + skipLabel(ev) else typeLabel(ev.type), live = live)
         Spacer(Modifier.width(10.dp))
         Text(
             if (what.isBlank()) "—" else what,
@@ -274,6 +275,8 @@ private fun MetricDialog(onDismiss: () -> Unit, onSave: (Int, Int, Int, String) 
 /** 行间发丝线（设计稿 .ev 的 border-bottom） */
 @Composable
 private fun Hairline() = HorizontalDivider(color = LineSubtle, thickness = 1.dp)
+
+private fun skipLabel(ev: PlayEvent): String = ev.reason?.let { r -> runCatching { SkipReason.valueOf(r).label() }.getOrNull() } ?: ev.note ?: "手动换下一条"
 
 private fun typeLabel(t: PlayEventType) = when (t) {
     PlayEventType.START -> "开始"; PlayEventType.COMPLETE -> "播完"; PlayEventType.SKIP -> "跳过"; PlayEventType.FAVORITE -> "收藏"; PlayEventType.BLOCK -> "屏蔽"

@@ -176,11 +176,13 @@ class VoiceSettingsViewModel(private val settings: SettingsRepository) : ViewMod
     val testMsg = MutableStateFlow<String?>(null)
 
     fun setMirror(id: String) = viewModelScope.launch { settings.setMirror(id) }
+    fun setMirrorCustom(raw: String) = viewModelScope.launch { settings.setMirrorCustom(raw) }
+    fun setAsrModel(id: String) = viewModelScope.launch { settings.setAsrModel(id) }
 
     /** 手动测速：各源并行拉样本文件 512 KiB，结果按快慢排序并保存为排名（自动模式按它选源） */
     fun testMirrors() = viewModelScope.launch {
         testing.value = true; probes.value = null; testMsg.value = null
-        val r = withContext(Dispatchers.IO) { runCatching { DownloadMirrors.speedTest(ModelDownloadCatalog.entries.first().url) } }
+        val r = withContext(Dispatchers.IO) { runCatching { DownloadMirrors.speedTest(ModelDownloadCatalog.entries.first().let { it.url }, altUrl = ModelDownloadCatalog.entries.first().altUrls.firstOrNull()) } }
         testing.value = false
         r.onSuccess { probes.value = it; settings.saveMirrorRank(it.map { p -> p.mirror.id }) }
             .onFailure { testMsg.value = "测速失败：" + (it.message ?: "未知错误") }
@@ -212,7 +214,7 @@ class VoiceSettingsViewModel(private val settings: SettingsRepository) : ViewMod
             Thread.sleep(2300)
             val res = rec.stop() ?: return@withContext "录音失败：无数据"
             val text = if (res.durationMs > 300 && res.rmsDb > -55.0) { AppGraph.asr.load(); AppGraph.asr.recognize(res.samples, res.sampleRate) } else ""
-            asrLoaded.value = AppGraph.asr.isLoaded
+            asrLoaded.value = AppGraph.asrLoaded()
             val head = "时长 " + res.durationMs + " ms · 电平 " + "%.1f".format(res.rmsDb) + " dBFS · 峰值 " + res.peak
             when {
                 res.silenced -> head + "\n被系统静音：有其他 App（如直播软件）正占着麦克风，Android 只允许一个 App 收音；直播时请用触屏 / 通知 / 浮窗文字指令"
@@ -287,7 +289,7 @@ fun VoiceSettingsScreen(onBack: () -> Unit, onOpenVoices: () -> Unit = {}, vm: V
         if (overlayOk && !FloatingWindow.shown.value) FloatingWindow.show(context)
     }
     val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { micOk = it }
-    LaunchedEffect(Unit) { vm.asrLoaded.value = AppGraph.asr.isLoaded }
+    LaunchedEffect(Unit) { vm.asrLoaded.value = AppGraph.asrLoaded() }
     val cs = MaterialTheme.colorScheme
     val cloud by vm.cloud.collectAsState()
     var showCloud by remember { mutableStateOf(false) }
@@ -308,7 +310,7 @@ fun VoiceSettingsScreen(onBack: () -> Unit, onOpenVoices: () -> Unit = {}, vm: V
             YsCard {
                 Text("引擎选择", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("auto" to "自动（云端优先）", "zipvoice" to "只用本地 ZipVoice", "suxin-light" to "只用本地 Suxin-Light（中文优先，英文较弱）", "cloud" to "只用云端").forEach { (k, label) ->
+                    listOf("auto" to "自动（云端优先）", "zipvoice" to "只用本地 ZipVoice", "suxin-light" to "只用本地 Suxin-Light（中文优先，英文较弱）", "matcha-baker" to "只用本地 Matcha-Baker（固定中文女声）", "cloud" to "只用云端").forEach { (k, label) ->
                         YsPill(text = label, selected = settings.ttsEngine == k, onClick = { vm.setTtsEngine(k) })
                     }
                 }
@@ -327,17 +329,21 @@ fun VoiceSettingsScreen(onBack: () -> Unit, onOpenVoices: () -> Unit = {}, vm: V
                 val sReady by produceState(initialValue = true, modelTick, bundle.running, bundle.finished) {
                     value = withContext(Dispatchers.IO) { SuxinLightTtsEngine.isModelReady(context) }
                 }
+                val mReady by produceState(initialValue = true, modelTick, bundle.running, bundle.finished) {
+                    value = withContext(Dispatchers.IO) { com.yousheng.live.engine.tts.MatchaTtsEngine.isModelReady(context) }
+                }
                 val zst = zstRaw ?: (File("") to emptyList())
                 Hairline()
                 if (bundle.running) StatusRow("内置模型释放中 " + bundle.percent + "% · " + bundle.current.substringAfterLast('/'), true)
                 else {
                     StatusRow(if (zst.second.isEmpty()) "ZipVoice 本地模型就绪 · " + zst.first.name + (if (bundle.finished) "（安装包内置）" else "") else "ZipVoice 模型缺失 · " + zst.second.joinToString("、"), zst.second.isEmpty())
                     StatusRow(if (sReady) "Suxin-Light 就绪 · 中文优先，英文支持较弱" else "Suxin-Light 模型缺失（可选备用）", sReady)
+                    StatusRow(if (mReady) "Matcha-Baker 就绪 · 固定中文女声，合成快" else "Matcha-Baker 模型缺失（可选备用，下方可下载）", mReady)
                 }
                 Hairline()
                 ImportModelRow(vm, importing, importMsg) { importLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")) }
                 Hairline()
-                Text("按需下载（官方 sherpa-onnx 发布归档，HTTPS + SHA-256 校验；离开页面不中断，取消后可续传）", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                Text("按需下载（官方 sherpa-onnx 发布归档或魔搭直链，HTTPS + SHA-256 校验；离开页面不中断，取消后可续传）", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                 MirrorRow(vm)
                 ModelDownloadRows(vm, modelTick, bundle.running to bundle.finished)
                 Hairline()
@@ -431,18 +437,29 @@ fun VoiceSettingsScreen(onBack: () -> Unit, onOpenVoices: () -> Unit = {}, vm: V
             YsSectionLabel("离线 ASR")
             YsCard {
                 // ASR 模型目录同样要读盘（StrictMode 抓到主线程 DiskRead）：放 IO 线程算，首帧按「就绪」显示不闪红，与上方本地模型状态一致
-                val asrRaw by produceState(initialValue = null as Pair<ModelStore.ModelStatus, ModelStore.ModelStatus>?, modelTick2, bundle2.running, bundle2.finished) {
-                    value = withContext(Dispatchers.IO) { ModelStore.paraformerStatus(context) to ModelStore.senseVoiceStatus(context) }
+                val asrRaw by produceState(initialValue = null as Triple<ModelStore.ModelStatus, ModelStore.ModelStatus, ModelStore.ModelStatus>?, modelTick2, bundle2.running, bundle2.finished) {
+                    value = withContext(Dispatchers.IO) { Triple(ModelStore.paraformerStatus(context), ModelStore.senseVoiceStatus(context), ModelStore.xasrStatus(context)) }
                 }
-                val para = asrRaw?.first ?: ModelStore.ModelStatus("paraformer-small-int8", File(""), emptyList(), 0L)
-                val sense = asrRaw?.second ?: ModelStore.ModelStatus("sense-voice-small-int8", File(""), emptyList(), 0L)
-                // POC-08 定稿：Paraformer-Small 为主，SenseVoice 只作回退；两行各报各的模型状态
+                val none = ModelStore.ModelStatus("", File(""), emptyList(), 0L)
+                val para = asrRaw?.first ?: none
+                val sense = asrRaw?.second ?: none
+                val xasr = asrRaw?.third ?: none
+                // POC-08 定稿：Paraformer-Small 为主，SenseVoice 回退，X-ASR 可选；换模型下次按住说话生效（已加载的会先释放）
+                Text("识别模型", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    YsPill(text = "自动（Paraformer 优先）", selected = settings.asrModel == "auto", onClick = { vm.setAsrModel("auto") })
+                    YsPill(text = "Paraformer", selected = settings.asrModel == "paraformer", onClick = { vm.setAsrModel("paraformer") })
+                    YsPill(text = "SenseVoice", selected = settings.asrModel == "sensevoice", onClick = { vm.setAsrModel("sensevoice") })
+                    YsPill(text = "X-ASR", selected = settings.asrModel == "x-asr", onClick = { vm.setAsrModel("x-asr") })
+                }
+                if (settings.asrModel == "x-asr" && !xasr.ready) StatusRow("X-ASR 模型缺失，按住说话先回退到 " + (if (para.ready) "Paraformer" else "SenseVoice") + "；到上方按需下载装 X-ASR", false)
                 StatusRow("Paraformer-Small int8（主）：" + (if (para.ready) "模型就绪 " + para.name else "缺失 " + para.missing.joinToString()), para.ready)
                 StatusRow("SenseVoiceSmall int8（回退）：" + (if (sense.ready) "模型就绪" else "缺失 " + sense.missing.joinToString()), true)
+                StatusRow("X-ASR 流式 int8（可选，中英）：" + (if (xasr.ready) "模型就绪" else "缺失 " + xasr.missing.joinToString()), true)
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(if (asrLoaded) "已加载" else "未加载", style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium), modifier = Modifier.weight(1f))
                     YsSecondaryButton("导入 zip", onClick = { importLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")) }, enabled = !importing)
-                    YsSecondaryButton("预加载", onClick = { vm.preload() }, enabled = para.ready || sense.ready)
+                    YsSecondaryButton("预加载", onClick = { vm.preload() }, enabled = para.ready || sense.ready || xasr.ready)
                     YsSecondaryButton("释放", onClick = { vm.release() })
                 }
             }
@@ -484,6 +501,12 @@ private fun MirrorRow(vm: VoiceSettingsViewModel) {
             YsPill(text = "自动（测速选最快）", selected = prefs.mirrorId == DownloadMirrors.AUTO, enabled = !busy, onClick = { vm.setMirror(DownloadMirrors.AUTO) })
             DownloadMirrors.all.forEach { m -> YsPill(text = m.title, selected = prefs.mirrorId == m.id, enabled = !busy, onClick = { vm.setMirror(m.id) }) }
         }
+        // 自填镜像前缀：改了立即保存（DataStore 自己合并写入），上面会多一颗「自定义镜像」一起参与测速
+        var customEdit by remember { mutableStateOf<String?>(null) }
+        val customText = customEdit ?: prefs.mirrorCustom
+        val customProblem = DownloadMirrors.customProblem(customText)
+        YsField(value = customText, onValueChange = { customEdit = it; vm.setMirrorCustom(it) }, placeholder = "https://gh-proxy.com/", label = "其它加速镜像（前缀 + 原地址）", singleLine = true, modifier = Modifier.padding(top = 8.dp))
+        Text(customProblem ?: "填了就多一个源参与测速；留空 = 不用", style = MaterialTheme.typography.bodySmall, color = if (customProblem != null) cs.error else cs.onSurfaceVariant)
         val rank = prefs.mirrorRank.mapNotNull { DownloadMirrors.byId(it) }
         val summary = when {
             testing -> "正在测速：各源同时拉 512 KB，最多等 6 秒…"

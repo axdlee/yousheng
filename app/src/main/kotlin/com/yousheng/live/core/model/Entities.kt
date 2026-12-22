@@ -187,6 +187,7 @@ data class PlayEvent(
     val at: Long,
     val positionMs: Long = 0,
     val note: String? = null,
+    val reason: String? = null, // SkipReason.name；旧行为空时按 note 判断（Room v11）
 )
 
 /** 已合成音频缓存：文本与音频分别缓存，可追溯模型/音色。 */

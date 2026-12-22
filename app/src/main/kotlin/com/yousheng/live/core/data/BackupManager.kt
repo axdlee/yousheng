@@ -144,6 +144,8 @@ class BackupManager(private val context: Context, private val settings: Settings
             // 校验是 SQLite 文件
             require(dbFile.inputStream().use { s -> val h = ByteArray(16); s.read(h); String(h, Charsets.US_ASCII).startsWith("SQLite format 3") }) { "数据库文件损坏" }
             // 文件头对不等于能用：截断/半写的备份头是对的，恢复进去会让 App 一起打不开。换库前先真的打开跑一遍完整性检查（第五轮审计 D2）
+            // 恢复后的默认方案 / 主音色 / 第二音色必须真的在新库里，否则置空（第十轮审计：旧备份恢复后指向不存在的 id）
+            var planOk = true; var voiceOk = true; var duoOk = true
             runCatching {
                 // 必须以读写方式打开：integrity_check 校验 FTS 倒排索引时要写 shadow 表，只读打开会报「attempt to write a readonly database」，
                 // 第五轮 D2 加这道检查时用的就是只读，导致 12-22 中午以后所有恢复都被判「完整性未通过」（第七轮审计模拟器复现）
@@ -155,6 +157,10 @@ class BackupManager(private val context: Context, private val settings: Settings
                         require(rows.size == 1 && rows[0] == "ok") { "完整性检查未通过：" + (if (rows.isEmpty()) "没有返回结果" else rows.joinToString(" | ")) }
                     }
                     d.rawQuery("SELECT name FROM sqlite_master WHERE type='table' AND name='materials'", null).use { require(it.moveToFirst()) { "备份里没有素材表" } }
+                    prefs?.let { p ->
+                        fun has(table: String, id: String?): Boolean = !id.isNullOrBlank() && runCatching { d.rawQuery("SELECT 1 FROM " + table + " WHERE id = ? LIMIT 1", arrayOf(id)).use { it.moveToFirst() } }.getOrDefault(false)
+                        planOk = has("program_plans", p.planId); voiceOk = has("voice_profiles", p.voiceId); duoOk = has("voice_profiles", p.duoVoiceId)
+                    }
                 }
             }.onFailure { error("备份库打不开：" + it.message) }
             val target = context.getDatabasePath(YouShengDatabase.NAME)
@@ -172,7 +178,7 @@ class BackupManager(private val context: Context, private val settings: Settings
             }
             bak.delete()
             prefs?.let { p ->
-                settings.setPlan(p.planId); settings.setVoice(p.voiceId); settings.setDuoVoiceId(p.duoVoiceId)
+                settings.setPlan(if (planOk) p.planId else ""); settings.setVoice(if (voiceOk) p.voiceId else ""); settings.setDuoVoiceId(if (duoOk) p.duoVoiceId else "")
                 settings.setVoiceVolume(p.voiceVolume); settings.setMusicVolume(p.musicVolume); settings.setAutogen(p.autogen)
                 settings.setAiRatio(p.aiRatio)   // ttsThreads/ttsVariant 仅为兼容旧备份 JSON 形状，本地引擎已移除（ADR 0009）
                 // 2026-12-21（闭环审计 B1）：补齐的非敏感偏好；旧备份里没有的字段是 null，保持本机现值

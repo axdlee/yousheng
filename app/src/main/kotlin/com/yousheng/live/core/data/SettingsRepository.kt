@@ -62,6 +62,10 @@ data class Settings(
     /** 最近一次测速排名（快的在前）与测速时间；排名过期或为空时下次下载前自动重测 */
     val mirrorRank: List<String> = emptyList(),
     val mirrorTestedAt: Long = 0L,
+    /** 用户自填的镜像前缀（如 https://my-mirror.example/），为空 = 不用；DownloadMirrors.customPrefix 同步这份值 */
+    val mirrorCustom: String = "",
+    /** 离线 ASR 模型（engine/asr）：auto = Paraformer 就绪用 Paraformer、否则 SenseVoice / paraformer / sensevoice / x-asr 只用指定模型 */
+    val asrModel: String = "auto",
     /** 已应用的多音字规则版本（PolyphoneFixer.VERSION）：不一致时播放服务作废全部音频缓存 */
     val pronVersion: Int = 0,
     /** 停顿倍率（%）：作用于剧本停顿与段落间静音 */
@@ -119,6 +123,8 @@ class SettingsRepository(private val context: Context, private val secrets: Secr
         val mirrorId = stringPreferencesKey("mirror_id")
         val mirrorRank = stringPreferencesKey("mirror_rank")
         val mirrorTestedAt = longPreferencesKey("mirror_tested_at")
+        val mirrorCustom = stringPreferencesKey("mirror_custom")
+        val asrModel = stringPreferencesKey("asr_model")
         val pronVersion = intPreferencesKey("pron_version")
         val pauseScale = intPreferencesKey("pause_scale")
         val duckAttackMs = intPreferencesKey("duck_attack_ms")
@@ -177,6 +183,8 @@ class SettingsRepository(private val context: Context, private val secrets: Secr
             mirrorId = p[K.mirrorId] ?: "auto",
             mirrorRank = (p[K.mirrorRank] ?: "").split(',').filter { it.isNotBlank() },
             mirrorTestedAt = p[K.mirrorTestedAt] ?: 0L,
+            mirrorCustom = p[K.mirrorCustom] ?: "",
+            asrModel = p[K.asrModel] ?: "auto",
             pronVersion = p[K.pronVersion] ?: 0,
             pauseScale = p[K.pauseScale] ?: 150,
             duckAttackMs = p[K.duckAttackMs] ?: 250,
@@ -235,6 +243,8 @@ class SettingsRepository(private val context: Context, private val secrets: Secr
     suspend fun setZipThreads(n: Int) = context.dataStore.edit { it[K.zipThreads] = n.coerceIn(1, 8) }
     suspend fun setZipSteps(n: Int) = context.dataStore.edit { it[K.zipSteps] = n }
     suspend fun setMirror(id: String) = context.dataStore.edit { it[K.mirrorId] = id }
+    suspend fun setMirrorCustom(prefix: String) = context.dataStore.edit { it[K.mirrorCustom] = prefix.trim() }
+    suspend fun setAsrModel(id: String) = context.dataStore.edit { it[K.asrModel] = id }
     /** 保存一次测速结果：排名 + 测速时间 */
     suspend fun saveMirrorRank(rank: List<String>) = context.dataStore.edit { it[K.mirrorRank] = rank.joinToString(","); it[K.mirrorTestedAt] = System.currentTimeMillis() }
     suspend fun setPronVersion(v: Int) = context.dataStore.edit { it[K.pronVersion] = v }
@@ -339,4 +349,4 @@ suspend fun setPolySig(sig: String) = context.dataStore.edit { it[K.polySig] = s
 }
 
 /** 已停用引擎（Kokoro / CosyVoice3）留下的音色 id：任何地方都不该再选到 */
-fun isLegacyVoiceId(id: String): Boolean = id.isNotEmpty() && id != com.yousheng.live.engine.tts.SuxinLightTtsEngine.VOICE_ID && !(id.startsWith("zv:") || id.startsWith("cloud-"))
+fun isLegacyVoiceId(id: String): Boolean = id.isNotEmpty() && !com.yousheng.live.engine.tts.FixedLocalEngines.isVoice(id) && !(id.startsWith("zv:") || id.startsWith("cloud-"))

@@ -92,7 +92,8 @@ private fun switchRootTab(backStack: MutableList<NavKey>, tab: com.yousheng.live
 @Serializable data object StudioRoute : NavKey
 @Serializable data object AiSettingsRoute : NavKey
 @Serializable data object VoiceSettingsRoute : NavKey
-@Serializable data object ProbeRoute : NavKey
+/** debug 源集注册的开发工具页（名字见 YsDebug）；release 里没有注册项，路由不可达。 */
+@Serializable data class DebugRoute(val name: String) : NavKey
 /** 从「更多 · 使用引导」重看首次引导（带返回）。 */
 @Serializable data class OnboardingRoute(val start: String? = null) : NavKey
 @Serializable data object KnowledgeRoute : NavKey
@@ -242,6 +243,7 @@ class MainActivity : ComponentActivity() {
                                 onOpenAiSettings = { backStack.add(AiSettingsRoute) },
                                 onOpenProfile = { backStack.add(ProfileRoute) },
                                 onOpenVoiceSettings = { backStack.add(VoiceSettingsRoute) },
+                                onOpenDiagnostics = { backStack.add(DiagnosticsRoute) },
                                 onOpenVoices = { backStack.add(VoiceProfilesRoute) },
                                 onOpenOnboarding = { start -> backStack.add(OnboardingRoute(start)) },
                             )
@@ -261,7 +263,7 @@ class MainActivity : ComponentActivity() {
                                 onOpenProfile = { backStack.add(ProfileRoute) },
                                 onOpenDiagnostics = { backStack.add(DiagnosticsRoute) },
                                 onOpenData = { backStack.add(DataRoute) },
-                                onOpenProbe = { backStack.add(ProbeRoute) },
+                                onOpenDebug = { name -> backStack.add(DebugRoute(name)) },
                                 onOpenOnboarding = { backStack.add(OnboardingRoute()) },
                                 onOpenCategories = { backStack.add(CategoryListRoute) },
                                 onTab = { tab -> switchRootTab(backStack, tab) },
@@ -273,15 +275,17 @@ class MainActivity : ComponentActivity() {
                                 vm = androidx.lifecycle.viewmodel.compose.viewModel(factory = com.yousheng.live.feature.onboarding.OnboardingViewModel.factory(key.start)),
                             )
                         }
-                        entry<ProbeRoute> {
+                        entry<DebugRoute> { key ->
+                            // 页面壳（标题 + 返回）也只为已注册的 debug 页存在；release 里 YsDebug 没有注册项，这里不会进入
+                            val label = YsDebug.label(key.name) ?: return@entry
                             Scaffold(
                                 topBar = {
                                     TopAppBar(
-                                        title = { Text("阶段 00 探针") },
+                                        title = { Text(label) },
                                         navigationIcon = { IconButton(onClick = popBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回") } },
                                     )
                                 },
-                            ) { padding -> Box(Modifier.fillMaxSize().padding(padding)) { YsDebug.probeScreen?.invoke() } }
+                            ) { padding -> Box(Modifier.fillMaxSize().padding(padding)) { YsDebug.screen(key.name)?.invoke() } }
                         }
                         entry<PlanListRoute> {
                             PlanScreen(

@@ -10,6 +10,8 @@ import com.yousheng.live.engine.ai.UrlHttpTransport
 import com.yousheng.live.engine.asr.AsrEngine
 import com.yousheng.live.engine.asr.ParaformerAsrEngine
 import com.yousheng.live.engine.asr.SenseVoiceAsrEngine
+import com.yousheng.live.engine.asr.XAsrEngine
+import com.yousheng.live.engine.model.DownloadMirrors
 import com.yousheng.live.engine.model.ModelStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -32,9 +34,33 @@ object AppGraph {
         private set
     lateinit var appCtx: Context
         private set
-    /** 离线 ASR（按住说话用）：模型约 230 MB 常驻，由语音设置决定是否预加载/释放。 */
-    /** POC-08 真机定稿：Paraformer-Small 指令识别最准、最快（40 ms/句）、最省内存；设备缺该模型时退回 SenseVoice。 */
-val asr: AsrEngine by lazy { if (ModelStore.paraformerStatus(appCtx).ready) ParaformerAsrEngine(appCtx) else SenseVoiceAsrEngine(appCtx) }
+    /** 离线 ASR（按住说话用）：模型 230 MB 起常驻，由语音设置决定是否预加载/释放。 */
+    @Volatile private var asrWant: String = "auto"
+    private val asrLock = Any()
+    private var asrInst: AsrEngine? = null
+    private var asrInstKey: String? = null
+
+    /**
+     * POC-08 真机定稿默认 Paraformer-Small（指令识别最准最快最省内存，40 ms/句）；语音控制页可固定 paraformer / sensevoice / x-asr。
+     * 固定的模型没装时回退到 auto 的顺序；换了设置下次取用就换实例（旧实例释放）。加载与释放都由调用方放在 IO 线程。
+     */
+    val asr: AsrEngine
+        get() = synchronized(asrLock) {
+            asrInst?.takeIf { asrInstKey == asrWant } ?: createAsr(asrWant).also { n -> asrInst?.release(); asrInst = n; asrInstKey = asrWant }
+        }
+
+    /** 页面显示「已加载」用：不触发建实例，主线程安全 */
+    fun asrLoaded(): Boolean = asrInst?.isLoaded == true
+
+    private fun createAsr(want: String): AsrEngine {
+        val fallback = if (ModelStore.paraformerStatus(appCtx).ready) ParaformerAsrEngine(appCtx) else SenseVoiceAsrEngine(appCtx)
+        return when (want) {
+            "sensevoice" -> SenseVoiceAsrEngine(appCtx)
+            "x-asr" -> if (ModelStore.xasrStatus(appCtx).ready) XAsrEngine(appCtx) else fallback.also { android.util.Log.w("YS/ASR", "X-ASR 模型未安装，回退 " + it.javaClass.simpleName) }
+            "paraformer" -> fallback
+            else -> fallback
+        }
+    }
     /** LLM 客户端：无状态/轻量，首次使用时创建。 */
     val llmClient: LlmClient by lazy { LlmClient(UrlHttpTransport()) }
     private val directorLock = Any()
@@ -53,6 +79,8 @@ val asr: AsrEngine by lazy { if (ModelStore.paraformerStatus(appCtx).ready) Para
         plans = PlanRepository(db)
         materials = MaterialRepository(db)
         appCtx = app
+        // 设置里的 ASR 选型与自填镜像前缀同步给引擎/下载器（Flow 在 IO 线程，首次值到达前用默认）
+        scope.launch { settings.settings.collect { s -> asrWant = s.asrModel; DownloadMirrors.setCustomPrefix(s.mirrorCustom) } }
         // 每日 token 上限的查询源（PRD F-12）：达到上限后 LlmClient 不再发起新的生成请求
         llmClient.usedToday = {
             val dayStart = java.time.LocalDate.now().atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
@@ -101,6 +129,7 @@ val asr: AsrEngine by lazy { if (ModelStore.paraformerStatus(appCtx).ready) Para
                 db.commandLogDao().prune(before)
                 db.aiCallLogDao().prune(before)
                 db.playEventDao().prune(before)
+                db.generationJobDao().pruneFinished(200)
                 db.sessionDao().endedBefore(before).forEach { s ->
                     db.queueDao().deleteBySession(s.id)
                     db.sessionDao().delete(s.id)
@@ -109,8 +138,8 @@ val asr: AsrEngine by lazy { if (ModelStore.paraformerStatus(appCtx).ready) Para
             com.yousheng.live.engine.command.LocalCommandParser.loadLexicon(db)
             // 本地克隆音色与磁盘对账：重置数据后 DB 清空了、files/voices 里的参考音频还在，立刻同步回来（首页音色列表不会空）
             runCatching {
-                com.yousheng.live.engine.tts.ZipVoiceProfiles.sync(appCtx, db.voiceProfileDao(), com.yousheng.live.engine.tts.ZipVoiceTtsEngine.scanVoices(appCtx))
-                com.yousheng.live.engine.tts.VoiceCatalog.syncSuxin(appCtx, db.voiceProfileDao())
+                com.yousheng.live.engine.tts.ZipVoiceProfiles.sync(appCtx, db.voiceProfileDao(), com.yousheng.live.engine.tts.ZipVoiceTtsEngine.scanVoices(appCtx)).let { r -> if (r.removed.isNotEmpty()) com.yousheng.live.engine.tts.ZipVoiceProfiles.purgeAudio(db, r.removed.map { it.id }) }
+                com.yousheng.live.engine.tts.FixedLocalEngines.syncAll(appCtx, db.voiceProfileDao())
                 ensureDefaultVoice()
             }.onFailure { android.util.Log.w("YS/Model", "启动音色同步失败", it) }
             } catch (e: Exception) {

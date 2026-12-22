@@ -14,7 +14,7 @@ class DownloadMirrorsTest {
     @get:Rule val tmp = TemporaryFolder()
 
     private val gh = DownloadMirrors.all.first { it.id == "gh-proxy" }
-    private val ids = listOf("official", "gh-proxy", "gh-proxy-org", "ghproxy-net", "ghfast", "gitmirror", "mirror-ghproxy", "moeyy")
+    private val ids = listOf("modelscope", "official", "gh-proxy", "gh-proxy-org", "ghproxy-net", "ghfast", "gitmirror", "mirror-ghproxy", "moeyy")
 
     @Test fun 只改写Github地址() {
         val u = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/a.tar.bz2"
@@ -53,6 +53,38 @@ class DownloadMirrorsTest {
             assertTrue(seen.any { it.message.startsWith("换源重试（3/3）") })
             assertTrue(seen.any { it.state == ModelDownloadManager.State.DOWNLOADING && it.source == "GitHub 官方" && it.downloaded == body.size.toLong() })
         } finally { server.stop(0) }
+    }
+
+    @Test fun `条目的地址顺序：魔搭直链在前、镜像只改写GitHub地址`() {
+        val gh = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vocos_24khz.onnx"
+        val ms = "https://www.modelscope.cn/models/roarson/vocos_24khz.onnx/resolve/master/vocos_24khz.onnx"
+        val order = DownloadMirrors.order("auto", listOf("ghfast", "modelscope"))
+        val urls = DownloadMirrors.sourcesFor(gh, listOf(ms), order)
+        // 排名 ghfast 第一、魔搭第二：魔搭直链紧跟其后，再是其余镜像改写地址，官方原地址垫底
+        assertEquals(listOf("https://ghfast.top/$gh", ms), urls.take(2))
+        assertTrue(urls.contains(gh)) // 官方源垫底
+        assertEquals("魔搭直连", DownloadMirrors.titleOf(ms))
+        // 魔搭上没有的条目：不出力，只剩镜像改写地址
+        val noAlt = DownloadMirrors.sourcesFor(gh, emptyList(), order)
+        // 魔搭上没有副本的条目不出魔搭地址
+        assertEquals("https://ghfast.top/$gh", noAlt.first())
+        assertTrue(noAlt.none { it == ms })
+    }
+
+    @Test fun `自填镜像：合法前缀进源列表并参与排序、非法给原因`() {
+        try {
+            DownloadMirrors.setCustomPrefix("https://my-mirror.example/api/")
+            val c = DownloadMirrors.custom()!!
+            assertEquals("custom", c.id)
+            assertTrue(DownloadMirrors.all.any { it.id == "custom" })
+            assertEquals("custom", DownloadMirrors.order("custom", emptyList()).first().id)
+            assertEquals("https://my-mirror.example/api/https://github.com/a/b", DownloadMirrors.resolve("https://github.com/a/b", c))
+            DownloadMirrors.setCustomPrefix("")
+            assertEquals(null, DownloadMirrors.custom())
+            assertEquals("镜像地址要以 https:// 或 http:// 开头，例如 https://gh-proxy.com/", DownloadMirrors.customProblem("gh-proxy.com"))
+            assertEquals(null, DownloadMirrors.customProblem(" "))
+            assertEquals(null, DownloadMirrors.customProblem("http://127.0.0.1:8787/"))
+        } finally { DownloadMirrors.setCustomPrefix("") }
     }
 
     @Test fun 全部源失败时合并各源原因() {

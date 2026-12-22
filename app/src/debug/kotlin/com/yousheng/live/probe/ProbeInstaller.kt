@@ -16,7 +16,7 @@ import com.yousheng.live.probe.ui.ProbeViewModel
 class ProbeApp : YouShengApp() {
     override fun onCreate() {
         super.onCreate()
-        YsDebug.probeScreen = { ProbeEntry() }
+        YsDebug.register("probe", "阶段 00 探针") { ProbeEntry() }
     }
 }
 

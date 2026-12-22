@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.launch
@@ -183,7 +184,7 @@ class PlanViewModel(private val repo: PlanRepository, private val settings: Sett
     fun delete(id: String) {
         viewModelScope.launch {
             val p = repo.plan(id) ?: return@launch
-            try { repo.delete(p); refreshStock() } catch (e: Exception) { _editor.value = _editor.value.copy(message = e.message) }
+            try { repo.delete(p); refreshStock(); if (com.yousheng.live.core.data.AppGraph.settings.settings.first().lastPlanId == id) com.yousheng.live.core.data.AppGraph.settings.setPlan("") } catch (e: Exception) { _editor.value = _editor.value.copy(message = e.message) }
         }
     }
 

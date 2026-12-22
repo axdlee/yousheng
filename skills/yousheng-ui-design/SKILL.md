@@ -174,3 +174,9 @@ description: 有声小筑（YouSheng）的 UI 设计规范与 Compose 实现约�
 - `YsHelpTip` 触控区 44dp（视觉仍 18dp 小圆），contentDescription 自动为「说明：」+ 前 20 字，不要手写「打开说明」。
 - 头部图标按钮视觉 36dp 时外包 48dp 盒（`Modifier.size(48.dp)` + `contentAlignment = Center`）；行内文字动作左右 padding ≥ 8dp 且带 `role = Role.Button`；滑杆 `Slider.semantics { contentDescription = label }`、行 `heightIn(min = 44.dp)`；`YsField` 自动把 label / password 写进语义，Key 字段用 `password = true` 即打码。
 - 会切换状态的图标按钮 contentDescription 要随状态变（「展开高级 / 收起高级」）。
+
+## 素材筛选面板与标题（2026-12-22，第九轮）
+
+- 筛选面板顺序：来源 → 收藏/必播/未审核 → 作者（库里实际填过的，>1 个才显示）→ 情绪 → 时长（≤1 分钟 / 1–3 分钟 / >3 分钟）→ 使用时间（未播过 / 7 天内播过 / 30 天内播过）→ 标签（默认 12 个）。四组新筛选用 YsPill 多选，计入「筛选 · N」。
+- 筛选生效时页标题写「筛选出 N 条 / 共 M 条」，否则用户看不出筛选有没有起作用。
+- 语音控制页新增「底乐闪避」两滑杆与「接管提醒」秒数芯片；数据管理页「缓存上限」胶囊 1/2/4/8 GB/不限。

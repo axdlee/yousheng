@@ -99,3 +99,10 @@ description: 一加 Ace 3 真机调试流程（无线 adb、亮屏保活、探�
 - 同一工程被两个 DSH 会话同时 `./gradlew` 时，dex 合并产物可能被写坏：APK 装上即崩 `ClassNotFoundException: com.yousheng.live.YouShengApp`（exit-info reason=4）。装机前先校验：python zipfile 遍历 `classes*.dex` 搜 `b'YouShengApp'`（`grep -c` 对二进制不可靠）；坏了就删 `app/build/intermediates/{dex,merge*}Debug` 与 `outputs/apk/debug` 单独重建。
 - 验证前先 `adb shell dumpsys package <pkg> | grep lastUpdateTime`，确认在跑的是刚装的包（另一会话也会往同一台模拟器装包）。
 - release 包走查：`walk.py --pkg com.yousheng.live`；`pages.walk` 里 debug 专属页（阶段 00 探针）用 `tapopt=` / `backopt=`，找不到只记 skip。
+
+## 探针在 debug 源集（2026-12-22，第九轮）
+
+- 阶段 00 探针页面/服务/探针引擎在 `app/src/debug/kotlin/.../probe/`，release 清单与 dex 都不含；main 只留 `YsDebug.probeScreen` 注入点，debug 清单的 `probe.ProbeApp` 继承 `YouShengApp` 注入。走查脚本用 `tapopt=阶段 00 探针`（release 记 skip）。核对方法：`python3 -c` 用 zipfile 扫 release APK 各 `classes*.dex` 搜 `com/yousheng/live/probe/`（grep -c 对二进制按行计数不可靠）；清单用 `aapt2 dump xmltree`。
+- 正式代码共用的 ProbeLog/SystemMonitor/DeviceInfo 在 `core/diag`，WavIo 在 `engine/audio`，ModelStore 在 `engine/model`——写探针时 import 这些路径。
+- 并发会话坑：另一个 DSH 会话可能同时在同一模拟器装包/停在某页（exit-info PACKAGE UPDATED 不是你触发的），验证前先 `dumpsys package` 看 lastUpdateTime；UI 自动化前先 `dumpsys window | grep mCurrentFocus` 确认在预期页面。
+- 截图用 `adb exec-out screencap -p`（`adb shell exec-out` 不存在）；`uiautomator dump /sdcard/ys.xml` + `shell cat` 比 `exec-out dump /dev/tty` 稳。

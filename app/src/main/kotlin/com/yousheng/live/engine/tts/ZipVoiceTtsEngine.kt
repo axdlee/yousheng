@@ -154,7 +154,8 @@ class ZipVoiceTtsEngine(private val context: Context, private val numThreads: In
             val candidates = listOfNotNull(context.filesDir, context.getExternalFilesDir(null)).map { File(it, "models/" + MODEL_DIR) }
             val ready = candidates.firstOrNull { d -> d.isDirectory && REQUIRED.all { File(d, it).canRead() } }
             if (ready != null) return ready to emptyList()
-            val d = candidates.last()
+            // 没就绪时报「真实存在的那份」缺什么（此前固定报外部目录，内部只少一个声码器也会列成全缺）
+            val d = candidates.firstOrNull { it.isDirectory } ?: candidates.first()
             return d to REQUIRED.filter { !File(d, it).exists() }
         }
 

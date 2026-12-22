@@ -1,7 +1,6 @@
 package com.yousheng.live.feature.more
 
 import androidx.compose.foundation.layout.Arrangement
-import com.yousheng.live.BuildConfig
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.material.icons.Icons
@@ -23,6 +22,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
+import com.yousheng.live.core.debug.YsDebug
 import com.yousheng.live.ui.components.RootTab
 import com.yousheng.live.ui.components.YsEntryTile
 import com.yousheng.live.ui.components.YsNavigationBar
@@ -49,7 +49,7 @@ fun MoreScreen(
     onOpenPreference: () -> Unit,
     onOpenDiagnostics: () -> Unit,
     onOpenData: () -> Unit,
-    onOpenProbe: () -> Unit,
+    onOpenDebug: (String) -> Unit,
     onOpenOnboarding: () -> Unit = {},
     onOpenCategories: () -> Unit = {},
     onTab: (RootTab) -> Unit = {},
@@ -84,8 +84,8 @@ fun MoreScreen(
                 Entry(Icons.Outlined.Settings, "AI 设置", onOpenSettings),
                 Entry(Icons.Outlined.ManageAccounts, "运行诊断", onOpenDiagnostics),
                 Entry(Icons.Outlined.Storage, "数据管理", onOpenData),
-                // 阶段 00 探针是开发者工具，只在 debug 包露出；release 包「设置」组剩 4 格（闭环审计 D1）
-                if (BuildConfig.DEBUG) Entry(Icons.Outlined.Science, "阶段 00 探针", onOpenProbe) else null,
+                // 开发工具页由 debug 源集经 YsDebug 注册（阶段 00 探针）；release 里表为空，「设置」组剩 4 格（闭环审计 D1、第十轮）
+                *YsDebug.entries.map { (name, label) -> Entry(Icons.Outlined.Science, label) { onOpenDebug(name) } }.toTypedArray(),
                 Entry(Icons.Outlined.AutoAwesome, "使用引导", onOpenOnboarding),
             ))
         }

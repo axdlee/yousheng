@@ -67,6 +67,7 @@ fun CategoryListScreen(
     val audioIds by vm.audioIds.collectAsState()
     var synthTarget by remember { mutableStateOf<Category?>(null) }
     var writeTarget by remember { mutableStateOf<Category?>(null) }
+    var query by remember { mutableStateOf("") }
     var deleteTarget by remember { mutableStateOf<Category?>(null) }
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(Unit) { vm.message.collect { snackbar.showSnackbar(it) } }
@@ -81,7 +82,8 @@ fun CategoryListScreen(
                 YsHelpTip("留空的项沿用引擎按栏目类型的默认值。任何栏目都能删：它下面的素材进回收站，节目方案里引用它的段一并去掉。")
             }
             YsCard {
-                categories.forEachIndexed { i, c ->
+                YsField(value = query, onValueChange = { query = it }, placeholder = "搜索栏目")
+                categories.filter { query.isBlank() || it.name.contains(query, true) }.forEachIndexed { i, c ->
                     if (i > 0) androidx.compose.material3.HorizontalDivider(color = com.yousheng.live.ui.components.LineSubtle)
                     YsRow(
                         title = c.name,

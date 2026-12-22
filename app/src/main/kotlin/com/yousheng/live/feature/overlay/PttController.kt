@@ -117,8 +117,10 @@ object PttController {
         _message.value = "识别中…"
         vibrate(context, 20)
         scope.launch {
+            // 任何异常都不能把按住说话卡在「识别中」：finally 里一定发 PTT_END（默认恢复播讲）并回到 IDLE（第十轮审计）
+            var restore = true
+            try {
             val result = withContext(Dispatchers.IO) { rec.stop() }
-            val restore: Boolean
             if (result == null || cancelRequested) {
                 restore = true
                 _message.value = "已取消"
@@ -143,10 +145,19 @@ object PttController {
                     _message.value = results.mapNotNull { it }.joinToString("；") { it.message }.ifEmpty { outcome.message }
                 }
             }
-            if (!AppGraph.settings.pttSettings.first().keepAsrLoaded) withContext(Dispatchers.IO) { AppGraph.asr.release() }
-            PlaybackLink.dispatch(Command(CommandAction.PTT_END, CommandSource.OVERLAY, args = mapOf("restore" to restore.toString())))
-            _phase.value = PttPhase.IDLE
-            vibrate(context, 15)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "按住说话识别流程异常，已恢复原状态", e)
+                _message.value = "识别失败，已恢复"
+            } finally {
+                withContext(kotlinx.coroutines.NonCancellable) {
+                    runCatching { if (!AppGraph.settings.pttSettings.first().keepAsrLoaded) withContext(Dispatchers.IO) { AppGraph.asr.release() } }
+                    runCatching { PlaybackLink.dispatch(Command(CommandAction.PTT_END, CommandSource.OVERLAY, args = mapOf("restore" to restore.toString()))) }
+                    _phase.value = PttPhase.IDLE
+                    vibrate(context, 15)
+                }
+            }
         }
     }
 

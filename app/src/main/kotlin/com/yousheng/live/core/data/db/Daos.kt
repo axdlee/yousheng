@@ -199,9 +199,12 @@ interface QueueDao {
 @Dao
 interface PlayEventDao {
     @Query("SELECT * FROM play_events WHERE sessionId = :sessionId ORDER BY at") fun observeBySession(sessionId: String): Flow<List<PlayEvent>>
-    /** 只数用户主动的跳过：系统原因（合成失败/素材不存在/播放错误/为排队命令让位）不算观众不爱听 */
-    @Query("SELECT materialId FROM play_events WHERE type = 'SKIP' AND (note IS NULL OR (note NOT IN ('合成失败','素材不存在','让排队的命令立即生效') AND note NOT LIKE '播放错误%')) AND materialId IS NOT NULL GROUP BY materialId HAVING COUNT(*) >= :times") suspend fun repeatedlySkipped(times: Int): List<String>
-    @Query("SELECT m.categoryId AS categoryId, SUM(CASE WHEN e.type = 'SKIP' AND (e.note IS NULL OR (e.note NOT IN ('合成失败','素材不存在','让排队的命令立即生效') AND e.note NOT LIKE '播放错误%')) THEN 1 ELSE 0 END) AS skips, COUNT(*) AS total FROM play_events e JOIN materials m ON m.id = e.materialId WHERE e.type IN ('SKIP','COMPLETE') GROUP BY m.categoryId") suspend fun categorySkipStats(): List<CategorySkipStat>
+    /** 只数观众不爱听的跳过：手动换下一条 / 被点播打断（第十轮结构化 reason）；旧行按 note 排除系统与模式原因；回收站素材不计。 */
+    @Query("SELECT e.materialId FROM play_events e JOIN materials m ON m.id = e.materialId AND m.deletedAt IS NULL WHERE e.type = 'SKIP' AND (e.reason IN ('USER_NEXT','PREEMPTED') OR (e.reason IS NULL AND (e.note IS NULL OR (e.note NOT IN ('合成失败','素材不存在','让排队的命令立即生效','切到只听音乐','切到留白','被插播打断','已屏蔽') AND e.note NOT LIKE '播放错误%')))) GROUP BY e.materialId HAVING COUNT(*) >= :times") suspend fun repeatedlySkipped(times: Int): List<String>
+    @Query("SELECT m.categoryId AS categoryId, SUM(CASE WHEN e.type = 'SKIP' AND (e.reason IN ('USER_NEXT','PREEMPTED') OR (e.reason IS NULL AND (e.note IS NULL OR (e.note NOT IN ('合成失败','素材不存在','让排队的命令立即生效','切到只听音乐','切到留白','被插播打断','已屏蔽') AND e.note NOT LIKE '播放错误%')))) THEN 1 ELSE 0 END) AS skips, COUNT(*) AS total FROM play_events e JOIN materials m ON m.id = e.materialId AND m.deletedAt IS NULL WHERE e.type IN ('SKIP','COMPLETE') GROUP BY m.categoryId") suspend fun categorySkipStats(): List<CategorySkipStat>
+    /** 跳过原因分布 + 平均听到第几秒跳过（按秒统计）。 */
+    @Query("SELECT e.reason AS reason, COUNT(*) AS count, AVG(e.positionMs) AS avgPosMs FROM play_events e JOIN materials m ON m.id = e.materialId AND m.deletedAt IS NULL WHERE e.type = 'SKIP' GROUP BY e.reason") suspend fun skipReasonStats(): List<SkipReasonStat>
+    @Query("DELETE FROM play_events WHERE materialId = :materialId") suspend fun deleteByMaterial(materialId: String)
     @Query("SELECT * FROM play_events WHERE materialId IS NOT NULL AND type = 'COMPLETE' ORDER BY at DESC LIMIT :limit") suspend fun recentCompletes(limit: Int): List<PlayEvent>
     @Query("DELETE FROM play_events WHERE type = 'SKIP'") suspend fun deleteSkips()
     @Query("DELETE FROM play_events") suspend fun deleteAll()
@@ -341,6 +344,9 @@ interface AiCallLogDao {
 /** 栏目跳过统计（偏好记忆：跳过率高的栏目让位）。 */
 data class CategorySkipStat(val categoryId: String, val skips: Int, val total: Int)
 
+/** 跳过原因统计行（reason 为 SkipReason.name，旧行可能为空）。 */
+data class SkipReasonStat(val reason: String?, val count: Int, val avgPosMs: Float?)
+
 @Dao
 interface PlatformMetricDao {
     @Insert suspend fun insert(item: PlatformMetric): Long
@@ -381,4 +387,8 @@ interface GenerationJobDao {
 
     @Query("DELETE FROM generation_jobs WHERE status NOT IN ('PENDING', 'GENERATING', 'REVIEWING', 'SYNTHESIZING')")
     suspend fun deleteFinished(): Int
+
+    /** 已结束的生成记录只保留最近 :keep 条（启动时调用，第十轮）。 */
+    @Query("DELETE FROM generation_jobs WHERE status NOT IN ('PENDING', 'GENERATING', 'REVIEWING', 'SYNTHESIZING') AND id NOT IN (SELECT id FROM generation_jobs WHERE status NOT IN ('PENDING', 'GENERATING', 'REVIEWING', 'SYNTHESIZING') ORDER BY updatedAt DESC LIMIT :keep)")
+    suspend fun pruneFinished(keep: Int): Int
 }

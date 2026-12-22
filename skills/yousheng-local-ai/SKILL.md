@@ -172,3 +172,18 @@ ddescription: 有声小筑端侧 AI 的选型结论与实测数据：TTS 云端 
 ## 限流、超时与边界命令（2026-12-22 第八轮审计）
 - LlmClient：HTTP 429 / 503 带 `Retry-After`（整数秒或 RFC 1123 日期）时按它等待（封顶 60 s），否则才指数退避；失败文案带「（服务商要求 N s 后再试）」。AI 设置「超时」= 两段数据之间的最长等待（`stallMsFor`，夹到 30–300 s），连接超时 = min(20 s, 超时)。
 - Room v9：play_events(type)、sessions(startedAt)、materials(reviewStatus,deletedAt) 三个索引由 MIGRATION_8_9 建；旧备份恢复走迁移链。
+
+## 音频缓存的查找口径与签名（2026-12-22，第九轮审计）
+
+- 写缓存用的是**引擎解析后的音色**（`synthesizeWith` 里 `voiceFor(it, eng)`：会话音色与引擎家族不符时换成该引擎的音色，例如 晓岚 zv:… + 「只用本地 Suxin-Light」→ 实际写 sx:light）。所有读缓存的地方（findCached / refreshReadyAudio / 库存统计 / 前瞻）必须走 `audioRowsFor(voice)`：先按 `plannedEngineId()` 过滤引擎，`voiceMode == "fixed"` 且同家族时再按音色 id；不要直接 `find(materialId, voiceId)`——此前就是这样永远不命中，前瞻/补货每 30 秒重复合成、云端反复计费。
+- Suxin 家族在 `sameFamilyId` 里单独判等（`VoiceCatalog.familyOf` 把 zv/本地/Suxin 归同族，不能拿来判引擎匹配）。
+- 缓存签名 `audio_cache.sig`（Room v10）= sha256(文本 + 引擎 + 模型版本 + 音色 + duo + 语速 + 停顿倍率 + polySig + PolyphoneFixer.VERSION + AudioPost.VERSION)；`findCached` 发现 sig 不符就删文件删行并打「缓存签名已变，旧音频作废」。升级前旧行 sig 为空，首次用到会作废重合成一次。
+- LRU：`Settings.audioCacheMaxMb`（默认 2 GB，数据管理页可选 1/2/4/8 GB/不限），`trimAudioCache` 按 lastUsedAt 淘汰并保留当前与接下来条目。
+- 排查缓存问题的日志：debug 包 `YS/CACHE 缓存未命中 material= voice= mode= engine= planned= allRows=[...]`；修复正确的标志是「开始播讲」前没有「合成完成」且前瞻日志为「接下来几条都已有音频」。
+
+## 固定本地引擎 Matcha-Baker 与流式 X-ASR 接入生产（2026-12-22）
+
+- `FixedLocalEngines`（engine/tts）统一登记两个固定音色本地引擎：Suxin-Light（id `suxin-light`，音色 `sx:light`「苏心·轻量」）与 Matcha-Baker（id `matcha-baker`，音色 `mt:baker`「抹茶·女声」，固定中文女声，不做克隆，模拟器 rtf 0.05）；`syncAll` 在启动/音色页同步音色表行。`Settings.ttsEngine` 新增 `matcha-baker`；auto 本地顺序 ZipVoice → Matcha → Suxin；固定引擎时 `voiceFor` 把主音色换成它的固定音色（日志「音色与引擎不匹配，已换用 …」），试听（`previewVoice`）同样按 `FixedLocalEngines.spec(settings.ttsEngine)?.voiceId` 取音色。
+- 引擎的冷却/释放/重载与 ZipVoice、Suxin 同一套（`matchaCooldownUntil`、`reloadZipIfIdle`/`releaseEngineIfIdle` 带三实例）；模型缺失时引擎初始化失败 → 冷却 + 底乐垫场，与其它本地引擎一致。
+- ASR：`XAsrEngine`（流式 Zipformer，`Settings.asrModel = auto|paraformer|sensevoice|x-asr`），X-ASR 需先「预加载」（模拟器 loadMs≈5 s）；缺失时按住说话回退 Paraformer/SenseVoice。默认仍 auto（Paraformer 优先）。
+- 下载：`DownloadMirrors` 新增魔搭直连（不经 GitHub，`ModelDownloadCatalog` 按包登记直链）与用户自填镜像前缀（`Settings.mirrorCustom`）；模拟器实测魔搭直连 14.2 MB/s 排第一（开发机走代理，不代表国内裸网），应用内测速自动选最快、失败换源、跨源续传。记录见 docs/testing/模型镜像测速与可用性核验-2026-12-22.md。

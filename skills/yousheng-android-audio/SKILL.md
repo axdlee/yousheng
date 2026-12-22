@@ -97,3 +97,8 @@ description: 有声小筑的 Android 音频实现事实：Media3 MediaSessionSer
 - 合成期间被暂停/接管：音频就绪先不起底乐（先判 PAUSED/TAKEOVER 再 `startBed`），否则 600 ms 内又拉起一层；`rampMusic` 持有 `bedAnimator`，新的先 cancel 旧的。
 - 停播且无在途合成/试听/预合成 → `retireIfIdle()` 退出前台服务，不留常驻通知。
 - 验证手段：`adb shell cmd media_session dispatch pause` / `play`（`KEYCODE_MEDIA_PAUSE` 不走会话）；`AUDIO_BECOMING_NOISY` 是受保护广播，shell 发不了，拔耳机只能真机。
+
+## 闪避时长与接管提醒（2026-12-22，第九轮审计）
+
+- 底乐压低/回升的 ramp 不再写死：`Settings.duckAttackMs`（默认 250）/ `Settings.duckReleaseMs`（默认 600），语音控制页「底乐闪避」两滑杆；日志 `YS/BED … rampMs=N` 应等于设置值。
+- 「我要说话」接管后 `Settings.takeoverRemindSec`（关/30/60/120 秒，默认 60）循环提醒，只改 statusText + publish，不自动恢复播讲（PRD F-19 不抢话）；离开接管态取消 job。
