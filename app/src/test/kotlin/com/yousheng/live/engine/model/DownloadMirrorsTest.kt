@@ -81,9 +81,11 @@ class DownloadMirrorsTest {
             assertEquals("https://my-mirror.example/api/https://github.com/a/b", DownloadMirrors.resolve("https://github.com/a/b", c))
             DownloadMirrors.setCustomPrefix("")
             assertEquals(null, DownloadMirrors.custom())
-            assertEquals("镜像地址要以 https:// 或 http:// 开头，例如 https://gh-proxy.com/", DownloadMirrors.customProblem("gh-proxy.com"))
+            assertEquals("镜像地址要以 https:// 开头，例如 https://gh-proxy.com/", DownloadMirrors.customProblem("gh-proxy.com"))
             assertEquals(null, DownloadMirrors.customProblem(" "))
-            assertEquals(null, DownloadMirrors.customProblem("http://127.0.0.1:8787/"))
+            assertEquals(null, DownloadMirrors.customProblem("https://gh-proxy.com/"))
+            // 下载只走 HTTPS：http 的自填源在下载时会被拒，这里就不放进来（复审修复）
+            assertEquals("镜像地址要以 https:// 开头，例如 https://gh-proxy.com/", DownloadMirrors.customProblem("http://127.0.0.1:8787/"))
         } finally { DownloadMirrors.setCustomPrefix("") }
     }
 

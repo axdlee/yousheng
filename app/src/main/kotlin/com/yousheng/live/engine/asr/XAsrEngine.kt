@@ -36,8 +36,8 @@ class XAsrEngine(context: Context, var numThreads: Int = 2) : AsrEngine {
     override fun recognize(samples: ShortArray, sampleRate: Int): String {
         val rec = recognizer ?: return ""
         val pcm = if (sampleRate == 16000) samples else WavIo.resample(samples, sampleRate, 16000)
+        val stream = rec.createStream()
         return try {
-            val stream = rec.createStream()
             val chunk = 16000 * 480 / 1000
             var i = 0
             while (i < pcm.size) {
@@ -49,12 +49,13 @@ class XAsrEngine(context: Context, var numThreads: Int = 2) : AsrEngine {
             stream.acceptWaveform(FloatArray(16000), 16000)
             stream.inputFinished()
             while (rec.isReady(stream)) rec.decode(stream)
-            val text = rec.getResult(stream).text
-            stream.release()
-            text
+            rec.getResult(stream).text
         } catch (e: Throwable) {
             Log.e(TAG, "[x-asr] 识别失败", e)
             ""
+        } finally {
+            // 中途抛异常也要还回原生流，否则每次失败漏一个流对象
+            runCatching { stream.release() }
         }
     }
 

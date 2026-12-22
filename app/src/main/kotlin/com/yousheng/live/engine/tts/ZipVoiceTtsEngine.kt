@@ -36,6 +36,7 @@ class ZipVoiceTtsEngine(private val context: Context, private val numThreads: In
 
     /** sherpa-onnx 2.0.4 的 OfflineTts 没有 stop()：generate 回调返回 0 表示停止、1 表示继续（与旧 C API 相反）。 */
     @Volatile private var cancelRequested = false
+    private val inflight = InflightGuard()
     @Volatile override var lastFaultAt = 0L
         private set
     @Volatile override var lastFault: String? = null
@@ -69,51 +70,56 @@ class ZipVoiceTtsEngine(private val context: Context, private val numThreads: In
     )
 
     override suspend fun synthesize(text: String, params: TtsParams, target: File): SynthesisResult = withContext(Dispatchers.IO) {
-        val obj = tts ?: throw TtsException("ZipVoice 未加载")
-        // 词典里没有数字、字母、%、℃：sherpa 对 OOV 是无声跳过（第六轮真机回识别实测「2024年他50岁，卖25%」念成「年他岁，卖」）
-        val clean = SpokenText.localize(text).trim()
-        if (clean.isEmpty()) throw TtsException("空文本")
-        val voices = listVoices()
-        // 指定音色不可用（参考文本为空/含英文）时直接报错，不再静默退回别的音色：
-        // 2026-12-21 真机事故——用户克隆了男声，参考文本被判不可用后播讲悄悄换成女声示例，界面却仍显示自己的音色
-        val wanted = voices.firstOrNull { it.speakerId == params.speakerId }
-        if (wanted == null || !voiceUsable(context, wanted.id)) {
-            val name = wanted?.displayName ?: ("#" + params.speakerId)
-            val why = if (wanted == null) "不存在" else if (referenceTextOf(context, wanted).isBlank()) "参考文本为空" else "参考文本含英文"
-            Log.e(TAG, "指定音色不可用，拒绝合成 voice=" + (wanted?.id ?: params.speakerId) + " reason=" + why)
-            throw TtsException("音色「" + name + "」" + why + "，本地引擎用不了；请到音色管理改成中文参考文本，或换一个音色")
-        }
-        val v = wanted
-        cancelRequested = false
-        val t0 = System.nanoTime()
-        val gc = generationConfig(v, params.speed)
-        if ((gc.referenceText ?: "").any { it in 'A'..'Z' || it in 'a'..'z' }) throw TtsException("参考文本含英文：当前模型对英文参考文本会失控（Mac 复现：21 字生成 70 s、内存 3.3 GB），请换成中文语音 + 中文参考文本")
-        // 输出时长保险：中文约 4–5 字/秒，超过「字数×0.4 s + 15 s」视为失控（参考文本与音频不符等），回调返回 0 停止
-        val capSamples = ((clean.length * 0.4 + 15) * SAMPLE_RATE).toLong()
-        var received = 0L
-        try {
-            val audio = obj.generateWithConfigAndCallback(clean, gc) { chunk -> received += chunk.size; if (cancelRequested || received > capSamples) 0 else 1 }
-            if (cancelRequested) throw TtsException("已取消")
-            if (received > capSamples) throw TtsException("输出异常：时长远超文本长度，参考文本可能与参考音频不符")
-            if (audio.samples.isEmpty()) throw TtsException("合成结果为空")
-            val wallMs = (System.nanoTime() - t0) / 1_000_000
-            // ADR 0018：响度一致 + 抑制段内「越说越远」+ 去毛刺 + 底噪门限（替代原先的峰值归一）
-            writeLocalSpeech(target, audio.samples, audio.sampleRate, wallMs).also {
-                lastWallMs = wallMs
-                lastAudioMs = it.durationMs
+        // 取实例与登记在途在同一个守卫里：release() 先把 tts 置空再等在途退出，这里拿不到已 free 的对象
+        inflight.enter {
+            val obj = tts ?: throw TtsException("ZipVoice 未加载")
+            // 词典里没有数字、字母、%、℃：sherpa 对 OOV 是无声跳过（第六轮真机回识别实测「2024年他50岁，卖25%」念成「年他岁，卖」）
+            val clean = SpokenText.localize(text).trim()
+            if (clean.isEmpty()) throw TtsException("空文本")
+            val voices = listVoices()
+            // 指定音色不可用（参考文本为空/含英文）时直接报错，不再静默退回别的音色：
+            // 2026-12-21 真机事故——用户克隆了男声，参考文本被判不可用后播讲悄悄换成女声示例，界面却仍显示自己的音色
+            val wanted = voices.firstOrNull { it.speakerId == params.speakerId }
+            if (wanted == null || !voiceUsable(context, wanted.id)) {
+                val name = wanted?.displayName ?: ("#" + params.speakerId)
+                val why = if (wanted == null) "不存在" else if (referenceTextOf(context, wanted).isBlank()) "参考文本为空" else "参考文本含英文"
+                Log.e(TAG, "指定音色不可用，拒绝合成 voice=" + (wanted?.id ?: params.speakerId) + " reason=" + why)
+                throw TtsException("音色「" + name + "」" + why + "，本地引擎用不了；请到音色管理改成中文参考文本，或换一个音色")
             }
-        } catch (e: TtsException) {
-            throw e
-        } catch (e: Throwable) {
-            lastFaultAt = android.os.SystemClock.elapsedRealtime(); lastFault = e.message?.take(200) ?: e.javaClass.simpleName
-            throw TtsException("ZipVoice 合成失败: " + lastFault, e)
+            val v = wanted
+            cancelRequested = false
+            val t0 = System.nanoTime()
+            val gc = generationConfig(v, params.speed)
+            if ((gc.referenceText ?: "").any { it in 'A'..'Z' || it in 'a'..'z' }) throw TtsException("参考文本含英文：当前模型对英文参考文本会失控（Mac 复现：21 字生成 70 s、内存 3.3 GB），请换成中文语音 + 中文参考文本")
+            // 输出时长保险：中文约 4–5 字/秒，超过「字数×0.4 s + 15 s」视为失控（参考文本与音频不符等），回调返回 0 停止
+            val capSamples = ((clean.length * 0.4 + 15) * SAMPLE_RATE).toLong()
+            var received = 0L
+            try {
+                val audio = obj.generateWithConfigAndCallback(clean, gc) { chunk -> received += chunk.size; if (cancelRequested || received > capSamples) 0 else 1 }
+                if (cancelRequested) throw TtsException("已取消")
+                if (received > capSamples) throw TtsException("输出异常：时长远超文本长度，参考文本可能与参考音频不符")
+                if (audio.samples.isEmpty()) throw TtsException("合成结果为空")
+                val wallMs = (System.nanoTime() - t0) / 1_000_000
+                // ADR 0018：响度一致 + 抑制段内「越说越远」+ 去毛刺 + 底噪门限（替代原先的峰值归一）
+                writeLocalSpeech(target, audio.samples, audio.sampleRate, wallMs).also {
+                    lastWallMs = wallMs
+                    lastAudioMs = it.durationMs
+                }
+            } catch (e: TtsException) {
+                throw e
+            } catch (e: Throwable) {
+                lastFaultAt = android.os.SystemClock.elapsedRealtime(); lastFault = e.message?.take(200) ?: e.javaClass.simpleName
+                throw TtsException("ZipVoice 合成失败: " + lastFault, e)
+            }
         }
     }
 
     override fun cancel() { cancelRequested = true }
 
     override fun release() {
-        tts?.free(); tts = null
+        // 先摘实例（之后的合成直接报「未加载」）、置取消、等在途合成退出原生调用再 free，最多等 3 s
+        val old = inflight.quiesce(RELEASE_WAIT_MS, cancel = { cancelRequested = true }) { val t = tts; tts = null; t }
+        old?.free()
     }
 
     private fun generationConfig(v: TtsVoice, speed: Float): GenerationConfig {
@@ -142,6 +148,8 @@ class ZipVoiceTtsEngine(private val context: Context, private val numThreads: In
          * 均优于 2 步（3.7% / 0.865 / 29/s）；Ace 3 真机约 1.0 倍实时（2 步 0.75、4 步 1.2–1.4）。
          */
         const val DEFAULT_STEPS = 3
+        /** release() 等在途合成退出的上限：ZipVoice 一句 1–2 s，原生 generate 本身只按句取消 */
+        const val RELEASE_WAIT_MS = 3_000L
         /** 参考音频上限：ZipVoice 建议短参考（单说话人 <3 s 最佳，过长会拖慢并劣化），超过部分截断 */
         const val MAX_REF_SECONDS = 12
         private val REQUIRED = listOf("encoder.int8.onnx", "decoder.int8.onnx", "vocos_24khz.onnx", "lexicon.txt", "tokens.txt")
@@ -152,11 +160,13 @@ class ZipVoiceTtsEngine(private val context: Context, private val numThreads: In
         /** 模型目录：内部 files 优先，其次外部私有目录；返回 (目录, 缺失文件) */
         fun modelStatus(context: Context): Pair<File, List<String>> {
             val candidates = listOfNotNull(context.filesDir, context.getExternalFilesDir(null)).map { File(it, "models/" + MODEL_DIR) }
-            val ready = candidates.firstOrNull { d -> d.isDirectory && REQUIRED.all { File(d, it).canRead() } }
+            // 0 字节文件不算就绪（半截下载 / 写盘失败留下的空壳会让引擎加载到一半才炸）
+            fun ok(d: File, it: String) = File(d, it).let { f -> f.isFile && f.length() > 0L }
+            val ready = candidates.firstOrNull { d -> d.isDirectory && REQUIRED.all { ok(d, it) } }
             if (ready != null) return ready to emptyList()
             // 没就绪时报「真实存在的那份」缺什么（此前固定报外部目录，内部只少一个声码器也会列成全缺）
             val d = candidates.firstOrNull { it.isDirectory } ?: candidates.first()
-            return d to REQUIRED.filter { !File(d, it).exists() }
+            return d to REQUIRED.filter { !ok(d, it) }
         }
 
         fun isModelReady(context: Context): Boolean = modelStatus(context).second.isEmpty()
@@ -286,7 +296,10 @@ class ZipVoiceTtsEngine(private val context: Context, private val numThreads: In
             val extra = context.assets.open("tts/lexicon-extra.txt").bufferedReader().readLines()
                 .filter { it.isNotBlank() && !it.startsWith("#") }
             val base = File(dir, "lexicon.txt").readLines()
-            out.writeText((base + extra).joinToString("\n", postfix = "\n"))
+            // 先写临时文件再整体改名：写一半被杀不会留下半截词典（下一句就会按残缺词典合成）
+            val tmp = File(out.parentFile, out.name + ".tmp")
+            tmp.writeText((base + extra).joinToString("\n", postfix = "\n"))
+            if (!tmp.renameTo(out)) { tmp.delete(); throw TtsException("合并词典写入失败: " + out.name) }
             Log.i(TAG, "合并词典 " + base.size + " + " + extra.size + " 条 → " + out.name)
             return out.absolutePath
         }

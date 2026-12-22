@@ -59,7 +59,10 @@ class ModelDownloadManagerTest {
         val models = tmp.newFolder("models"); val work = tmp.newFolder("work")
         val archive = tmp.newFile("matcha.tar.bz2")
         TarArchiveOutputStream(BZip2CompressorOutputStream(archive.outputStream())).use { t ->
-            for ((p, c) in listOf("matcha-icefall-zh-baker/model-steps-3.onnx" to "m", "matcha-icefall-zh-baker/lexicon.txt" to "l", "matcha-icefall-zh-baker/tokens.txt" to "t")) {
+            // 官方归档的文件清单（2026-12-23 核对）：三个规则 fst 与 jieba 词典也在包里，缺了它们导入不能判「就绪」
+            for ((p, c) in listOf("matcha-icefall-zh-baker/model-steps-3.onnx" to "m", "matcha-icefall-zh-baker/lexicon.txt" to "l", "matcha-icefall-zh-baker/tokens.txt" to "t",
+                "matcha-icefall-zh-baker/phone.fst" to "p", "matcha-icefall-zh-baker/date.fst" to "d", "matcha-icefall-zh-baker/number.fst" to "n",
+                "matcha-icefall-zh-baker/dict/jieba.dict.utf8" to "j", "matcha-icefall-zh-baker/dict/hmm_model.utf8" to "h")) {
                 val b = c.toByteArray(); val en = TarArchiveEntry(p).apply { size = b.size.toLong() }; t.putArchiveEntry(en); t.write(b); t.closeArchiveEntry()
             }
         }

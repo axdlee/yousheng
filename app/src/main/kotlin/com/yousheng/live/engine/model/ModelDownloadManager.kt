@@ -238,8 +238,16 @@ object ModelDownloadManager {
                 dst.parentFile?.mkdirs()
                 val part = File(dst.parentFile, dst.name + ".part")
                 archive.copyTo(part, overwrite = true)
-                if (dst.exists()) dst.delete()
-                if (!part.renameTo(dst)) throw IllegalStateException("无法写入 ${dst.name}，请检查存储空间")
+                // 旧文件先改名暂存、新文件到位后再删：rename 失败（存储满 / 文件被占）不能把已经能用的旧文件弄丢
+                val old = File(dst.parentFile, dst.name + ".old")
+                old.delete()
+                val hadOld = dst.exists() && dst.renameTo(old)
+                if (!part.renameTo(dst)) {
+                    part.delete()
+                    if (hadOld) old.renameTo(dst)
+                    throw IllegalStateException("无法写入 ${dst.name}，请检查存储空间")
+                }
+                if (hadOld) old.delete()
             } else {
                 onProgress(Progress(State.VERIFYING, 0, entry.bytes, "正在解包"))
                 val tmp = File(work, entry.id + ".extract").apply { deleteRecursively(); mkdirs() }

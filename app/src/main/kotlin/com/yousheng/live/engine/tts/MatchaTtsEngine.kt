@@ -20,6 +20,7 @@ class MatchaTtsEngine(private val context: Context, private val numThreads: Int 
     override val isPrepared: Boolean get() = tts != null
     /** sherpa-onnx 2.0.4 的 OfflineTts 没有 stop()：generate 回调返回 0 表示停止、1 表示继续 */
     @Volatile private var cancelRequested = false
+    private val inflight = InflightGuard()
     @Volatile override var lastFaultAt = 0L
         private set
     @Volatile override var lastFault: String? = null
@@ -40,28 +41,33 @@ class MatchaTtsEngine(private val context: Context, private val numThreads: Int 
     override fun capabilities() = TtsCapabilities(id, modelVersion, SAMPLE_RATE, 1, supportsSpeed = true)
 
     override suspend fun synthesize(text: String, params: TtsParams, target: File): SynthesisResult = withContext(Dispatchers.IO) {
-        val obj = tts ?: throw TtsException("Matcha-Baker 未加载")
-        // 与 ZipVoice 同理：词典里没有数字字母，OOV 会被静默吞掉
-        val clean = SpokenText.localize(text).trim()
-        if (clean.isEmpty()) throw TtsException("空文本")
-        cancelRequested = false
-        val t0 = System.nanoTime()
-        try {
-            val audio = obj.generateWithCallback(clean, 0, params.speed.coerceIn(0.6f, 1.5f)) { if (cancelRequested) 0 else 1 }
-            if (cancelRequested) throw TtsException("已取消")
-            if (audio.samples.isEmpty()) throw TtsException("合成结果为空")
-            writeLocalSpeech(target, audio.samples, audio.sampleRate, (System.nanoTime() - t0) / 1_000_000)
-        } catch (e: TtsException) {
-            throw e
-        } catch (e: Throwable) {
-            lastFaultAt = android.os.SystemClock.elapsedRealtime(); lastFault = e.message?.take(200) ?: e.javaClass.simpleName
-            throw TtsException("Matcha-Baker 合成失败: " + lastFault, e)
+        // 与 ZipVoice 同理：取实例与登记在途在同一个守卫里，release() 不会 free 到正在生成的对象
+        inflight.enter {
+            val obj = tts ?: throw TtsException("Matcha-Baker 未加载")
+            // 与 ZipVoice 同理：词典里没有数字字母，OOV 会被静默吞掉
+            val clean = SpokenText.localize(text).trim()
+            if (clean.isEmpty()) throw TtsException("空文本")
+            cancelRequested = false
+            val t0 = System.nanoTime()
+            try {
+                val audio = obj.generateWithCallback(clean, 0, params.speed.coerceIn(0.6f, 1.5f)) { if (cancelRequested) 0 else 1 }
+                if (cancelRequested) throw TtsException("已取消")
+                if (audio.samples.isEmpty()) throw TtsException("合成结果为空")
+                writeLocalSpeech(target, audio.samples, audio.sampleRate, (System.nanoTime() - t0) / 1_000_000)
+            } catch (e: TtsException) {
+                throw e
+            } catch (e: Throwable) {
+                lastFaultAt = android.os.SystemClock.elapsedRealtime(); lastFault = e.message?.take(200) ?: e.javaClass.simpleName
+                throw TtsException("Matcha-Baker 合成失败: " + lastFault, e)
+            }
         }
     }
 
     override fun cancel() { cancelRequested = true }
     override fun release() {
-        tts?.free(); tts = null
+        // 先摘实例、置取消、等在途合成退出原生调用再 free，最多等 3 s（与 ZipVoice 相同）
+        val old = inflight.quiesce(RELEASE_WAIT_MS, cancel = { cancelRequested = true }) { val t = tts; tts = null; t }
+        old?.free()
     }
 
     companion object {
@@ -71,6 +77,7 @@ class MatchaTtsEngine(private val context: Context, private val numThreads: Int 
         const val VOICE_NAME = "抹茶·女声"
         const val SAMPLE_RATE = 22050
         const val DEFAULT_THREADS = 4
+        const val RELEASE_WAIT_MS = 3_000L
         private const val TAG = "YS/TTS"
 
         fun modelStatus(context: Context) = ModelStore.poc09Status(context, ModelStore.Poc09Model.MATCHA)

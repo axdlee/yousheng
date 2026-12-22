@@ -411,9 +411,11 @@ class PlaybackService : MediaSessionService() {
         engine = null
         fun releaseAll() = engines.forEach { runCatching { it?.release() } }
         if (onDemand.get() + bgDemand.get() > 0) {
-            // 服务已销毁，不能卡主线程：最多等 3 s（引擎单次合成的收尾远小于此）
+            // 服务已销毁，不能卡主线程：先让各引擎停掉当前合成（回调返回 0 / 帧循环抛取消），最多等 10 s；
+            // ZipVoice / Matcha 的 release 自己还会再等在途 3 s（InflightGuard），MOSS 一次长稿分块可达十几秒，所以要放宽
+            engines.forEach { runCatching { it?.cancel() } }
             Thread {
-                val deadline = android.os.SystemClock.elapsedRealtime() + 3_000
+                val deadline = android.os.SystemClock.elapsedRealtime() + 10_000
                 while (onDemand.get() + bgDemand.get() > 0 && android.os.SystemClock.elapsedRealtime() < deadline) {
                     try { Thread.sleep(50) } catch (_: InterruptedException) { return@Thread }
                 }
@@ -1125,13 +1127,23 @@ class PlaybackService : MediaSessionService() {
     private suspend fun voiceRejectReason(v: VoiceProfile): String? {
         val cur = voice?.displayName ?: "当前音色"
         val cloud = v.id.startsWith(CloudTtsEngine.VOICE_ID_PREFIX)
+        // 模型就绪与参考文本检查都要读盘：放 IO 线程（debug StrictMode 基线：主线程不碰磁盘）
+        val (fixedReady, zipReady, zipUsable) = withContext(Dispatchers.IO) {
+            Triple(
+                FixedLocalEngines.spec(v.engineId)?.let { FixedLocalEngines.isReady(applicationContext, it.id) },
+                ZipVoiceTtsEngine.isModelReady(applicationContext),
+                ZipVoiceTtsEngine.voiceUsable(applicationContext, v.id),
+            )
+        }
         return when {
             v.disabled -> "「" + v.displayName + "」已禁用：到「音色管理」点「启用」后再选（现在继续用「" + cur + "」）"
             com.yousheng.live.core.data.isLegacyVoiceId(v.id) -> "「" + v.displayName + "」来自已停用的引擎，用不了了，请换一个音色"
+            // 设置里固定了本地引擎时只有它的音色能播（voiceFor 会换成固定音色，回执却写「已切换」）：提示先改回自动
+            FixedLocalEngines.spec(settings.ttsEngine)?.let { s -> !s.isVoice(v.id) } == true -> "当前只用「" + FixedLocalEngines.spec(settings.ttsEngine)!!.label + "」，用不了「" + v.displayName + "」：到「语音控制」把播讲引擎改回「自动」后再选它（现在继续用「" + cur + "」）"
             cloud && cloudCfg?.isConfigured != true -> "「" + v.displayName + "」是云端音色：先到「AI 设置」或「音色管理」填好硅基流动 API Key 再选它（现在继续用「" + cur + "」）"
-            !cloud && FixedLocalEngines.spec(v.engineId)?.let { !FixedLocalEngines.isReady(applicationContext, it.id) } == true -> FixedLocalEngines.spec(v.engineId)!!.label + " 模型缺失，本地音色暂时用不了（现在继续用「" + cur + "」）"
-            !cloud && !FixedLocalEngines.isFixed(v.engineId) && !ZipVoiceTtsEngine.isModelReady(applicationContext) -> "本地模型缺失，本地音色暂时用不了：把 zipvoice-distill-int8 放进 models 目录（现在继续用「" + cur + "」）"
-            !cloud && !FixedLocalEngines.isFixed(v.engineId) && !ZipVoiceTtsEngine.voiceUsable(applicationContext, v.id) -> "「" + v.displayName + "」的参考文本为空或含英文，本地引擎用不了：到「音色管理」改成中文参考文本，或先选别的音色（现在继续用「" + cur + "」）"
+            !cloud && fixedReady == false -> FixedLocalEngines.spec(v.engineId)!!.label + " 模型缺失，本地音色暂时用不了（现在继续用「" + cur + "」）"
+            !cloud && !FixedLocalEngines.isFixed(v.engineId) && !zipReady -> "本地模型缺失，本地音色暂时用不了：把 zipvoice-distill-int8 放进 models 目录（现在继续用「" + cur + "」）"
+            !cloud && !FixedLocalEngines.isFixed(v.engineId) && !zipUsable -> "「" + v.displayName + "」的参考文本为空或含英文，本地引擎用不了：到「音色管理」改成中文参考文本，或先选别的音色（现在继续用「" + cur + "」）"
             else -> null
         }
     }
@@ -1301,6 +1313,8 @@ class PlaybackService : MediaSessionService() {
                 pe.synthesize(spoken(part.text), TtsParams(roleVoice.speakerId, ((if (duo != null && roleVoice.id == duo.id) roleVoice.speed else 1f) * part.speedScale).coerceIn(0.6f, 1.5f), emotion = pp.first, instruction = pp.second), tmp)
             } catch (e: com.yousheng.live.engine.tts.TtsException) {
                 if (e.message != "已取消") Log.e(TAG, "合成失败 " + mat.title + ": " + e.message); null
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e   // 协程取消（MOSS 帧循环按 isActive 抛出）不是引擎故障，不能记冷却
             } catch (e: Exception) {
                 Log.e(TAG, "合成失败 " + mat.title + ": " + e); null
             }
@@ -1496,7 +1510,7 @@ class PlaybackService : MediaSessionService() {
     private suspend fun suxinEngineLocked(): TtsEngine? {
         if (nowMs() < suxinCooldownUntil) return null
         suxinInst?.takeIf { it.isPrepared }?.let { engine = it; return it }
-        val (dir, missing) = SuxinLightTtsEngine.modelStatus(applicationContext)
+        val (dir, missing) = withContext(Dispatchers.IO) { SuxinLightTtsEngine.modelStatus(applicationContext) }   // 读盘放 IO：这把锁常在主线程拿
         if (missing.isNotEmpty()) {
             log("TTS", "Suxin-Light 模型缺失", mapOf("dir" to dir.absolutePath, "missing" to missing))
             return null
@@ -1527,7 +1541,7 @@ class PlaybackService : MediaSessionService() {
     private suspend fun matchaEngineLocked(): TtsEngine? {
         if (nowMs() < matchaCooldownUntil) return null
         matchaInst?.takeIf { it.isPrepared }?.let { engine = it; return it }
-        val st = MatchaTtsEngine.modelStatus(applicationContext)
+        val st = withContext(Dispatchers.IO) { MatchaTtsEngine.modelStatus(applicationContext) }
         if (!st.ready) {
             log("TTS", "Matcha-Baker 模型缺失", mapOf("dir" to st.dir.absolutePath, "missing" to st.missing))
             return null
@@ -1558,7 +1572,7 @@ class PlaybackService : MediaSessionService() {
     private suspend fun mossEngineLocked(): TtsEngine? {
         if (nowMs() < mossCooldownUntil) return null
         mossInst?.takeIf { it.isPrepared }?.let { engine = it; return it }
-        val st = MossTtsEngine.modelStatus(applicationContext)
+        val st = withContext(Dispatchers.IO) { MossTtsEngine.modelStatus(applicationContext) }
         if (!st.ready) {
             log("TTS", "MOSS-TTS-Nano 模型缺失", mapOf("dir" to st.dir.absolutePath, "missing" to st.missing))
             return null
@@ -1588,7 +1602,7 @@ class PlaybackService : MediaSessionService() {
     private suspend fun zipEngineLocked(): TtsEngine? {
         if (nowMs() < zipCooldownUntil) return null
         zipInst?.takeIf { it.isPrepared }?.let { engine = it; return it }
-        val (dir, missing) = ZipVoiceTtsEngine.modelStatus(applicationContext)
+        val (dir, missing) = withContext(Dispatchers.IO) { ZipVoiceTtsEngine.modelStatus(applicationContext) }
         if (missing.isNotEmpty()) {
             if (!zipFailLogged) { log("TTS", "ZipVoice 模型缺失", mapOf("dir" to dir.absolutePath, "missing" to missing)); zipFailLogged = true }
             return null
@@ -2347,9 +2361,12 @@ class PlaybackService : MediaSessionService() {
             val pv = eng.listVoices().firstOrNull { it.id == pv0.id }?.let { fv -> pv0.copy(speakerId = fv.speakerId) } ?: pv0
             val pp = partParams(v)
             var err = "试听合成失败，请看运行诊断日志"
+            // 试听合成同样计入在途：空闲释放 / 线程步数重载都按 onDemand 判定，不计入会在生成中 free 原生模型（复审修复）
+            previewing.set(true); onDemand.incrementAndGet()
             val r = try { eng.synthesize(spoken(text.trim()), TtsParams(pv.speakerId, 1f, emotion = pp.first, instruction = pp.second), out) }
             catch (e: com.yousheng.live.engine.tts.TtsException) { Log.e(TAG, "试听合成失败: " + e); err = e.message ?: err; null }
             catch (e: Exception) { Log.e(TAG, "试听合成失败: " + e); null }
+            finally { onDemand.decrementAndGet(); previewing.set(false) }
                 ?: run { if (resumeAfter) scope.launch { resume() }; return CommandStatus.FAILED to err }
             previewPlayer?.release()
             previewPlayer = ExoPlayer.Builder(applicationContext).build().also { ep ->

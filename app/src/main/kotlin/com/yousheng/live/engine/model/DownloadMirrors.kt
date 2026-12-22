@@ -43,13 +43,11 @@ object DownloadMirrors {
 
     fun setCustomPrefix(raw: String?) { customPrefix = raw?.trim().orEmpty() }
 
-    /** 自填前缀 → 镜像；为空或不是 http(s):// 开头返回 null */
+    /** 自填前缀 → 镜像；为空或不是 https:// 开头返回 null（download() 只走 HTTPS，http 的源放进来也会在下载时被拒） */
     fun parseCustom(raw: String): Mirror? {
         val s = raw.trim()
         if (s.isEmpty()) return null
-        val https = s.startsWith("https://", ignoreCase = true)
-        val http = s.startsWith("http://", ignoreCase = true)
-        if (!https && !http) return null
+        if (!s.startsWith("https://", ignoreCase = true)) return null
         val host = s.substringAfter("://").substringBefore('/')
         if (host.isEmpty() || host.contains(' ')) return null
         return Mirror(CUSTOM, "自定义镜像", host, if (s.endsWith('/')) s else s + "/")
@@ -58,7 +56,7 @@ object DownloadMirrors {
     /** 页面即时校验：合法或留空返回 null，否则返回原因 */
     fun customProblem(raw: String): String? = when {
         raw.isBlank() -> null
-        parseCustom(raw) == null -> "镜像地址要以 https:// 或 http:// 开头，例如 https://gh-proxy.com/"
+        parseCustom(raw) == null -> "镜像地址要以 https:// 开头，例如 https://gh-proxy.com/"
         else -> null
     }
 
@@ -102,8 +100,10 @@ object DownloadMirrors {
      * [altUrl] 是样本条目在魔搭的直链（有才测），魔搭和镜像一起排名，自动模式才会真的选到最快的那个。
      */
     suspend fun speedTest(sampleUrl: String, bytes: Int = 1024 * 1024, connectMs: Int = 5_000, readMs: Int = 6_000, altUrl: String? = null): List<Probe> = coroutineScope {
-        // 样本地址按各前缀镜像去拉；魔搭不是前缀镜像，只测它自己的直链
-        (all.filter { it.id != MODELSCOPE_ID }.map { m -> async(Dispatchers.IO) { probe(sampleUrl, m, bytes, connectMs, readMs) } } +
+        // 样本地址按各前缀镜像去拉；魔搭不是前缀镜像，只测它自己的直链。
+        // 样本不是 GitHub 地址时镜像改写不了（resolve 原样返回）：8 个镜像探同一个 URL 只是白耗流量还把排名变成噪声，只测官方
+        (all.filter { it.id != MODELSCOPE_ID && (it.id == OFFICIAL.id || resolve(sampleUrl, it) != sampleUrl) }
+            .map { m -> async(Dispatchers.IO) { probe(sampleUrl, m, bytes, connectMs, readMs) } } +
             listOfNotNull(altUrl?.let { a -> async(Dispatchers.IO) { probe(a, MODELSCOPE, bytes, connectMs, readMs) } })).awaitAll()
             .sortedWith(compareByDescending<Probe> { it.ok }.thenByDescending { it.bytesPerSec })
     }

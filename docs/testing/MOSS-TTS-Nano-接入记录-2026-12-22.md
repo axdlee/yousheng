@@ -51,6 +51,14 @@
 - 采用：**分窗解码**（`MossTtsEngine.decodeAudio`）：每窗 25 帧（2 s）带 16 帧左侧上下文送 decode_full，解完丢掉上下文段再拼接。Mac 上用设备真实码（57 帧，`Log.v YS/TTS codes[...]` 留痕）对比整块解码：波形相关 0.98，窗边样本跳变低于信号自身 p99.9；342 帧（真实码重复 6 倍）相关 0.95、0.8 s 解完（整块 19 s）。A/B 样本在 `docs/testing/evidence/2026-12-22/moss-codec-ab/`（`junhao-full.wav` / `junhao-win25-ctx8.wav` / `junhao-stream-step8.wav` / `junhao-x6-*.wav` / `junhao-145chars-device-windowed.wav`）。
 - 复验（模拟器，上下文 16 帧）：同一句 145 字试听 `rtf=0.67`、36.08 s 音频、峰值 PSS 1.82 GB（模型约 1.5 GB + 声码器约 0.3 GB）、无崩溃；设备产出的 WAV 窗边跳变 max 0.13 ≈ 信号 p99.9（0.127）、均值 0.017，100 ms 窗有声占比 0.61。
 
+### 复审修复（2026-12-23，四路只读复审后逐条读码核实）
+
+- 生命周期：`previewVoice` 合成此前不计入 `onDemand` / `previewing`，试听生成中改线程/步数或空闲释放会 free 正在用的原生模型 → 与素材试听同样置位、结束减计数；`onDestroy` 先 `cancel()` 各引擎再等在途（上限 3 s → 10 s，MOSS 一次分块可达十几秒）；ZipVoice / Matcha 新增 `InflightGuard`（合成先登记再取实例，release 先摘实例、等在途 ≤3 s 再 free，`InflightGuardTest`）。
+- MOSS：实例读取与分块循环都在 `nativeLock` 内、`release()` 全程持锁（此前锁外清字段，等锁的那一路可能拿已 close 的 handle）；帧循环没有挂起点，协程取消改为按 `isActive` 每步检查抛 `CancellationException`（服务侧 `synthPart` 对取消原样上抛、不记冷却）；码序列留痕默认关闭（`Log.isLoggable`，需要时 `adb shell setprop log.tag.YS/TTS VERBOSE`）；分窗裁剪按每窗样本数算（不再套首窗的每帧样本数）；各码本尺寸不一致直接抛错。
+- 引擎状态：ZipVoice `modelStatus` 0 字节不算就绪；合并词典先写 `.tmp` 再改名；Suxin `modelStatus` 改双根（内部 files 优先，其次 adb push 的外部私有目录——此前只查内部，推好的模型被报全缺）；X-ASR `recognize` 的流在 `finally` 释放；四个引擎获取函数与音色拒绝原因里的读盘挪到 IO（StrictMode）；固定本地引擎时选别家音色会被拒绝并提示改回「自动」（此前回执「已切换」但实际换成固定音色）。
+- 模型分发：Matcha 包必需文件补 `phone/date/number.fst` 与 `dict/jieba.dict.utf8`、`dict/hmm_model.utf8`（缺了日期数字读错，但此前导入照样判「就绪」）；zip 导入解压总量上限 3 GB；单文件安装先 `.old` 暂存旧文件、rename 失败恢复（此前先删旧文件，失败即丢）；自填镜像只收 https（提示文案同步）；测速只探能改写样本地址的镜像（HF 样本此前 8 个镜像探同一个 URL）。
+- 不改：Range 续传无 If-Range/ETag（跨镜像 ETag 不同反而整段重下，SHA-256 兜底）、`MossTextSplitter` 单块返回归一化文本（与官方 onnx_tts_runtime.py:435 一致）、`plannedEngineId` 全不可用时回退第一个引擎（缓存行按它过滤是对的）。
+
 ## 四、风险与口径
 
 - 包体与流量：683 MB 只能按需下载，不进 APK；release 仍只内置 ZipVoice + Paraformer（ADR 0016）。首次使用要等下载 + 校验 SHA-256。
@@ -61,5 +69,5 @@
 ## 五、遗留
 
 - 试听 rtf、续传、145 字长稿（分窗声码器）已补（见三）；仍待补：音色管理 18 个 `moss:` 行的 UI 核对、分窗声码器与整块解码的主观音质盲听（A/B 样本已放 evidence，Mac 上相关 0.98 但没用人耳听过）、并发合成的压测（单路已稳；多路排队期间曾被 lmkd 杀，修内存后没重跑）、Ace 3 真机 rtf 与 PSS。
-- 引擎模型状态 / 试听路径里 `mossEngineLocked` 在主线程做磁盘检查（StrictMode penaltyLog，与 ZipVoice / Suxin / Matcha 的 `modelStatus` 同模式），只记录未改。
+- 主线程读盘：四个引擎获取函数与音色拒绝原因里的 `modelStatus` 已挪到 IO（见「复审修复」）；`unavailableReason()` / `publish()` 里的 `modelStatus` 读盘是旧代码，仍未改。
 - `tools/tts-eval/model-audit.py` 尚未支持 MOSS（目前只跑 ZipVoice / Matcha），音质/CER 自动对比待加。

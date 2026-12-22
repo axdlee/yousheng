@@ -13,7 +13,10 @@ import com.yousheng.live.engine.tts.TtsException
 import com.yousheng.live.engine.tts.TtsParams
 import com.yousheng.live.engine.tts.TtsVoice
 import com.yousheng.live.engine.tts.writeLocalSpeech
+import kotlin.coroutines.coroutineContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.min
@@ -78,23 +81,26 @@ class MossTtsEngine(private val context: Context, private val numThreads: Int = 
     override fun capabilities() = TtsCapabilities(id, modelVersion, SAMPLE_RATE, voices.size, supportsSpeed = false)
 
     override suspend fun synthesize(text: String, params: TtsParams, target: File): SynthesisResult = withContext(Dispatchers.IO) {
-        val g = graph
-        val tk = tokenizer
-        val m = manifest
-        if (g == 0L || tk == null || m == null) throw TtsException("MOSS-TTS-Nano 未加载")
         // 分词器本身认识数字与字母，只做清洗不做中文数字改写
         val clean = SpokenText.clean(text).trim()
         if (clean.isEmpty()) throw TtsException("空文本")
-        val voice = voices.getOrNull(params.speakerId) ?: voices.firstOrNull() ?: throw TtsException("没有可用的内置音色")
+        // 帧循环里没有挂起点：协程取消只能靠 isActive 每步检查，抛 CancellationException 原样上抛（不算引擎故障）
+        val job = coroutineContext[Job]
         cancelRequested = false
         val t0 = SystemClock.elapsedRealtime()
         try {
-            val splitter = MossTextSplitter({ tk.encodeIds(it).size })
-            val chunks = splitter.split(clean)
             val parts = synchronized(nativeLock) {
+                // handle 的读取与分块循环都在原生锁内：release() 也在锁内清字段并 close，锁外读到的 handle 可能已被释放
+                val g = graph
+                val tk = tokenizer
+                val m = manifest
+                if (g == 0L || tk == null || m == null) throw TtsException("MOSS-TTS-Nano 未加载")
+                val voice = voices.getOrNull(params.speakerId) ?: voices.firstOrNull() ?: throw TtsException("没有可用的内置音色")
+                val splitter = MossTextSplitter({ tk.encodeIds(it).size })
+                val chunks = splitter.split(clean)
                 val acc = ArrayList<FloatArray>()
                 for ((ci, chunk) in chunks.withIndex()) {
-                    val pcm = synthesizeChunk(g, tk, m, voice, chunk)
+                    val pcm = synthesizeChunk(g, tk, m, voice, chunk) { job?.isActive != false }
                     if (pcm.isNotEmpty()) acc += pcm
                     // 块间停顿按官方口径补静音，交给后处理统一压底噪
                     if (ci < chunks.lastIndex) acc += FloatArray((splitter.pauseSeconds(chunk) * SAMPLE_RATE).toInt())
@@ -107,6 +113,8 @@ class MossTtsEngine(private val context: Context, private val numThreads: Int = 
             var offset = 0
             for (p in parts) { p.copyInto(pcm, offset); offset += p.size }
             writeLocalSpeech(target, pcm, SAMPLE_RATE, SystemClock.elapsedRealtime() - t0)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: TtsException) {
             throw e
         } catch (e: Throwable) {
@@ -117,7 +125,7 @@ class MossTtsEngine(private val context: Context, private val numThreads: Int = 
     }
 
     /** 一段（≤75 token）文本 → 48 kHz 单声道 PCM */
-    private fun synthesizeChunk(g: Long, tk: MossTokenizer, m: MossManifest, voice: MossManifest.BuiltinVoice, chunk: String): FloatArray {
+    private fun synthesizeChunk(g: Long, tk: MossTokenizer, m: MossManifest, voice: MossManifest.BuiltinVoice, chunk: String, active: () -> Boolean): FloatArray {
         val cfg = m.ttsConfig
         val rowWidth = cfg.nVq + 1
         val textIds = tk.encodeIds(chunk)
@@ -152,14 +160,17 @@ class MossTtsEngine(private val context: Context, private val numThreads: Int = 
         val passThrough = IntArray(decodeIn.size) { if (it < 2) -1 else it - 1 }
         val inTypes = IntArray(decodeIn.size) { if (it < 2) OrtGraphNative.INT32 else OrtGraphNative.FLOAT }
         val inShapes = Array(decodeIn.size) { if (it == 0) intArrayOf(1, 1, rowWidth) else if (it == 1) intArrayOf(1) else IntArray(0) }
-        val codebook = cfg.audioCodebookSizes.firstOrNull() ?: 1024
+        // 各码本尺寸不一致时采样出的码会按错误的词表偏移被 mask；官方包是统一的，留一道闸
+        val sizes = cfg.audioCodebookSizes
+        if (sizes.any { it != sizes.first() }) throw TtsException("MOSS 码本尺寸不一致: " + sizes.joinToString(","))
+        val codebook = sizes.firstOrNull() ?: 1024
         val seen = Array(cfg.nVq) { BooleanArray(codebook) }
         // 种子固定：同一文本同一音色得到同一份音频，缓存才可靠
         val random = java.util.Random((chunk.hashCode().toLong() shl 32) xor voice.voice.hashCode().toLong())
         val frames = ArrayList<IntArray>()
         var pastLength = seq
         for (step in 0 until m.generationDefaults.maxNewFrames) {
-            if (cancelRequested) throw TtsException("已取消")
+            if (cancelRequested || !active()) throw CancellationException("已取消")
             val seenMask = IntArray(cfg.nVq * codebook)
             for (q in 0 until cfg.nVq) {
                 val base = q * codebook
@@ -184,9 +195,12 @@ class MossTtsEngine(private val context: Context, private val numThreads: Int = 
         }
         if (frames.isEmpty()) return FloatArray(0)
         // 码序列留痕：Mac 端离线复算声码器（对比整块 / 分窗 / 流式解码）时直接用它
-        Log.v(TAG, "frames=" + frames.size)
-        // logcat 单行上限约 4 KB，每 40 帧一行
-        frames.chunked(40).forEachIndexed { i, part -> Log.v(TAG, "codes[$i]=" + part.joinToString(";") { it.joinToString(",") }) }
+        // 留痕量不小（每块约 10 行 × 2.6 KB），默认不打印：需要时 adb shell setprop log.tag.YS/TTS VERBOSE
+        if (Log.isLoggable(TAG, Log.VERBOSE)) {
+            Log.v(TAG, "frames=" + frames.size)
+            // logcat 单行上限约 4 KB，每 40 帧一行
+            frames.chunked(40).forEachIndexed { i, part -> Log.v(TAG, "codes[$i]=" + part.joinToString(";") { it.joinToString(",") }) }
+        }
         return decodeAudio(g, frames, cfg.nVq)
     }
 
@@ -199,15 +213,14 @@ class MossTtsEngine(private val context: Context, private val numThreads: Int = 
         val n = frames.size
         if (n <= CODEC_WINDOW + CODEC_CONTEXT) return decodeAudioOnce(g, frames, 0, n, nVq)
         val parts = ArrayList<FloatArray>()
-        var perFrame = 0
         var pos = 0
         while (pos < n) {
             val end = minOf(n, pos + CODEC_WINDOW)
             val begin = maxOf(0, pos - CODEC_CONTEXT)
-            var pcm = decodeAudioOnce(g, frames, begin, end, nVq)
-            if (perFrame == 0) perFrame = if (end > begin) pcm.size / (end - begin) else 0
-            if (pos > begin && perFrame > 0) pcm = pcm.copyOfRange(min(pcm.size, (pos - begin) * perFrame), pcm.size)
-            parts += pcm
+            val pcm = decodeAudioOnce(g, frames, begin, end, nVq)
+            // 每窗按自己的样本数裁掉左侧上下文段（声码器输出长度对窗长不是严格线性，首窗的每帧样本数不能套到后面）
+            val drop = if (pos > begin && end > begin) (pcm.size.toLong() * (pos - begin) / (end - begin)).toInt().coerceIn(0, pcm.size) else 0
+            parts += if (drop > 0) pcm.copyOfRange(drop, pcm.size) else pcm
             pos = end
         }
         val total = parts.sumOf { it.size }
@@ -263,13 +276,16 @@ class MossTtsEngine(private val context: Context, private val numThreads: Int = 
     override fun cancel() { cancelRequested = true }
 
     override fun release() {
-        val g = graph
-        graph = 0
-        tokenizer = null
-        manifest = null
-        meta = null
-        voices = emptyList()
-        synchronized(nativeLock) { if (g != 0L) runCatching { OrtGraphNative.close(g) } }
+        // 全程在原生锁内：合成在锁内读 handle，锁外清字段会让等锁的那一路拿着已 close 的 handle 进原生
+        synchronized(nativeLock) {
+            val g = graph
+            graph = 0
+            tokenizer = null
+            manifest = null
+            meta = null
+            voices = emptyList()
+            if (g != 0L) runCatching { OrtGraphNative.close(g) }
+        }
     }
 
     class Status(val ready: Boolean, val missing: List<String>, val dir: File)

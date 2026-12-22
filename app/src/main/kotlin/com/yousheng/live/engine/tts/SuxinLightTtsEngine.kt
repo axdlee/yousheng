@@ -2,6 +2,7 @@ package com.yousheng.live.engine.tts
 
 import android.content.Context
 import android.util.Log
+import com.yousheng.live.engine.model.ModelStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -110,7 +111,11 @@ class SuxinLightTtsEngine(private val context: Context, private val numThreads: 
         private val REQUIRED = listOf(MODEL_FILE, "tokens.txt", "lexicon.txt")
 
         fun modelStatus(context: Context): Pair<File, List<String>> {
-            val dir = File(context.filesDir, "models/$MODEL_DIR")
+            // 与 ZipVoice 同口径：内部 files/ 优先，其次 adb push 推到的外部私有目录（只查内部会把推好的模型报成全缺）
+            val candidates = ModelStore.modelRoots(context).map { File(it, "models/$MODEL_DIR") }
+            val ready = candidates.firstOrNull { d -> d.isDirectory && REQUIRED.all { File(d, it).length() > 0L } }
+            if (ready != null) return ready to emptyList()
+            val dir = candidates.firstOrNull { it.isDirectory } ?: candidates.first()
             return dir to REQUIRED.filter { File(dir, it).length() == 0L }
         }
 

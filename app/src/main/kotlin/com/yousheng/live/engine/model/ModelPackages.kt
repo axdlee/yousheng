@@ -42,10 +42,15 @@ object ModelPackages {
     /**
      * Matcha-Baker（生产备用引擎，固定中文女声）。官方归档不带 22 kHz 声码器，vocos-22khz-univ.onnx 要单独下载；探针 ModelStore.poc09Config 从 poc09 根（与 matcha 目录平级）读它，
      * 所以必需文件写成 ../vocos-22khz-univ.onnx —— 与探针的既有布局一致，不改已冻结的探针代码。
+     * poc09Config 还用 ruleFsts（phone/date/number.fst）与 dictDir（jieba 分词）：缺了它们「张三 2024 年 3 月」这类文本会读错，
+     * 目录不能直接进 required（missingIn 只认文件），所以登记 dict 里的两个必需词典文件。
      */
     val MATCHA = ModelPackage(
         "matcha-baker", "本地 TTS 备用 · Matcha-Baker 中文女声", ModelStore.POC09_DIR.removePrefix("models/") + "/matcha-icefall-zh-baker",
-        listOf("model-steps-3.onnx", "lexicon.txt", "tokens.txt", "../vocos-22khz-univ.onnx"),
+        listOf(
+            "model-steps-3.onnx", "lexicon.txt", "tokens.txt", "../vocos-22khz-univ.onnx",
+            "phone.fst", "date.fst", "number.fst", "dict/jieba.dict.utf8", "dict/hmm_model.utf8",
+        ),
     )
     /** X-ASR（生产可选识别模型，流式）：中英 Zipformer，encoder/decoder/joiner 三个 onnx + tokens */
     val XASR = ModelPackage(
@@ -96,7 +101,10 @@ object ModelImporter {
      * 纯 JVM 核心，便于单测。modelsRoot 即 files/models，cacheRoot 放解压临时目录（用完即删）。
      * 文件先写 .part 再 rename：引擎可能正 mmap 着旧模型，原地截断重写会让运行中的推理读到脏数据。
      */
-    fun importTo(modelsRoot: File, cacheRoot: File, input: InputStream, name: String, pkg: ModelPackage?): Result {
+    /** 解压总量上限：最大的包解压后也不到 200 MB，超出的只能是坏包或 zip 炸弹（解压会把缓存盘写满） */
+    private const val MAX_UNPACK_BYTES = 3L shl 30
+
+    fun importTo(modelsRoot: File, cacheRoot: File, input: InputStream, name: String, pkg: ModelPackage?, maxUnpackBytes: Long = MAX_UNPACK_BYTES): Result {
         if (!name.lowercase().endsWith(".zip")) {
             val p = pkg ?: throw ImportException("单个文件要指定放进哪个模型包；推荐直接导入整个模型目录的 zip")
             val dst = File(modelsRoot, p.dirName).apply { mkdirs() }
@@ -108,7 +116,7 @@ object ModelImporter {
         val tmp = File(cacheRoot, System.nanoTime().toString()).apply { mkdirs() }
         var dstDir: File? = null
         val result = try {
-            val entries = unzip(input, tmp)
+            val entries = unzip(input, tmp, maxUnpackBytes)
             if (entries.isEmpty()) throw ImportException("压缩包里没有文件")
             val target = pkg ?: detect(entries, tmp) ?: throw ImportException(
                 "认不出这个压缩包：zip 里的顶层目录名需要是 " + ModelPackages.all.joinToString(" / ") { it.dirName } + " 之一，或直接在根目录放齐模型文件",
@@ -149,10 +157,11 @@ object ModelImporter {
         return Result(pkg, dst, pkg.missingIn(dst), n, bytes)
     }
 
-    /** 解压；拒绝绝对路径与 ..（zip-slip），目录条目跳过。返回写出的相对路径。 */
-    private fun unzip(input: InputStream, into: File): List<String> {
+    /** 解压；拒绝绝对路径与 ..（zip-slip），目录条目跳过，累计写出超过 [maxBytes] 即停。返回写出的相对路径。 */
+    private fun unzip(input: InputStream, into: File, maxBytes: Long): List<String> {
         val root = into.canonicalPath
         val written = mutableListOf<String>()
+        var total = 0L
         ZipInputStream(input.buffered()).use { zip ->
             while (true) {
                 val e = zip.nextEntry ?: break
@@ -162,7 +171,16 @@ object ModelImporter {
                     val f = File(into, rel)
                     if (f.canonicalPath.startsWith(root)) {
                         f.parentFile?.mkdirs()
-                        f.outputStream().use { zip.copyTo(it) }
+                        f.outputStream().use { out ->
+                            val buf = ByteArray(64 * 1024)
+                            while (true) {
+                                val n = zip.read(buf)
+                                if (n < 0) break
+                                total += n
+                                if (total > maxBytes) throw ImportException("压缩包解压后超过上限，不是模型包")
+                                out.write(buf, 0, n)
+                            }
+                        }
                         written += rel
                     }
                 }

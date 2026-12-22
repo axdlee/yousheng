@@ -85,6 +85,27 @@ class ModelImporterTest {
         }
     }
 
+    @Test fun 解压总量超过上限即停且清掉临时目录() {
+        try {
+            ModelImporter.importTo(tmp.newFolder("models"), tmp.newFolder("cache"),
+                ByteArrayInputStream(zip("zipvoice-distill-int8/encoder.int8.onnx" to 10, "zipvoice-distill-int8/tokens.txt" to 10)), "m.zip", null, maxUnpackBytes = 15)
+            fail("应当抛 ImportException")
+        } catch (e: ModelImporter.ImportException) {
+            assertTrue(e.message!!.contains("上限"))
+        }
+        assertEquals(0, File(tmp.root, "cache").listFiles()?.size ?: 0)
+    }
+
+    @Test fun Matcha包缺规则fst或分词词典时报告缺失() {
+        val d = tmp.newFolder("matcha")
+        ModelPackages.MATCHA.required.forEach { f -> File(d, f).also { it.parentFile?.mkdirs() }.writeText("x") }
+        assertTrue(ModelPackages.MATCHA.missingIn(d).isEmpty())
+        // 0 字节的规则 fst 与只剩空目录的分词词典都算缺（目录本身不能进 required）
+        File(d, "date.fst").writeText("")
+        File(d, "dict/hmm_model.utf8").delete()
+        assertEquals(listOf("date.fst", "dict/hmm_model.utf8"), ModelPackages.MATCHA.missingIn(d))
+    }
+
     @Test fun 单个文件导入要指定包并放进其目录() {
         val r = run(zip().let { "abc".toByteArray() }, name = "tokens.txt", pkg = ModelPackages.SENSEVOICE)
         assertEquals(1, r.fileCount)
