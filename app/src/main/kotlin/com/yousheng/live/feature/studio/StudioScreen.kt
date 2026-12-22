@@ -106,7 +106,7 @@ fun StudioScreen(
     var features by rememberSaveable { mutableStateOf("") }
     var count by rememberSaveable { mutableStateOf("3") }
     var style by rememberSaveable { mutableStateOf("") }
-    var selected by remember { mutableStateOf(setOf<String>()) }
+    var selected by rememberSaveable { mutableStateOf(setOf<String>()) }
 
     YsScaffold(
         title = "AI 创作室",
@@ -182,12 +182,15 @@ fun StudioScreen(
                 }
             }
 
-            item { YsSectionLabel("生成任务") }
+            item {
+                val finished = jobs.any { it.status == ProductionStatus.AUDIO_READY || it.status == ProductionStatus.TEXT_READY || it.status == ProductionStatus.FAILED || it.status == ProductionStatus.CANCELLED }
+                YsSectionLabel("生成任务", more = if (finished) "清除已结束" else null, onMore = { vm.clearFinishedJobs() })
+            }
             if (jobs.isEmpty()) item { YsEmptyGuide("还没有生成任务", "点上面的功能卡发起一次：写好的按「自动入库」开关直接入库可播，关掉开关则先进「待审核」。") }
             else item {
                 YsRows {
                     jobs.forEachIndexed { i, j ->
-                        JobRow(j, onCancel = { vm.cancel(j.id) }, onRetry = { vm.retry(j.id) })
+                        JobRow(j, onCancel = { vm.cancel(j.id) }, onRetry = { vm.retry(j.id) }, onOpenSettings = onOpenSettings)
                         if (i < jobs.lastIndex) HorizontalDivider(color = LineSubtle)
                     }
                 }
@@ -280,7 +283,7 @@ private fun TodayThemeBlock(dateLine: String, today: CreativeAssistant.TodayThem
 /** 设计稿 .row.job：标题行（模式 · 状态 · 进度，按状态着色）+ 详情/时间 + 取消 / 重试。 */
 
 @Composable
-private fun JobRow(j: GenerationJob, onCancel: () -> Unit, onRetry: () -> Unit) {
+private fun JobRow(j: GenerationJob, onCancel: () -> Unit, onRetry: () -> Unit, onOpenSettings: () -> Unit) {
     val statusColor = when (j.status) {
         ProductionStatus.FAILED, ProductionStatus.CANCELLED -> Danger
         ProductionStatus.AUDIO_READY, ProductionStatus.TEXT_READY -> GoldPrimary
@@ -300,6 +303,7 @@ private fun JobRow(j: GenerationJob, onCancel: () -> Unit, onRetry: () -> Unit) 
             j.message?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp)) }
         }
         if (j.status == ProductionStatus.GENERATING || j.status == ProductionStatus.REVIEWING) TextAction("取消", onCancel, danger = true)
+        if (j.status == ProductionStatus.FAILED && j.message.orEmpty().contains("AI 设置")) TextAction("去 AI 设置", onOpenSettings)
         if (j.status == ProductionStatus.FAILED || j.status == ProductionStatus.CANCELLED) TextAction("重试", onRetry)
     }
 }

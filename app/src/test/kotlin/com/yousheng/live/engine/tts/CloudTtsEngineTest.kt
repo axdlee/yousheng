@@ -6,6 +6,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -89,10 +90,19 @@ class CloudTtsEngineTest {
     @Test
     fun fetchCustomVoices_读model字段() = withStub { s ->
         s.respond = { 200 to "{\"result\":[{\"model\":\"fnlp/MOSS-TTSD-v0.5\",\"customName\":\"ys\",\"text\":\"t\",\"uri\":\"speech:ys:m:i\"},{\"model\":\"FunAudioLLM/CosyVoice2-0.5B\",\"customName\":\"leijun\",\"uri\":\"speech:leijun:c:i\"},{\"uri\":\"https://x/y.wav\"}]}".toByteArray() }
-        val voices = CloudTtsEngine.fetchCustomVoices(s.cfg())
+        val voices = CloudTtsEngine.fetchCustomVoices(s.cfg())!!
         assertEquals(listOf("speech:ys:m:i", "speech:leijun:c:i"), voices.map { it.ref })
         assertEquals("fnlp/MOSS-TTSD-v0.5", voices[0].model)
         assertEquals("FunAudioLLM/CosyVoice2-0.5B", voices[1].model)
+    }
+
+    @Test
+    fun fetchCustomVoices_拉取失败返回null而不是空表() = withStub { s ->
+        // 第七轮审计：以前失败返回 emptyList，调用方按「刷新后的表」去删库里不在表里的克隆，一次网络抖动就删光用户克隆的音色
+        s.respond = { 500 to "boom".toByteArray() }
+        assertNull(CloudTtsEngine.fetchCustomVoices(s.cfg()))
+        s.respond = { 200 to "not json".toByteArray() }
+        assertNull(CloudTtsEngine.fetchCustomVoices(s.cfg()))
     }
 
     @Test

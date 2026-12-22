@@ -105,6 +105,8 @@ class AiJobService : Service() {
     }
 
     private fun ensureForeground() {
+        // 刚起的新作业要撤销上一轮「作业清空 1.5 s 后停服务」的延迟任务，否则新作业跑着却被停掉（审计 L9）
+        main.removeCallbacksAndMessages(null)
         try {
             startForeground(NOTIF_ID, build(this), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
             Log.i(TAG, "AI 作业前台服务已启动 tasks=" + AiJobRunner.tasks.value.size)

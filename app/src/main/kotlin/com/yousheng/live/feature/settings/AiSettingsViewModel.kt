@@ -58,6 +58,9 @@ class AiSettingsViewModel(private val settings: SettingsRepository, private val 
             fetchMsg.value = "已拉取 " + list.size + " 个模型，点模型框右侧「选」"
         } catch (e: LlmException) {
             fetchMsg.value = e.message ?: "拉取失败"
+        } catch (e: Exception) {
+            // 非 LlmException（如 SSL/未知主机被包成其他异常）也要落地，否则 fetching 卡死、按钮永久禁用
+            fetchMsg.value = "拉取失败：" + (e.message ?: e.javaClass.simpleName)
         } finally { fetching.value = false }
     }
 

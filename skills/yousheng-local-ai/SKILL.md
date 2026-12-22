@@ -146,3 +146,25 @@ description: 有声小筑端侧 AI 的选型结论与实测数据：TTS 内置 C
 - 代码：`TtsVoice.model`（克隆所属模型，预设/本地为 null）；`CloudTtsEngine.cloneVoice / deleteCustomVoice / wavBytes`；`fetchCustomVoices` 读 `model`；`synthesize` 用 `v.model ?: cfg.model`（MOSS 请求体不带 CosyVoice 的 speed / sample_rate）；`PlaybackService.invalidateCloudVoices()` 置 `cloudVoicesStale`，下次 `cloudEngineLocked` 时释放 cloudInst 重拉；`VoiceProfileViewModel.cloneToCloud / toggleRecord(name, text, cloudModel)`；删除云端克隆 = 先服务商后本地，预设只能禁用。
 - 单测：`CloudTtsEngineTest` 用 `com.sun.net.httpserver.HttpServer` 本机桩（respond 回 ByteArray，别把 wav 走字符串），为此 app/build.gradle.kts 开了 `unitTests.isReturnDefaultValues = true`（JUnit 断言顺序是 (message, cond)）。
 - 模拟器坑：pm clear 会清掉 /sdcard/Android/data/<pkg>/files/（本地模型要重推 `adb push models/zipvoice-distill-int8 …/files/models/` + chmod -R a+rX）；模拟器没有默认输入法时 `input text` 直接进焦点框、无键盘，`KEYCODE_BACK` 会关掉 ModalBottomSheet；`input text` 不能带逗号（逗号后内容丢），空格写 %s。
+
+## 本地克隆音色的可用性口径（2026-12-22，男声克隆「变女声」事故）
+
+- ZipVoice 零样本克隆有效上限：合成 vs 参考声纹余弦相似度 0.40–0.45（int8 蒸馏版），「像但不像本人」是模型上限。声纹比对用 sherpa-onnx `SpeakerEmbeddingExtractor` + wespeaker_zh_cnceleb_resnet34（>0.7 同一人、<0.3 不同人）；**不要用基频/倒谱/LTAS 判男女**（24 kHz 语音上男女均值只差 6 Hz）。
+- 参考文本含任何英文字母即不可用（ZipVoice 中文 G2P 完全靠词典）：用户念了品牌名、「OK」都会触发。`ZipVoiceTtsEngine.voiceProblem(context, id)` 是唯一判定入口（参考音频不存在 / 为空 / 含英文）。
+- **禁止静默换声**：`synthesize` 指定音色不可用直接抛 `TtsException`；`PlaybackService.synthesizeWith` 入口拦截、`synthesizeMaterial` 不换引擎、`playItem` 直接停播并写原因（坏音色不会自愈，垫场只会无限循环）；`voiceFor` 家族不符走 `pickVoiceFor` 并在日志写 `actual=`；试听永远忠实于用户点的音色。
+- `ZipVoiceProfiles.sync` 返回 `SyncResult(removed, disabled)`：参考音频丢了才删行；参考文本不可用保留行并 `disabled=true`，broken 之外一律 `disabled=false`。播放服务据此清空主/第二音色设置并 `PlaybackLink.emitResult(FAILED)` → 首页粘性红卡（`PlaybackLink.notice`）。
+- 音色管理页：停用的克隆显示「需修正 · <原因> — 点「编辑」改成中文参考文本」，「编辑」可点；编辑页与克隆录音入口都当场拦截英文参考文本。
+- 排查口径：合成文件名 `_<voiceId>.wav` 只记缓存键，**不代表实际用的音色**；以日志 `引擎就绪 voice=` / `actual=` 与声纹比对为准。
+
+## 文本归一（2026-12-22 第六轮审计）
+- ZipVoice / Suxin-Light 的词典里没有数字、字母、百分号：OOV 会被 sherpa 静默吞掉，实测「2024年他50岁，卖25%」读成「年他岁，卖」。所有送本地引擎的文本必须先过 `SpokenText.localize`（在 `ZipVoiceTtsEngine.synthesize` / `SuxinLightTtsEngine.synthesize` 入口），云端引擎只过 `SpokenText.clean`（`PlaybackService.spoken` 里）。
+- `clean`：剥 Markdown 标记 / emoji / URL，「——」「…」「-」归中文标点；`localize`：时间、零下温度、百分比、范围、分数、年份与手机号逐位、小数、万/亿进位、ABBR 表（AI/APP/PPT/OK/CV/GDP/UFO…）、≤4 字母逐字母，更长英文词丢弃并 Log.w。
+- 验证口径：模拟器合成后拉 WAV 到 Mac 用 SenseVoice 回识别（`uv run --with sherpa-onnx --with numpy --with soundfile`，`OfflineRecognizer.from_sense_voice(..., use_itn=True)`，24k 用 np.interp 重采样到 16k）。改 localize 规则必须补 `SpokenTextTest` 并 `PolyphoneFixer.VERSION` +1（作废旧音频缓存）。
+- 正则坑：增补平面 emoji 必须写 `\x{1F000}-\x{1FAFF}`，`\u1F000` 五位写法会变成吃掉数字字母的大区间；JVM 正则没有 `\p{Han}`。
+
+## Suxin-Light 合并补充词典与文本归一边界（2026-12-22 第七轮审计）
+- 同一份 `assets/tts/lexicon-extra.txt` 现在也给 Suxin-Light 用：`SuxinLexicon.convert` 把 ZipVoice 格式（零声母留空：「那得 n0 a4 d0 ei3」）转成 Suxin 格式（零声母写 Ø、每字 3 个符号：「那得 n a 4 d ei 3」），`SuxinFrontend.load(dir, extra)` 把它排在模型词典之后，同名后者覆盖；字数与符号数不符的行整条丢弃。改了补充词典不用改版本号（每次加载都重新合并）。
+- Suxin 自己也有 normalize（数字→中文），但 SpokenText.localize 仍然先跑：统一口径、两边结果一致。
+- SpokenText 第七轮边界：「第二天 / 第二点」的「二」保留 èr（lookbehind 含「第」）；U+2212 / ﹣ / － 统一成「-」再走负号规则（emoji 规则不再吃负号）；带单位/百分号的范围读「到」不读「负」；数字后的 kg/km/cm/mm/ml/GB/MB/KB/g/k/min/h/L/t 读单位；ISO 日期读年月日。
+- TimeMention：钟点后的逗号可省（「晚上八点开播」也抹），守卫不成立时整段原样保留；「早上好 / 晚上好」这类问候语先剥掉再判时段。
+- 云端音色表：`CloudTtsEngine.fetchCustomVoices` 返回 null 表示「没拉到」，服务沿用库里的克隆音色，绝不能按空表删克隆；合成时 speakerId 不在表里直接报错。

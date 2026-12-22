@@ -19,4 +19,23 @@ class VoiceCatalogDisabledTest {
     @Test fun enabledVoice_passesWhenCloudReady() {
         assertNull(VoiceCatalog.unavailableReason(voice(false), "auto", localReady = true, cloudReady = true))
     }
+
+    /** 12-21 事故：本地克隆参考文本含英文被静默删行，主音色悄悄变成女声示例。现在：停用但要说出真实原因，修好即恢复 */
+    private fun clone(disabled: Boolean) = VoiceProfile(
+        id = "zv:laoyan", engineId = "zipvoice", modelVersion = "zipvoice-distill-int8-zh-en-emilia", speakerId = 3, displayName = "老严",
+        tags = "zh,本地,克隆", builtin = false, disabled = disabled,
+    )
+
+    @Test fun brokenClone_isDisabledWithRealReason() {
+        assertEquals("参考文本为空或含英文，本地引擎用不了", VoiceCatalog.unavailableReason(clone(true), "zipvoice", localReady = true, cloudReady = false, localUsable = false))
+    }
+
+    @Test fun fixedClone_recoversOnceReferenceTextIsUsable() {
+        assertNull(VoiceCatalog.unavailableReason(clone(false), "zipvoice", localReady = true, cloudReady = false, localUsable = true))
+        assertNull(VoiceCatalog.localProblem(clone(false), localReady = true, localUsable = true))
+    }
+
+    @Test fun cloudVoice_hasNoLocalProblem() {
+        assertNull(VoiceCatalog.localProblem(voice(true), localReady = true, localUsable = false))
+    }
 }

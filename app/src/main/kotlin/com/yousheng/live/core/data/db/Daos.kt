@@ -64,6 +64,9 @@ interface MaterialDao {
     @Query("SELECT COUNT(*) FROM materials WHERE deletedAt IS NULL")
     suspend fun count(): Int
 
+    @Query("SELECT COUNT(*) FROM materials WHERE deletedAt IS NULL")
+    fun observeLiveCount(): Flow<Int>
+
     @Query("SELECT COUNT(*) FROM materials WHERE deletedAt IS NULL AND categoryId = :categoryId")
     suspend fun countByCategory(categoryId: String): Int
 
@@ -105,6 +108,10 @@ interface MaterialDao {
 
     @Query("SELECT * FROM materials WHERE normalizedHash = :hash AND deletedAt IS NULL LIMIT 1")
     suspend fun byHash(hash: String): Material?
+
+    /** 含回收站：normalizedHash 唯一索引覆盖软删行，写入前要按它判重，否则撞索引直接闪退（第五轮审计 D1） */
+    @Query("SELECT * FROM materials WHERE normalizedHash = :hash LIMIT 1")
+    suspend fun byHashAny(hash: String): Material?
 
     @Query("SELECT * FROM materials WHERE deletedAt IS NOT NULL ORDER BY deletedAt DESC")
     suspend fun deleted(): List<Material>
@@ -148,6 +155,9 @@ interface SessionDao {
     @Query("UPDATE sessions SET endedAt = :at, state = 'STOPPED' WHERE id = :id") suspend fun end(id: String, at: Long)
     @Query("UPDATE sessions SET state = :state WHERE id = :id") suspend fun setState(id: String, state: String)
     @Query("SELECT COUNT(*) FROM sessions") fun observeCount(): Flow<Int>
+    /** 90 天前的会话连同没写 endedAt 的（崩溃留下的）一起清，否则未结束的旧会话永远留在表里 */
+    @Query("SELECT * FROM sessions WHERE startedAt < :before") suspend fun endedBefore(before: Long): List<Session>
+    @Query("DELETE FROM sessions WHERE id = :id") suspend fun delete(id: String)
 }
 
 @Dao
@@ -182,6 +192,8 @@ interface QueueDao {
 
     @Query("SELECT MAX(position) FROM queue_items WHERE sessionId = :sessionId")
     suspend fun maxPosition(sessionId: String): Int?
+
+    @Query("DELETE FROM queue_items WHERE sessionId = :sessionId") suspend fun deleteBySession(sessionId: String): Int
 }
 
 @Dao
@@ -198,6 +210,7 @@ interface PlayEventDao {
     @Query("SELECT * FROM play_events WHERE sessionId = :sessionId ORDER BY at") suspend fun bySession(sessionId: String): List<PlayEvent>
     @Query("SELECT * FROM play_events WHERE materialId = :materialId AND type = 'COMPLETE' ORDER BY at DESC")
     suspend fun completesFor(materialId: String): List<PlayEvent>
+    @Query("DELETE FROM play_events WHERE at < :before") suspend fun prune(before: Long): Int
 }
 
 @Dao
@@ -206,10 +219,13 @@ interface AudioCacheDao {
     @Query("SELECT * FROM audio_cache WHERE materialId = :materialId AND voiceId = :voiceId LIMIT 1")
     suspend fun find(materialId: String, voiceId: String): AudioCache?
     @Query("SELECT * FROM audio_cache ORDER BY lastUsedAt") suspend fun all(): List<AudioCache>
+    @Query("SELECT * FROM audio_cache WHERE materialId = :materialId") suspend fun byMaterial(materialId: String): List<AudioCache>
+    @Query("SELECT DISTINCT materialId FROM audio_cache") fun observeMaterialIds(): Flow<List<String>>
     @Query("UPDATE audio_cache SET lastUsedAt = :at WHERE id = :id") suspend fun touch(id: String, at: Long)
     @Query("DELETE FROM audio_cache WHERE id = :id") suspend fun delete(id: String)
     @Query("DELETE FROM audio_cache WHERE materialId = :materialId") suspend fun deleteByMaterial(materialId: String): Int
     @Query("DELETE FROM audio_cache WHERE voiceId = :voiceId") suspend fun deleteByVoice(voiceId: String): Int
+    @Query("SELECT * FROM audio_cache WHERE voiceId = :voiceId") suspend fun byVoiceRows(voiceId: String): List<AudioCache>
     @Query("DELETE FROM audio_cache") suspend fun clear(): Int
 }
 
@@ -278,6 +294,10 @@ interface PlanRevisionDao {
     @Query("SELECT * FROM plan_revisions WHERE planId = :planId ORDER BY savedAt DESC LIMIT 1") suspend fun latest(planId: String): PlanRevision?
     @Query("SELECT COUNT(*) FROM plan_revisions") suspend fun count(): Int
     @Query("DELETE FROM plan_revisions WHERE id = :id") suspend fun delete(id: Long)
+    /** 每个方案只留最近 N 个版本：方案编排反复保存时版本表不该无限长（第五轮审计 D6） */
+    @Query("DELETE FROM plan_revisions WHERE planId = :planId AND id NOT IN (SELECT id FROM plan_revisions WHERE planId = :planId ORDER BY savedAt DESC LIMIT :keep)")
+    suspend fun pruneBeyond(planId: String, keep: Int): Int
+    @Query("DELETE FROM plan_revisions WHERE planId = :planId") suspend fun deleteByPlan(planId: String): Int
 }
 
 @Dao
@@ -333,6 +353,7 @@ interface KnowledgeDao {
     @Query("SELECT * FROM knowledge_items WHERE confirmed = 1 ORDER BY updatedAt DESC") suspend fun confirmed(): List<KnowledgeItem>
     @Query("SELECT title FROM knowledge_items") suspend fun allTitles(): List<String>
     @Query("SELECT * FROM knowledge_items WHERE id = :id") suspend fun byId(id: String): KnowledgeItem?
+    @Query("SELECT * FROM knowledge_items WHERE title = :title LIMIT 1") suspend fun byTitle(title: String): KnowledgeItem?
     @Upsert suspend fun upsert(item: KnowledgeItem)
     @Query("DELETE FROM knowledge_items WHERE id IN (:ids)") suspend fun delete(ids: List<String>)
     @Query("UPDATE knowledge_items SET confirmed = :confirmed, updatedAt = :at WHERE id IN (:ids)") suspend fun setConfirmed(ids: List<String>, confirmed: Boolean, at: Long)
@@ -356,4 +377,7 @@ interface GenerationJobDao {
 
     @Query("SELECT COUNT(*) FROM generation_jobs")
     fun observeCount(): Flow<Int>
+
+    @Query("DELETE FROM generation_jobs WHERE status NOT IN ('PENDING', 'GENERATING', 'REVIEWING', 'SYNTHESIZING')")
+    suspend fun deleteFinished(): Int
 }

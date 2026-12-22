@@ -5,6 +5,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DST="$ROOT/app/bundled-models/models"
 ZV="$ROOT/models/zipvoice-distill-int8"
+SX="$ROOT/models/suxin-light"
 PF="$ROOT/models/downloads/sherpa-onnx-paraformer-zh-small-2024-03-09"
 
 clone() { # clone <源文件> <目标文件>
@@ -12,16 +13,20 @@ clone() { # clone <源文件> <目标文件>
 }
 
 [ -f "$ZV/decoder.int8.onnx" ] || { echo "缺 $ZV，先跑 scripts/fetch-models.sh" >&2; exit 1; }
+[ -f "$SX/model.int8.onnx" ] || { echo "缺 $SX/model.int8.onnx，先运行 scripts/build-suxin-runtime-assets.py" >&2; exit 1; }
 [ -f "$PF/model.int8.onnx" ] || { echo "缺 $PF，先跑 scripts/fetch-models.sh" >&2; exit 1; }
 
 rm -rf "$DST"
-mkdir -p "$DST/zipvoice-distill-int8" "$DST/sherpa-onnx-paraformer-zh-small-2024-03-09/test_wavs"
+mkdir -p "$DST/zipvoice-distill-int8" "$DST/suxin-light" "$DST/sherpa-onnx-paraformer-zh-small-2024-03-09/test_wavs"
 
 # ZipVoice：整目录（含 espeak-ng-data 英文音素数据与 3 条示例参考音频 = 「模型自带示例」音色）
 (cd "$ZV" && find . -type f | sort) | while read -r f; do
   mkdir -p "$DST/zipvoice-distill-int8/$(dirname "$f")"
   clone "$ZV/$f" "$DST/zipvoice-distill-int8/$f"
 done
+
+# Suxin-Light：轻量本地备用 TTS，只携带运行时必需文件
+for f in model.int8.onnx tokens.txt lexicon.txt; do clone "$SX/$f" "$DST/suxin-light/$f"; done
 
 # Paraformer：只要模型、token 与示例音频（README / config.yaml / 脚本不带）
 for f in model.int8.onnx tokens.txt; do clone "$PF/$f" "$DST/sherpa-onnx-paraformer-zh-small-2024-03-09/$f"; done

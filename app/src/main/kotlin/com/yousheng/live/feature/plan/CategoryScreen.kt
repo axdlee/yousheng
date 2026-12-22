@@ -15,13 +15,17 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.activity.compose.BackHandler
+import androidx.compose.material3.AlertDialog
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -58,11 +62,15 @@ fun CategoryListScreen(
     val autoReview by vm.autoReview.collectAsState()
     val suggestions by vm.suggestions.collectAsState()
     val suggesting by vm.suggesting.collectAsState()
+    // 「合成语音」先弹对话框：只补缺的 / 全部重新合成（与素材页批量合成同一口径）
+    val idsByCat by vm.playableIdsByCategory.collectAsState()
+    val audioIds by vm.audioIds.collectAsState()
+    var synthTarget by remember { mutableStateOf<Category?>(null) }
     var writeTarget by remember { mutableStateOf<Category?>(null) }
     var deleteTarget by remember { mutableStateOf<Category?>(null) }
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(Unit) { vm.message.collect { snackbar.showSnackbar(it) } }
-    LaunchedEffect(Unit) { PlaybackLink.results.collect { r -> if (r.commandId.startsWith("presynth:")) snackbar.showSnackbar(r.message) } } // 预合成结果在本页提示
+    // 预合成「完成」回执走 MainActivity 根级 snackbar，页面不再重复提示
     YsScaffold(title = "栏目管理", onBack = onBack, snackbarHost = { SnackbarHost(snackbar) }, actions = {
         TextAction("AI 建议", onClick = { vm.suggest() })
         TextAction("新建", onClick = { onEdit(null) })
@@ -86,7 +94,8 @@ fun CategoryListScreen(
                     androidx.compose.foundation.layout.FlowRow(Modifier.padding(start = 14.dp, end = 16.dp, bottom = if (i == categories.lastIndex) 0.dp else 12.dp), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
                         // 四个动作一行放得下（纯文字而非 TextButton，免得最小触控尺寸把「删除」挤到下一行）；没配 AI 时「AI 写稿」仍可点，点了提示去哪配
                         RowAction("AI 写稿", onClick = { if (aiOk) writeTarget = c else AiMissingPrompt.show() })
-                        RowAction("合成语音", onClick = { vm.preSynth(c) })
+                        RowAction("播放", onClick = { vm.play(c) })
+                        RowAction("合成语音", onClick = { synthTarget = c })
                         RowAction("看素材", onClick = { onOpenMaterials(c.id) })
                         RowAction("删除", { deleteTarget = c }, danger = true)
                     }
@@ -130,6 +139,13 @@ fun CategoryListScreen(
                     onDismiss = { writeTarget = null }, onStart = { n, st -> writeTarget = null; vm.aiWrite(c, n, st) },
                 )
             }
+            synthTarget?.let { c ->
+                val ids = idsByCat[c.id].orEmpty()
+                SynthDialog(
+                    count = ids.size, cached = ids.count { it in audioIds }, scope = "「" + c.name + "」可播",
+                    onDismiss = { synthTarget = null }, onSynth = { force -> synthTarget = null; vm.preSynth(c, force) },
+                )
+            }
         }
     }
 }
@@ -140,7 +156,7 @@ private fun RowAction(text: String, onClick: () -> Unit, danger: Boolean = false
     Text(
         text, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1,
         color = if (danger) Danger else GoldPrimary,
-        modifier = Modifier.clickable(onClick = onClick).padding(horizontal = 2.dp, vertical = 12.dp),
+        modifier = Modifier.clickable(onClick = onClick, role = Role.Button).padding(horizontal = 8.dp, vertical = 12.dp),
     )
 }
 
@@ -151,14 +167,30 @@ fun CategoryEditScreen(
     onBack: () -> Unit,
     vm: CategoryViewModel = viewModel(factory = CategoryViewModel.factory()),
 ) {
-    var form by remember { mutableStateOf(CategoryViewModel.Form(categoryId, "", "", "7", "", "", "", "", "", "", "", "", "", "", false)) }
+    // 表单缓存在 VM：旋转后用缓存当初值，未保存的修改不丢（第六轮审计）
+    var form by remember { mutableStateOf(vm.cachedForm(categoryId) ?: CategoryViewModel.Form(categoryId, "", "", "7", "", "", "", "", "", "", "", "", "", "", false)) }
     var loaded by remember { mutableStateOf(false) }
+    var initial by remember { mutableStateOf(vm.initialForm(categoryId)) }
+    var confirmBack by rememberSaveable { mutableStateOf(false) }
+    // 只有加载完以后才把修改写回缓存：首次进入时空白初值若先写进缓存，load() 会直接命中缓存、永远读不到库里的栏目
+    LaunchedEffect(form, loaded) { if (loaded) vm.rememberForm(categoryId, form) }
+    // 13 个字段的表单：改过没保存就返回（顶栏箭头、系统返回键、返回手势）都要确认（第六轮审计）
+    val dirty = loaded && initial != null && form != initial
+    BackHandler(enabled = dirty) { confirmBack = true }
     val busy by vm.busy.collectAsState()
     val aiOk by vm.aiConfigured.collectAsState()
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(Unit) { vm.message.collect { snackbar.showSnackbar(it) } }
-    LaunchedEffect(categoryId) { form = vm.load(categoryId); loaded = true }
-    YsScaffold(title = if (categoryId == null) "新建栏目" else "编辑栏目", onBack = onBack, snackbarHost = { SnackbarHost(snackbar) }) { padding ->
+    LaunchedEffect(categoryId) { form = vm.load(categoryId); initial = vm.initialForm(categoryId); loaded = true }
+    if (confirmBack) {
+        AlertDialog(
+            onDismissRequest = { confirmBack = false },
+            title = { Text("放弃未保存的修改？") },
+            confirmButton = { TextAction("放弃", { confirmBack = false; onBack() }, danger = true) },
+            dismissButton = { TextAction("继续编辑", { confirmBack = false }) },
+        )
+    }
+    YsScaffold(title = if (categoryId == null) "新建栏目" else "编辑栏目", onBack = { if (dirty) confirmBack = true else onBack() }, snackbarHost = { SnackbarHost(snackbar) }) { padding ->
         YsScrollColumn(padding) {
             if (!loaded) return@YsScrollColumn
             YsCard {

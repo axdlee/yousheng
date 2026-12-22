@@ -111,7 +111,7 @@ class ProfileViewModel(
         val r = assistant.draftStyles(settings.llmConfig(), profile.value) { logs += it }
         logs.forEach { calls.insert(it) }
         r.onSuccess { styleDraft.value = it; message.emit("生成了 " + it.size + " 个风格，确认后加入知识库") }
-            .onFailure { message.emit("风格生成失败：" + LlmClient.redact(it.message)) }
+            .onFailure { message.emit("风格生成失败：" + LlmClient.friendly(it)) }
         busy.value = false
     }
 
@@ -122,7 +122,7 @@ class ProfileViewModel(
         val r = assistant.draftKnowledge(settings.llmConfig(), profile.value) { logs += it }
         logs.forEach { calls.insert(it) }
         r.onSuccess { knowledgeDraft.value = it; message.emit("生成了 " + it.size + " 条知识库初稿，核对后入库") }
-            .onFailure { message.emit("知识库生成失败：" + LlmClient.redact(it.message)) }
+            .onFailure { message.emit("知识库生成失败：" + LlmClient.friendly(it)) }
         busy.value = false
     }
 
@@ -135,7 +135,7 @@ class ProfileViewModel(
         val r = planGen.generate(settings.llmConfig(), theme, "贴合主播档案与观众", AppGraph.db.categoryDao().all(), names) { logs += it }
         logs.forEach { calls.insert(it) }
         r.onSuccess { planDraft.value = it; message.emit("方案草案「" + it.name + "」共 " + it.segments.size + " 段，确认后保存") }
-            .onFailure { message.emit("方案生成失败：" + LlmClient.redact(it.message)) }
+            .onFailure { message.emit("方案生成失败：" + LlmClient.friendly(it)) }
         busy.value = false
     }
 

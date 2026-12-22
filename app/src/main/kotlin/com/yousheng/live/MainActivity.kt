@@ -3,6 +3,7 @@ package com.yousheng.live
 import android.content.Intent
 import android.os.Bundle
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.collectAsState
 import kotlinx.coroutines.flow.map
 import androidx.compose.runtime.mutableStateOf
@@ -116,7 +117,8 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        pendingImport = intent.getStringExtra("autoImport")
+        // 脚本导入是调试入口：正式包不接受外部 intent 指定导入文件（审计 P1）
+        if (BuildConfig.DEBUG) pendingImport = intent.getStringExtra("autoImport")
         applyDebugKeyIntent(intent)
     }
 
@@ -135,6 +137,7 @@ class MainActivity : ComponentActivity() {
             lifecycleScope.launch {
                 val o = com.yousheng.live.engine.command.LocalCommandParser().parse(text, com.yousheng.live.core.model.CommandSource.UI)
                 android.util.Log.i("YS/DEBUG", "文字指令「" + text + "」→ " + o.message + " / " + o.commands.size + " 条")
+                if (!o.needsConfirm && o.commands.isNotEmpty()) com.yousheng.live.core.data.AppGraph.settings.rememberCommand(text) // 与首页指令栏一样进「最近」胶囊
                 o.commands.forEach { c -> val r = com.yousheng.live.feature.playback.PlaybackLink.send(applicationContext, c); android.util.Log.i("YS/DEBUG", "结果 " + r.status + " " + r.message) }
             }
         }
@@ -172,7 +175,8 @@ class MainActivity : ComponentActivity() {
         // 全局深色，系统栏图标始终用浅色
         enableEdgeToEdge(statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT), navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT))
         super.onCreate(savedInstanceState)
-        pendingImport = intent.getStringExtra("autoImport")
+        // 只在首次创建时读：旋转重建会再走一次 onCreate 且 intent 没变，否则每次旋转都往返回栈顶再压一层素材页，盖住正在编辑的页面（第六轮审计）
+        if (BuildConfig.DEBUG && savedInstanceState == null) pendingImport = intent.getStringExtra("autoImport")
         applyDebugKeyIntent(intent)
         setContent {
             YouShengTheme {
@@ -202,9 +206,17 @@ class MainActivity : ComponentActivity() {
                     }
                 } else Box(Modifier.fillMaxSize().imePadding()) {
                 // 软键盘弹出时整窗让位（enableEdgeToEdge 下 adjustResize 不会自动缩窗口，这里统一补 IME inset，输入框不被键盘盖住）
+                // 恢复备份 / 重置数据换了库：整棵导航重建（页面的 ViewModel 按导航条目隔离并在弹出时清理，见下方 entryDecorators；
+                // 2026-12-22 走查 134：此前没挂 ViewModelStore 装饰器，viewModel() 全部落到 Activity 作用域，一个页面类全 App 只有一个 VM、
+                // 弹出也不清，恢复备份后素材页一直停在旧库的数据）
+                key(resetEpoch) {
                 NavDisplay(
                     backStack = backStack,
                     onBack = popBack,
+                    entryDecorators = listOf(
+                        androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator(),
+                        androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator(),
+                    ),
                     // 原生 App 的页面切换：新页从右侧滑入、旧页向左让位；返回/预测性返回反向，不再是网页式的交叉淡入
                     transitionSpec = {
                         ContentTransform(
@@ -277,7 +289,7 @@ class MainActivity : ComponentActivity() {
                         entry<PlanListRoute> {
                             PlanScreen(
                                 onEdit = { id -> backStack.add(PlanEditorRoute(id)) },
-                                onOpenMaterials = { backStack.add(MaterialListRoute) },
+                                onOpenMaterials = { id -> if (id == null) backStack.add(MaterialListRoute) else backStack.add(MaterialCategoryRoute(id)) },
                                 onOpenCategories = { backStack.add(CategoryListRoute) },
                                 onOpenStudio = { backStack.add(StudioRoute) },
                                 bottomBar = { com.yousheng.live.ui.components.YsNavigationBar(com.yousheng.live.ui.components.RootTab.Plans) { tab -> switchRootTab(backStack, tab) } },
@@ -309,7 +321,7 @@ class MainActivity : ComponentActivity() {
                         entry<KnowledgeRoute> { KnowledgeScreen(onBack = popBack) }
                         entry<ProfileRoute> { com.yousheng.live.feature.profile.ProfileScreen(onBack = popBack, onOpenKnowledge = { backStack.add(KnowledgeRoute) }, onOpenAiSettings = { backStack.add(AiSettingsRoute) }) }
             entry<RemoteRoute> { com.yousheng.live.feature.settings.RemoteSettingsScreen(onBack = popBack) }
-            entry<HistoryRoute> { com.yousheng.live.feature.history.HistoryScreen(onBack = popBack, onOpenHome = { switchRootTab(backStack, com.yousheng.live.ui.components.RootTab.Home) }) }
+            entry<HistoryRoute> { com.yousheng.live.feature.history.HistoryScreen(onBack = popBack, onOpenHome = { switchRootTab(backStack, com.yousheng.live.ui.components.RootTab.Home) }, onEditMaterial = { id -> backStack.add(MaterialEditorRoute(id)) }) }
             entry<PreferenceRoute> { com.yousheng.live.feature.settings.PreferenceScreen(onBack = popBack) }
             entry<DiagnosticsRoute> { com.yousheng.live.feature.settings.DiagnosticsScreen(onBack = popBack) }
             entry<DataRoute> { com.yousheng.live.feature.settings.DataScreen(onBack = popBack) }
@@ -317,6 +329,7 @@ class MainActivity : ComponentActivity() {
         entry<VoiceProfilesRoute> { com.yousheng.live.feature.voice.VoiceProfileScreen(onBack = popBack) }
                     },
                 )
+                }
                 // 统一等待态：根页贴在导航栏上方；二级页顶部居中，不挡底部的保存/下一步按钮
                 val atRoot = backStack.lastOrNull()?.let { it is HomeRoute || it is PlanListRoute || it is MaterialListRoute || it is MoreRoute } ?: true
                 if (atRoot) {

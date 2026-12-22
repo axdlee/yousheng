@@ -35,6 +35,7 @@ import com.yousheng.live.ui.components.LineSubtle
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -44,6 +45,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Favorite
@@ -63,6 +66,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -122,6 +126,7 @@ import com.yousheng.live.ui.components.YsSwitch
 import com.yousheng.live.ui.components.RootTab
 import com.yousheng.live.ui.components.YsBackground
 import com.yousheng.live.ui.components.YsCard
+import com.yousheng.live.ui.components.YsIconButton
 import com.yousheng.live.ui.components.clickableNoRipple
 import com.yousheng.live.ui.components.YsNavigationBar
 import com.yousheng.live.ui.components.YsPill
@@ -131,6 +136,8 @@ import com.yousheng.live.ui.components.YsHelpTip
 import com.yousheng.live.ui.components.YsShape
 import com.yousheng.live.ui.components.YsSliderRow
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Calendar
@@ -175,17 +182,21 @@ fun HomeScreen(
     // 播讲声音是否可用：按 ttsEngine 设置看云端 TTS 或本地模型包（与 PlaybackService 的 engineReady 同口径）
     val cloudTtsCfg by remember { AppGraph.settings.cloudTts }.collectAsState(initial = com.yousheng.live.engine.tts.CloudTtsConfig())
     var localTtsReady by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { localTtsReady = withContext(Dispatchers.IO) { com.yousheng.live.engine.tts.ZipVoiceTtsEngine.isModelReady(context) } }
-    val ttsReady = when (duo.ttsEngine) { "cloud" -> cloudTtsCfg.isConfigured; "zipvoice" -> localTtsReady; else -> cloudTtsCfg.isConfigured || localTtsReady }
-    val ttsLabel = when { cloudTtsCfg.isConfigured && localTtsReady -> "云端 CosyVoice2 + 本地 ZipVoice"; cloudTtsCfg.isConfigured -> "云端 CosyVoice2"; localTtsReady -> "本地 ZipVoice"; else -> "" }
+    var suxinTtsReady by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        localTtsReady = withContext(Dispatchers.IO) { com.yousheng.live.engine.tts.ZipVoiceTtsEngine.isModelReady(context) }
+        suxinTtsReady = withContext(Dispatchers.IO) { com.yousheng.live.engine.tts.SuxinLightTtsEngine.isModelReady(context) }
+    }
+    val ttsReady = when (duo.ttsEngine) { "cloud" -> cloudTtsCfg.isConfigured; "zipvoice" -> localTtsReady; "suxin-light" -> suxinTtsReady; else -> cloudTtsCfg.isConfigured || localTtsReady || suxinTtsReady }
+    val ttsLabel = when { cloudTtsCfg.isConfigured && localTtsReady -> "云端 CosyVoice2 + 本地 ZipVoice"; cloudTtsCfg.isConfigured && suxinTtsReady -> "云端 CosyVoice2 + 本地 Suxin-Light"; cloudTtsCfg.isConfigured -> "云端 CosyVoice2"; localTtsReady -> "本地 ZipVoice"; suxinTtsReady -> "本地 Suxin-Light"; else -> "" }
     val needsSetup = !llmCfg.isConfigured || profileUnset || !ttsReady
     // 接下来（PRD 首页「队列」）：当前会话已排队的待播条目；待命/停止时不显示
     val queueSession = snap.sessionId?.takeIf { snap.phase != SessionState.IDLE && snap.phase != SessionState.STOPPED }
     val queueFlow = remember(queueSession) { queueSession?.let { AppGraph.db.queueDao().observeBySession(it) } ?: kotlinx.coroutines.flow.flowOf(emptyList<QueueItem>()) }
     val queue by queueFlow.collectAsState(initial = emptyList())
     // 库里没有可播内容（素材空 / 没有方案）：给「AI 一键建节目」与「放入示例内容」两条路（引导完成后不再自动放示例包）
-    val allMaterials by remember { AppGraph.materials.observeAll() }.collectAsState(initial = emptyList())
-    val libraryEmpty = allMaterials.none { it.deletedAt == null } || plans.isEmpty()
+    val liveMaterialCount by remember { AppGraph.materials.observeLiveCount() }.collectAsState(initial = -1)
+    val libraryEmpty = liveMaterialCount == 0 || plans.isEmpty()
 
     // 通知权限延后到用户第一次开始播讲时请求，首次打开首页不打断探索。
     val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
@@ -194,7 +205,13 @@ fun HomeScreen(
             notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
-    LaunchedEffect(Unit) { PlaybackLink.results.collect { r -> snackbar.showSnackbar(r.message) } }
+    // 每条命令回执一个 snackbar；可撤销的（暂停/收藏/屏蔽/音量）带「撤销」动作，失败的结果另有顶部粘性红卡
+    LaunchedEffect(Unit) {
+        PlaybackLink.results.collect { r ->
+            val shown = snackbar.showSnackbar(r.message, actionLabel = r.undoToken?.let { "撤销" }, duration = SnackbarDuration.Short)
+            if (shown == SnackbarResult.ActionPerformed && r.undoToken != null) PlaybackLink.undo(r.undoToken)
+        }
+    }
     // 首页快捷键：浮窗显示/隐藏（未授权时直接跳系统授权页，回来即显示）
     val overlayShown by FloatingWindow.shown.collectAsState()
     var overlayOk by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
@@ -226,7 +243,7 @@ fun HomeScreen(
         title = { Text("播讲引擎") },
         text = {
             Column {
-                listOf("auto" to "自动（云端优先）", "zipvoice" to "只用本地 ZipVoice", "cloud" to "只用云端").forEach { (k, label) ->
+                listOf("auto" to "自动（云端优先）", "zipvoice" to "只用本地 ZipVoice", "suxin-light" to "只用本地 Suxin-Light", "cloud" to "只用云端").forEach { (k, label) ->
                     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { scope.launch { AppGraph.settings.setTtsEngine(k) }; showEngine = false }, verticalAlignment = Alignment.CenterVertically) {
                         androidx.compose.material3.RadioButton(selected = duo.ttsEngine == k, onClick = null)
                         Text(label, style = MaterialTheme.typography.bodyLarge)
@@ -262,6 +279,9 @@ fun HomeScreen(
                         else overlayLauncher.launch(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + context.packageName)))
                     }
                 })
+                // 播放服务在后台发现的、需要用户处理的问题（如主音色参考文本坏了被清空）：粘住直到用户看到
+                PlaybackLink.notice.collectAsState().value?.let { NoticeCard(it, onDismiss = { PlaybackLink.clearNotice() }) }
+                PlaybackLink.info.collectAsState().value?.let { NoticeCard(it, onDismiss = { PlaybackLink.clearInfo() }, danger = false) }
                 if (needsSetup) SetupCard(llmCfg.isConfigured, profile, ttsReady, ttsLabel, onAi = onOpenAiSettings, onProfile = onOpenProfile, onVoice = onOpenVoiceSettings, onGuide = { onOpenOnboarding(null) })
                 // 库空就引导（AI 没配也显示：主按钮按是否配好 AI 分流）；放在准备卡之后，首页一眼能看到下一步
                 if (libraryEmpty) YsEmptyGuide(
@@ -292,10 +312,14 @@ fun HomeScreen(
                     onFixTts = onOpenVoiceSettings,
                 )
                 QuickChips(snap, onMusic = { send(CommandAction.MUSIC_ONLY, "minutes" to "5") }, onSilence = { send(CommandAction.SILENCE, "minutes" to "5") }, onSkip = { send(CommandAction.SKIP_ITEM) })
-                CommandCard(onDispatch = { c -> scope.launch { PlaybackLink.send(context, c) } }, onMessage = { msg -> scope.launch { snackbar.showSnackbar(msg, duration = SnackbarDuration.Long) } })
+                CommandCard(onDispatch = { c -> scope.launch { PlaybackLink.send(context, c) } }, onMessage = { msg -> scope.launch { snackbar.showSnackbar(msg, duration = SnackbarDuration.Long) } }, onAskOpenPlans = { msg -> scope.launch { val r = snackbar.showSnackbar(msg, actionLabel = "打开方案列表", duration = SnackbarDuration.Long); if (r == SnackbarResult.ActionPerformed) onPlans() } })
                 VolumeCard(snap)
                 ContentCard(snap, ttsReady = ttsReady, voiceName = voiceEntries.firstOrNull { it.profile.id == snap.voiceId.ifBlank { duo.voiceId } }?.meta?.name ?: "", onFixTts = onOpenVoiceSettings) { send(CommandAction.SET_AUTOGEN, "value" to it.toString()) }
-                QueueCard(queue.filter { it.status == QueueItemStatus.PENDING }.sortedBy { it.position })
+                QueueCard(
+            queue.filter { it.status == QueueItemStatus.PENDING }.sortedBy { it.position },
+            onPlay = { q -> q.materialId?.let { dispatchNow(CommandAction.PLAY_MATERIALS, "ids" to it) } },
+            onRemove = { q -> dispatchNow(CommandAction.REMOVE_QUEUE, "itemId" to q.id) },
+        )
                 YsSectionLabel("方案", help = "选好以后，当前这条播完就切到新方案")
                 PillRow(plans.map { it.id to it.name }, snap.planId) { id -> send(CommandAction.SET_PRESET, "id" to id, apply = ApplyMode.AFTER_ITEM) }
 val stages = com.yousheng.live.core.model.StageRules.of(duo.profile)
@@ -344,7 +368,7 @@ if (stages.isNotEmpty()) {
                     HorizontalDivider(color = com.yousheng.live.ui.components.LineSubtle)
                     YsRow(
                         title = "播讲引擎", icon = Icons.Filled.Science,
-                        value = when (duo.ttsEngine) { "zipvoice" -> "本地"; "cloud" -> "云端"; else -> "自动" },
+                        value = when (duo.ttsEngine) { "zipvoice" -> "本地 ZipVoice"; "suxin-light" -> "本地 Suxin-Light"; "cloud" -> "云端"; else -> "自动" },
                         onClick = { showEngine = true },
                         help = when (duo.ttsEngine) { "zipvoice" -> "只用本地：离线、零流量，Ace 3 上合成本身就比实时慢"; "cloud" -> "只用云端：音质好、不发热，需要网络和 Key"; else -> "自动：云端优先，没配 Key 或云端失败时本地兜底" },
                     )
@@ -361,6 +385,23 @@ private fun greeting(): String {
 
 /** 「小品」卡：按系统媒体卡片的骨架——左侧方形封面（纸灯），右侧状态/宋体标题/信息，进度细线 + 一行控件。
  *  去掉了大面积径向光与出血插画：那是「网页 banner」感的来源（design/home.html .hero，2026-12-19 二稿） */
+/** 需要用户处理的提示卡：红字 + 「知道了」，不自动消失 */
+@Composable
+private fun NoticeCard(text: String, onDismiss: () -> Unit, danger: Boolean = true) {
+    val cs = MaterialTheme.colorScheme
+    val tint = if (danger) cs.error else GoldPrimary
+    Column(
+        Modifier.fillMaxWidth().clip(YsShape.Card).background(cs.surface)
+            .border(1.dp, tint.copy(alpha = 0.6f), YsShape.Card).padding(horizontal = 16.dp, vertical = 14.dp),
+    ) {
+        Text(text, style = MaterialTheme.typography.bodyMedium, color = tint)
+        Spacer(Modifier.height(10.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            YsSecondaryButton("知道了", onDismiss)
+        }
+    }
+}
+
 /** 「开播前准备」卡：每项一行，缺的带跳转；整卡只在有缺项时出现。 */
 @Composable
 private fun SetupCard(aiOk: Boolean, profile: BroadcasterProfile, ttsOk: Boolean, ttsLabel: String, onAi: () -> Unit, onProfile: () -> Unit, onVoice: () -> Unit, onGuide: () -> Unit) {
@@ -518,14 +559,17 @@ private val HeroMuted = Color(0xFFB9B2A6)
 /** 头部快捷键：36dp 圆角方块，激活时金底墨图标（与右下品牌印章同宽）。 */
 @Composable
 private fun HeaderAction(icon: ImageVector, label: String, active: Boolean, onClick: () -> Unit) {
-    Box(
-        Modifier.padding(end = 10.dp).size(36.dp).clip(RoundedCornerShape(10.dp))
-            .background(if (active) GoldPrimary else Color(0x14C9A86A))
-            .border(1.dp, GoldPrimary.copy(alpha = if (active) 0.9f else 0.35f), RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick, role = Role.Button),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(icon, contentDescription = label, tint = if (active) Color(0xFF17140E) else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+    // 视觉 36dp，触控区用 minimumInteractiveComponentSize 撑到 48dp（与品牌印章同宽，布局不变）
+    Box(Modifier.padding(end = 10.dp).size(48.dp), contentAlignment = Alignment.Center) {
+        Box(
+            Modifier.size(36.dp).clip(RoundedCornerShape(10.dp))
+                .background(if (active) GoldPrimary else Color(0x14C9A86A))
+                .border(1.dp, GoldPrimary.copy(alpha = if (active) 0.9f else 0.35f), RoundedCornerShape(10.dp))
+                .clickable(onClick = onClick, role = Role.Button),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, contentDescription = label, tint = if (active) Color(0xFF17140E) else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+        }
     }
 }
 
@@ -560,19 +604,36 @@ private fun QuickChips(snap: PlaybackSnapshot, onMusic: () -> Unit, onSilence: (
     }
 }
 
-/** F-20 文字指令入口（语音走同一解析器）：解析后逐条分发；需确认或没听懂只提示不执行。 */
+/** F-20 文字指令入口（语音走同一解析器）：解析后逐条分发；需确认或没听懂只提示不执行；下面一排是最近用过的指令，点一下直接再执行。 */
 @Composable
-private fun CommandCard(onDispatch: (Command) -> Unit, onMessage: (String) -> Unit) {
-    val parser = LocalCommandParser()
+private fun CommandCard(onDispatch: (Command) -> Unit, onMessage: (String) -> Unit, onAskOpenPlans: (String) -> Unit) {
+    val parser = remember { LocalCommandParser() }   // 解析器带方案/栏目词表，不该每次重组都重建
+    val scope = rememberCoroutineScope()
     var text by remember { mutableStateOf("") }
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    val historyFlow = remember { AppGraph.settings.settings.map { it.cmdHistory }.distinctUntilChanged() }
+    val history by historyFlow.collectAsState(initial = emptyList())
+    fun execute(raw: String) {
+        val o = parser.parse(raw, CommandSource.UI)
+        // 需确认 / 没听懂：保留输入让用户改一个字重发；「要打开方案列表吗」直接给跳转动作，不让用户自己找入口
+        if (o.needsConfirm) {
+            if (o.message.contains("方案列表")) onAskOpenPlans(o.message) else onMessage(o.message)
+            return
+        }
+        if (o.commands.isEmpty()) { onMessage(o.message); return }
+        text = ""
+        scope.launch { AppGraph.settings.rememberCommand(raw) }
+        o.commands.forEach(onDispatch)
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             YsField(text, { text = it }, "对我说：暂停 / 下一条 / 音乐小一点", modifier = Modifier.weight(1f))
-            YsPrimaryButton("执行", onClick = {
-                val o = parser.parse(text, CommandSource.UI)
-                text = ""
-                if (o.needsConfirm || o.commands.isEmpty()) onMessage(o.message)
-                else { onMessage(o.message); o.commands.forEach(onDispatch) }
-            }, enabled = text.isNotBlank(), fill = false)
+            YsPrimaryButton("执行", onClick = { execute(text) }, enabled = text.isNotBlank(), fill = false)
+        }
+        if (history.isNotEmpty()) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(history) { h -> YsPill(h, selected = false, onClick = { execute(h) }, soft = true) }
+            }
+        }
     }
 }
 
@@ -593,7 +654,8 @@ private fun VolumeCard(snap: PlaybackSnapshot) {
 @Composable
 private fun ContentCard(snap: PlaybackSnapshot, ttsReady: Boolean, voiceName: String, onFixTts: () -> Unit, onChange: (Boolean) -> Unit) {
     YsCard {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        // 整行可点（与设置页 YsSwitchRow 一致）：点标题文字也能开关，不只开关本体那 44dp
+        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(value = snap.autogen, role = Role.Switch, onValueChange = onChange), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("自动补货", style = MaterialTheme.typography.titleSmall)
@@ -602,7 +664,7 @@ private fun ContentCard(snap: PlaybackSnapshot, ttsReady: Boolean, voiceName: St
                 }
             }
             Spacer(Modifier.width(12.dp))
-            YsSwitch(checked = snap.autogen, onCheckedChange = onChange)
+            YsSwitch(checked = snap.autogen, onCheckedChange = null)
         }
         Text(
             "库存目标 " + snap.stockTargetMin + " 分钟 · TTS " + (if (ttsReady) "已就绪" else "未配置") + " · 音色 " + snap.voiceName.ifEmpty { voiceName }.ifEmpty { "—" },
@@ -630,11 +692,12 @@ private fun RescueCard(onRescue: (String) -> Unit, onTopic: (String) -> Unit) {
 
 /** 「接下来」卡（PRD 首页「队列」）：当前会话已排队、还没播的条目，最多 5 条；标题与栏目名从库里查，音乐/留白段用固定文案 */
 @Composable
-private fun QueueCard(items: List<QueueItem>) {
+private fun QueueCard(items: List<QueueItem>, onPlay: (QueueItem) -> Unit, onRemove: (QueueItem) -> Unit) {
     if (items.isEmpty()) return
     // materialId → (标题, 栏目名)
     var meta by remember { mutableStateOf<Map<String, Pair<String, String>>>(emptyMap()) }
-    LaunchedEffect(items) {
+    // 以素材 id 列表为 key：队列条目的 position/状态字段每轮刷新都变，按整个 items 做 key 会反复回库重查（第六轮审计）
+    LaunchedEffect(items.mapNotNull { it.materialId }.distinct()) {
         val ids = items.mapNotNull { it.materialId }.distinct()
         meta = withContext(kotlinx.coroutines.Dispatchers.IO) {
             val cats = AppGraph.db.categoryDao().all().associate { it.id to it.name }
@@ -659,6 +722,9 @@ private fun QueueCard(items: List<QueueItem>) {
                     if (sub.isNotEmpty()) Text(sub, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                 }
                 if (minutes != null) Text(minutes.toString() + " 分钟", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                // 行尾：立刻播这条 / 从队列移除（闭环审计：队列卡原来只读）
+                if (q.materialId != null) YsIconButton(Icons.Outlined.PlayCircle, "立即播放", { onPlay(q) }, tint = GoldPrimary)
+                YsIconButton(Icons.Outlined.Close, "从队列移除", { onRemove(q) }, tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }

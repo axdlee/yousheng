@@ -119,7 +119,7 @@ description: 有声小筑（YouSheng）的 UI 设计规范与 Compose 实现约�
 
 ## 首启、栏目与克隆面板（2026-12-20，ADR 0019）
 - 引导 AI / 档案步：操作按钮放 `YsScaffold.bottomBar` 的 `StepActionBar`（Surface + navigationBarsPadding + imePadding），服务商胶囊默认只露前 4 家 +「更多服务商」soft 胶囊；正文里不再放按钮。
-- 栏目列表每行 `YsRow` 下方用 `FlowRow` 放四个纯文字 `RowAction`（Text bodyMedium SemiBold，金 / 删除用 Danger，clickable + padding 12dp）；**不要用 TextButton**——最小触控尺寸会把第四个挤到第二行。删除走 AlertDialog（删除 error 色）。
+- 栏目列表每行 `YsRow` 下方用 `FlowRow` 放四个纯文字 `RowAction`（Text bodyMedium SemiBold，金 / 删除用 Danger，clickable + padding 12dp）；**不要用 TextButton**——最小触控尺寸会把第四个挤到第二行。删除走 AlertDialog（删除 error 色）。「合成语音」与素材页批量合成共用 `PlanWidgets.SynthDialog`（`scope` 传「「X」可播」），不要在栏目页再写一次性命令。
 - `YsEmptyGuide` 用于空库 / 空栏目 / 空方案：主按钮按是否配好 AI 分流（配好 → AI 一键建节目；没配 → 去 AI 设置），副按钮「放入示例内容」。
 - 克隆面板 `CloneSheet`：目标芯片 Row「本地 ZipVoice / CosyVoice2 / MOSS-TTSD」（录/传中禁用；云端目标未配 Key 显示「去填 Key」）；「借一个云端的声音」只在本地目标显示；云端目标参考文本 placeholder 不带「当前模型不支持英文」。
 - `CloudTtsSheet`（ModalBottomSheet）：Key 用 `YsField(password = true)`（dump 显示圆点），模型胶囊 / 预设音色胶囊 / 拉取克隆音色 / 试听一句 / 清除 Key；四处入口：AI 设置「播讲声音」、语音控制、音色管理、引导完成页。
@@ -137,3 +137,40 @@ description: 有声小筑（YouSheng）的 UI 设计规范与 Compose 实现约�
 - 说明问号的触控区可放大到 36dp，但语义角色必须是 `Role.Button`，contentDescription 使用「打开说明」。
 - 清理缓存、恢复备份、重置数据属于破坏性操作：先停播，等待应用级 AI 作业退出，再改文件或数据库。
 - 引导初始化未全部完成时，不允许进入完成页；WAITING/FAILED 必须留在当前步骤并提供重试。
+
+## 素材页与知识库页交互约定（2026-12-22）
+
+- 素材卡右列图标顺序：收藏 / 必播 / 播放（金色 PlayCircle）/ 合成语音（GraphicEq，有缓存灰）/ 屏蔽 / 删除；不再同时放「试听」和「播放」。
+- 批量栏按钮横向可滚：播放所选 / 合成语音 / 改栏目 / 标签 / 删除所选或恢复 / 取消。合成对话框用 M3 `AlertDialog(title/text/confirmButton/dismissButton)`，confirmButton 内用 `Row + TextAction` 放两个动作，不要在 text 槽里写跨行嵌套 Composable。
+- 筛选面板默认收起；栏目胶囊可多选；标签墙默认 12 个。
+- 知识库页首行：状态胶囊 + 「?」+ 右侧「AI 快速添加」；对话框里 AI 按钮下方紧跟一行提示文字（页面级提示会被对话框遮住）。
+- 自动化定位文案：播放、合成语音、重新合成语音、播放所选、全部重新合成 N 条、只补缺的 N 条、筛选、收起筛选、筛选 · N、展开全部 N 个、收起、AI 快速添加、AI 写成知识并加入、AI 融进这条。
+
+
+## 交互闭环第三轮约定（2026-12-22，用户「主动点」反馈后补齐）
+
+- **撤销令牌只给带逆命令的结果**：`CommandDispatcher.ok()` 在 `inverse == null` 时不返回 `undoToken`；切阶段 / 切方案 / 换音色 / 收藏 / 屏蔽 / 补货开关都有逆命令（`PlaybackControl.currentStageKey / currentPlanId / currentVoiceId` 提供回退值），跳过、停止、音量这类不可逆命令不带。首页 snackbar 的「撤销」、遥控网页「撤销上一步」只在有令牌时出现。
+- **浮窗回 App**：面板标题点击与占麦态短按说话条都 `openApp`（首页指令框在首屏）；只有按住 ≥600 ms 才重试录音。「风格」按钮只在服务回 APPLIED 后才前进方案游标，成功文案由 `PlaybackLink.results` 统一给出，不先写。
+- **遥控网页**：固定按钮之外三行下拉（直播阶段 / 方案 / 音色）来自 `/api/options`（需令牌），选中即发命令并回到占位项；开发调试用 `adb emu redir add tcp:8766:8765` 转发（服务只绑本机 IP，adb forward 不通）。
+- **危险操作一律 `YsConfirmDialog`**（title / text / confirmLabel / onConfirm / onDismiss）：彻底删除、删音乐、删知识、删平台数据、删方案段、清空档案、删音色、清 Key、清日志、清播放记录；确认后必须有结果提示（snackbar 或行内文案）。
+- **语音控制页六节不可再丢**（fe7d957 曾整段删掉）：播讲引擎与云端 TTS / 本地模型状态 + 导入 zip / 多音字卡 / 浮窗权限 / 麦克风权限与按住说话 / 离线 ASR / 录音能力检查。改这页前先 `git log -S'按住说话' -- 该文件`。
+- **素材编辑页**底部固定「试听与合成」卡（试听 / 合成语音 / 立即播放，自动先保存）；AI 写稿不再按栏目限制。播放历史时间轴里有素材的事件行可点，弹层给 重播 / 收藏 / 本场不再播放 / 编辑素材（命令带 `materialId`）。
+
+## Navigation 3 的 ViewModel 作用域与 Flow 写法（2026-12-22，走查 139）
+- `MainActivity` 的 `NavDisplay` 必须传 `entryDecorators = listOf(rememberSaveableStateHolderNavEntryDecorator(), rememberViewModelStoreNavEntryDecorator())`（navigation3 1.0.1：`rememberSceneSetupNavEntryDecorator` 是 internal、NavDisplay 自己加；`rememberSavedStateNavEntryDecorator` 不存在，叫 `rememberSaveableStateHolderNavEntryDecorator`）。不传时 `viewModel()` 全落到 Activity 作用域：全 App 每个页面类只有一个 VM，弹出也不清，恢复备份后素材页一直停在旧库数据。
+- 页面 `viewModel(factory = X.factory())` 默认按导航条目隔离、随条目弹出清理；列表页与编辑页各自 `viewModel()` 就是两个实例——跨页共享状态只能走 Room Flow / Settings / 单例（AiJobRunner、PlaybackLink），不要靠「同一个 VM」。编辑页自己按 id 加载（`vm.open(planId)`）、自己收集 `vm.message` 显示 snackbar。
+- 换库（恢复备份 / 重置数据）后仍保留 `key(resetEpoch) { NavDisplay(...) }` 与 `LaunchedEffect(resetEpoch)` 退回首页；恢复成功的提示用 `PlaybackLink.info` 在首页显示金色提示条（错误才用 `PlaybackLink.notice` 红条）。
+- Lint `FlowOperatorInvokedInComposition` 是 error：`flow.map{}.distinctUntilChanged()` 必须包在 `remember { }` 里再 `collectAsState`，不能在 composable 里直接链式调用。
+- 失败文案口径：AI 失败统一走 `LlmClient.friendly(e)`（401/404/429/5xx/连不上/超时），文案含「AI 设置」的页面给「去 AI 设置」直达；服务返回的 JSON / `Failed to connect` 原文不再直接显示给用户。
+
+## 旋转、返回与未保存（2026-12-22 第六轮审计）
+- 编辑页的表单不要放 `remember`：放 VM（StateFlow 或 VM 内缓存），VM 的 `open/load` 加「同一条已加载就不重载」守卫，旋转后修改不丢；VM 缓存只能在页面 `loaded` 之后写回，否则空白初值会先占住缓存、load 永远读不到库（栏目编辑页踩过）。
+- 对话框/临时开关态用 `rememberSaveable`（boolean / String / Int? 可保存，`Set<String>` 需注意）；一次性动作（脚本导入、初始筛选）记「上一次处理过的值」而不是布尔标记，换了新值仍要处理。
+- 有未保存修改的页面三处都要拦：顶栏箭头、`BackHandler(enabled = dirty)`（系统返回键与预测性返回手势）、以及 `dirty` 必须比对打开时的原稿（`original` / `initialForm`），不能「有内容就算改过」。
+- 大字号 1.3× 回归：两格 tile 的标题要 `maxLines = 2` + `weight(1f)`，不能单行省略。
+
+## 开关行、说明按钮与无障碍约定（2026-12-22 第七轮审计）
+- `YsSwitchRow` 整行 `Modifier.toggleable(role = Switch)`，`YsSwitch` 本体传 `onCheckedChange = null` 只负责画；自己拼的开关行（如首页「自动补货」）照此写，点标题文字也能切换，读屏只有一个可点目标。
+- `YsHelpTip` 触控区 44dp（视觉仍 18dp 小圆），contentDescription 自动为「说明：」+ 前 20 字，不要手写「打开说明」。
+- 头部图标按钮视觉 36dp 时外包 48dp 盒（`Modifier.size(48.dp)` + `contentAlignment = Center`）；行内文字动作左右 padding ≥ 8dp 且带 `role = Role.Button`；滑杆 `Slider.semantics { contentDescription = label }`、行 `heightIn(min = 44.dp)`；`YsField` 自动把 label / password 写进语义，Key 字段用 `password = true` 即打码。
+- 会切换状态的图标按钮 contentDescription 要随状态变（「展开高级 / 收起高级」）。

@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -30,6 +31,8 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Difference
 import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.FileUpload
+import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Star
@@ -49,6 +52,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -74,6 +78,7 @@ import com.yousheng.live.engine.ai.ContentSpec
 import com.yousheng.live.core.model.Material
 import com.yousheng.live.core.model.MaterialOrigin
 import com.yousheng.live.core.model.ReviewStatus
+import com.yousheng.live.feature.plan.SynthDialog
 import com.yousheng.live.feature.plan.TextAction
 import com.yousheng.live.feature.plan.DropdownField
 import com.yousheng.live.ui.components.LineSubtle
@@ -107,39 +112,55 @@ fun MaterialScreen(vm: MaterialViewModel = viewModel(factory = MaterialViewModel
     val f by vm.filterState.collectAsState()
     val sel by vm.selection.collectAsState()
     val importRows by vm.importRows.collectAsState()
-    val all by remember { AppGraph.materials.observeAll() }.collectAsState(initial = emptyList())
+    val all by vm.allLive.collectAsState(initial = emptyList())
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     // 脚本导入入口：Activity 带 autoImport 参数进入本页后自动执行一次
-    LaunchedEffect(autoImportPath) { autoImportPath?.let { vm.importAuto(context, it) } }
+    // 这两个一次性动作只在首次进入时做：旋转重建页面不能再导入一遍 / 把用户已改的筛选重置回初始栏目（第六轮审计）
+    // 记「上一次处理过的值」而不是布尔标记：同一个路径/栏目只做一次，换了新值仍要处理
+    var importedPath by rememberSaveable { mutableStateOf<String?>(null) }
+    var appliedCategory by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(autoImportPath) { if (autoImportPath != null && importedPath != autoImportPath) { importedPath = autoImportPath; vm.importAuto(context, autoImportPath) } }
     // 从「栏目管理 → 看素材」进入：直接按该栏目筛选
-    LaunchedEffect(initialCategory) { initialCategory?.let { id -> vm.setFilter { it.copy(categoryId = id) } } }
+    LaunchedEffect(initialCategory) { if (initialCategory != null && appliedCategory != initialCategory) { appliedCategory = initialCategory; vm.setFilter { it.copy(categoryId = initialCategory) } } }
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(Unit) { vm.message.collect { snackbar.showSnackbar(it) } }
-    LaunchedEffect(Unit) { PlaybackLink.results.collect { r -> if (r.commandId.startsWith("presynth:")) snackbar.showSnackbar(r.message) } } // 预合成结果只在这两页提示
+    // 预合成「完成」回执（presynth:*）走 MainActivity 根级 snackbar，页面不再重复提示
 
-    var menuOpen by remember { mutableStateOf(false) }
-    var showFilters by remember { mutableStateOf(true) } // 设计稿默认展开筛选面板
-    var tagDialog by remember { mutableStateOf(false) }
-    var moveDialog by remember { mutableStateOf(false) }
+    var menuOpen by rememberSaveable { mutableStateOf(false) }
+    // 筛选面板默认收起（12-22 走查：默认展开时首屏全是筛选、看不到一条素材）；按钮上标出激活的筛选数
+    var showFilters by rememberSaveable { mutableStateOf(false) }
+    val activeFilters = f.tags.size + f.origins.size + (if (f.favoriteOnly) 1 else 0) + (if (f.pinnedOnly) 1 else 0) + (if (f.unreviewedOnly) 1 else 0) + (if (f.sketchOnly) 1 else 0)
+    var tagDialog by rememberSaveable { mutableStateOf(false) }
+    var moveDialog by rememberSaveable { mutableStateOf(false) }
+    var synthDialog by rememberSaveable { mutableStateOf(false) }
+    // 已有语音缓存的素材（卡片显示「重新合成」）
+    val audioIds by remember { AppGraph.db.audioCacheDao().observeMaterialIds() }.collectAsState(initial = emptyList())
     var blockTarget by remember { mutableStateOf<Material?>(null) }
     var deleteTarget by remember { mutableStateOf<Material?>(null) }
+    var confirmHardBatch by rememberSaveable { mutableStateOf(false) }
     var dedupeGroups by remember { mutableStateOf<List<List<Material>>?>(null) }
-    var showAi by remember { mutableStateOf(false) }
-    var showWrite by remember { mutableStateOf(false) }
+    var showAi by rememberSaveable { mutableStateOf(false) }
+    var showWrite by rememberSaveable { mutableStateOf(false) }
     var exportItems by remember { mutableStateOf<List<Material>>(emptyList()) }
 
     fun exportScope(): List<Material> = if (sel.isNotEmpty()) state.items.filter { it.id in sel } else state.items.filter { it.deletedAt == null }
 
     val exportJson = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        val text = vm.exportJson(exportItems)
-        scope.launch { withContext(Dispatchers.IO) { context.contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) } }; snackbar.showSnackbar("已导出 " + exportItems.size + " 条（JSON）") }
+        scope.launch {
+            val text = vm.exportJson(exportItems)
+            withContext(Dispatchers.IO) { context.contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) } }
+            snackbar.showSnackbar("已导出 " + exportItems.size + " 条（JSON）")
+        }
     }
     val exportCsv = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        val text = vm.exportCsv(exportItems)
-        scope.launch { withContext(Dispatchers.IO) { context.contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) } }; snackbar.showSnackbar("已导出 " + exportItems.size + " 条（CSV）") }
+        scope.launch {
+            val text = vm.exportCsv(exportItems)
+            withContext(Dispatchers.IO) { context.contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) } }
+            snackbar.showSnackbar("已导出 " + exportItems.size + " 条（CSV）")
+        }
     }
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
@@ -166,8 +187,10 @@ fun MaterialScreen(vm: MaterialViewModel = viewModel(factory = MaterialViewModel
                     count = sel.size, trash = f.trash,
                     onTags = { tagDialog = true },
                     onMove = { moveDialog = true },
-                    onSynth = { vm.preSynth(sel.toList()); vm.clearSelection() },
-                    onDelete = { vm.deleteSelected() },
+                    onPlay = { vm.play(sel.toList()); vm.clearSelection() },
+                    onSynth = { synthDialog = true },
+                    onPin = { vm.batchPin(sel.toList()) },
+                    onDelete = { if (f.trash) confirmHardBatch = true else vm.deleteSelected() },
                     onRestore = { vm.restore(sel.toList()) },
                     onCancel = { vm.clearSelection() },
                 )
@@ -211,10 +234,12 @@ fun MaterialScreen(vm: MaterialViewModel = viewModel(factory = MaterialViewModel
                     val aiMsg by vm.aiMsg.collectAsState()
                     val styles by vm.styles.collectAsState()
                     val autoReview by vm.autoReview.collectAsState()
-                    val pendingHere = remember(all, f.categoryId) {
-                        all.filter { it.deletedAt == null && (f.categoryId == null || it.categoryId == f.categoryId) && ContentSpec.isSketch(it) && "已讲解" !in it.tagList }
+                    // 待讲解范围跟随栏目筛选（单选或多选都算）
+                    val pendingHere = remember(all, f.categoryId, f.categoryIds) {
+                        all.filter { it.deletedAt == null && (f.categoryId == null || it.categoryId == f.categoryId) && (f.categoryIds.isEmpty() || it.categoryId in f.categoryIds) && ContentSpec.isSketch(it) && "已讲解" !in it.tagList }
                     }
-                    val scope = (f.categoryId?.let { id -> "「" + (state.categories[id] ?: id) + "」" } ?: "全库") + " " + pendingHere.size + " 条待讲解"
+                    val catName = f.categoryId?.let { id -> state.categories[id] ?: id } ?: f.categoryIds.singleOrNull()?.let { id -> state.categories[id] ?: id }
+                    val scope = (catName?.let { "「" + it + "」" } ?: if (f.categoryIds.size > 1) "所选 " + f.categoryIds.size + " 个栏目" else "全库") + " " + pendingHere.size + " 条待讲解"
                     YsCard {
                         YsRow(
                             title = "AI 写成节目稿", icon = Icons.Outlined.AutoAwesome,
@@ -227,10 +252,10 @@ fun MaterialScreen(vm: MaterialViewModel = viewModel(factory = MaterialViewModel
                     }
                     if (showAi) AiTalkSheet(
                         title = "AI 写成节目稿", scope = scope, styles = styles, autoReview = autoReview, busy = aiBusy,
-                        onDismiss = { showAi = false }, onStart = { n, st -> showAi = false; vm.aiExplain(f.categoryId, n, st) },
+                        onDismiss = { showAi = false }, onStart = { n, st -> showAi = false; vm.aiExplain(f.categoryId?.let { listOf(it) } ?: f.categoryIds.toList(), n, st) },
                     )
-                    // 选了栏目后多一条路：让 AI 直接给这个栏目写新内容（不是改写已有条目）
-                    val catName = f.categoryId?.let { id -> state.categories[id] ?: id }
+                    // 选了（恰好一个）栏目后多一条路：让 AI 直接给这个栏目写新内容（不是改写已有条目）
+                    val writeCat = f.categoryId ?: f.categoryIds.singleOrNull()
                     if (catName != null) YsRow(
                         title = "AI 写新内容", icon = Icons.Outlined.AutoAwesome,
                         subtitle = if (aiBusy) "正在写，每条约一分钟…" else "给「" + catName + "」写几条新节目稿（按栏目规则与主播档案）",
@@ -241,14 +266,14 @@ fun MaterialScreen(vm: MaterialViewModel = viewModel(factory = MaterialViewModel
                     if (showWrite && catName != null) AiTalkSheet(
                         title = "AI 写新内容", scope = "「" + catName + "」· " + (if (autoReview) "写好的直接入库" else "写好的先进「未审核」，确认后才播"), countLabel = "写几条",
                         styles = styles, autoReview = autoReview, busy = aiBusy,
-                        onDismiss = { showWrite = false }, onStart = { n, st -> showWrite = false; vm.aiWriteNew(f.categoryId ?: "", n, st) },
+                        onDismiss = { showWrite = false }, onStart = { n, st -> showWrite = false; vm.aiWriteNew(writeCat ?: "", n, st) },
                     )
                 }
                 item {
                     YsCard {
-                        YsField(value = f.query, onValueChange = { vm.setQuery(it) }, placeholder = "搜索（字符三元组）")
+                        YsField(value = f.query, onValueChange = { vm.setQuery(it) }, placeholder = "搜索标题或正文")
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            TextAction(if (showFilters) "收起筛选" else "筛选", { showFilters = !showFilters })
+                            TextAction(if (showFilters) "收起筛选" else if (activeFilters > 0) "筛选 · " + activeFilters else "筛选", { showFilters = !showFilters })
                             Spacer(Modifier.weight(1f))
                             YsSecondaryButton("随机抽取 3 条试听", { vm.randomPreview(3) }, icon = Icons.Outlined.PlayArrow)
                         }
@@ -257,10 +282,11 @@ fun MaterialScreen(vm: MaterialViewModel = viewModel(factory = MaterialViewModel
                 }
                 item {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        item { YsPill("全部", f.categoryId == null && !f.sketchOnly, { vm.setFilter { it.copy(categoryId = null, sketchOnly = false) } }) }
+                        item { YsPill("全部", f.categoryId == null && f.categoryIds.isEmpty() && !f.sketchOnly, { vm.setFilter { it.copy(categoryId = null, categoryIds = emptySet(), sketchOnly = false) } }) }
                         if (state.sketchTotal > 0) item { YsPill("待讲解 " + state.sketchTotal, f.sketchOnly, { vm.setFilter { it.copy(sketchOnly = !it.sketchOnly) } }, icon = Icons.Outlined.AutoAwesome, soft = true) }
+                        // 栏目多选：胶囊可多选（用户 12-22：要能一次筛几个栏目）
                         items(state.categories.entries.filter { it.value.isNotEmpty() }.sortedBy { it.value }, key = { it.key }) { (id, name) ->
-                            YsPill(name, f.categoryId == id, { vm.setFilter { it.copy(categoryId = if (it.categoryId == id) null else id) } })
+                            YsPill(name, vm.categorySelected(id), { vm.toggleCategory(id) })
                         }
                         item { YsPill("管理栏目", false, onOpenCategories, soft = true) }
                     }
@@ -274,7 +300,7 @@ fun MaterialScreen(vm: MaterialViewModel = viewModel(factory = MaterialViewModel
                 }
             }
             if (!state.loading && state.items.isEmpty()) item {
-                val noFilter = f.query.isBlank() && f.categoryId == null && f.tags.isEmpty() && f.origins.isEmpty() && !f.favoriteOnly && !f.pinnedOnly && !f.unreviewedOnly && !f.sketchOnly
+                val noFilter = f.query.isBlank() && f.categoryId == null && f.categoryIds.isEmpty() && f.tags.isEmpty() && f.origins.isEmpty() && !f.favoriteOnly && !f.pinnedOnly && !f.unreviewedOnly && !f.sketchOnly
                 when {
                     f.trash -> YsEmpty("回收站是空的")
                     // 库本身是空的：给「导入」和「AI 起草」两条路，而不是一句「没有匹配」
@@ -291,10 +317,12 @@ fun MaterialScreen(vm: MaterialViewModel = viewModel(factory = MaterialViewModel
                 YsCard(contentPadding = 14.dp) {
                     MaterialRow(
                         m = m, categoryName = state.categories[m.categoryId] ?: m.categoryId, blocked = m.id in state.blocked,
-                        selected = m.id in sel, selectionMode = sel.isNotEmpty(),
+                        selected = m.id in sel, selectionMode = sel.isNotEmpty(), audioReady = m.id in audioIds,
                         onClick = { if (sel.isNotEmpty()) vm.toggleSelect(m.id) else onEdit(m.id) },
                         onToggleSelect = { vm.toggleSelect(m.id) },
                         onPreview = { vm.preview(m) },
+                        onPlay = { vm.play(listOf(m.id)) },
+                        onSynth = { vm.preSynth(listOf(m.id), force = audioIds.contains(m.id)) },
                         onFav = { vm.toggleFavorite(m) },
                         onPin = { vm.togglePinned(m) },
                         onBlock = { blockTarget = m },
@@ -310,9 +338,10 @@ fun MaterialScreen(vm: MaterialViewModel = viewModel(factory = MaterialViewModel
 
     if (tagDialog) TagDialog(onDismiss = { tagDialog = false }, onApply = { add, remove -> vm.batchTags(add, remove); tagDialog = false })
     if (moveDialog) MoveDialog(categories = state.categories.entries.sortedBy { it.value }.map { it.key to it.value }, onDismiss = { moveDialog = false }, onApply = { id -> vm.batchMove(id); moveDialog = false })
+    if (synthDialog) SynthDialog(count = sel.size, cached = sel.count { it in audioIds }, onDismiss = { synthDialog = false }, onSynth = { force -> vm.preSynth(sel.toList(), force); synthDialog = false; vm.clearSelection() })
 
     blockTarget?.let { m ->
-        var reason by remember(m.id) { mutableStateOf("") }
+        var reason by rememberSaveable(m.id) { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { blockTarget = null },
             title = { Text("屏蔽「" + m.title + "」？") },
@@ -326,6 +355,11 @@ fun MaterialScreen(vm: MaterialViewModel = viewModel(factory = MaterialViewModel
             dismissButton = { TextAction("取消", { blockTarget = null }) },
         )
     }
+    if (confirmHardBatch) com.yousheng.live.ui.components.YsConfirmDialog(
+        title = "彻底删除所选 " + sel.size + " 条？",
+        text = "从回收站彻底删除，素材、它的语音缓存与播放记录关联一起清掉，无法恢复。",
+        onConfirm = { confirmHardBatch = false; vm.hardDeleteSelected() }, onDismiss = { confirmHardBatch = false },
+    )
     deleteTarget?.let { m ->
         AlertDialog(
             onDismissRequest = { deleteTarget = null },
@@ -354,8 +388,9 @@ fun MaterialScreen(vm: MaterialViewModel = viewModel(factory = MaterialViewModel
                 if (groups.isEmpty()) {
                     Text("素材库很干净。", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
-                    LazyColumn(Modifier.verticalScroll(rememberScrollState())) {
-                        items(groups) { g ->
+                    // 不能套 verticalScroll：LazyColumn 拿到无限高度约束会抛 IllegalStateException（第六轮审计：库里有近似重复时点「去重」闪退）
+                    LazyColumn {
+                        items(groups, key = { it.first().id }) { g ->
                             var expanded by remember(g.first().id) { mutableStateOf(false) }
                             Column(Modifier.padding(vertical = 6.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -391,7 +426,8 @@ private fun ToolTile(label: String, icon: ImageVector, modifier: Modifier = Modi
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FilterPanel(state: MaterialListState, f: MaterialFilter, vm: MaterialViewModel) {
-    val hasCondition = f.tags.isNotEmpty() || f.origins.isNotEmpty() || f.favoriteOnly || f.pinnedOnly || f.unreviewedOnly || f.categoryId != null
+    val hasCondition = f.tags.isNotEmpty() || f.origins.isNotEmpty() || f.favoriteOnly || f.pinnedOnly || f.unreviewedOnly || f.categoryId != null || f.categoryIds.isNotEmpty() || f.sketchOnly
+    var tagsExpanded by rememberSaveable { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             for ((o, label) in ORIGIN_LABELS) {
@@ -406,10 +442,19 @@ private fun FilterPanel(state: MaterialListState, f: MaterialFilter, vm: Materia
             }
             if (hasCondition) TextAction("清除全部", { vm.setFilter { MaterialFilter(query = it.query, trash = it.trash) } })
         }
+        // 标签墙默认只露前 12 个（用户 12-22：默认显示太多）；已选中的标签始终可见
         if (state.allTags.isNotEmpty()) {
-            Text("标签", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            val chosen = state.allTags.filter { it in f.tags }
+            // 收起态 = 已选标签 + 前 12 个；展开态 = 全部（12-22 走查：原先选过标签就再也收不起来）
+            val shown = if (tagsExpanded) (chosen + state.allTags).distinct() else (chosen + state.allTags.take(12)).distinct()
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("标签", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.weight(1f))
+                val expanded = tagsExpanded
+                if (state.allTags.size > 12) TextAction(if (expanded) "收起" else "展开全部 " + state.allTags.size + " 个", { tagsExpanded = !tagsExpanded })
+            }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                state.allTags.take(40).forEach { t ->
+                shown.forEach { t ->
                     YsPill("#" + t, t in f.tags, { vm.setFilter { it.copy(tags = if (t in it.tags) it.tags - t else it.tags + t) } }, soft = true)
                 }
             }
@@ -420,8 +465,8 @@ private fun FilterPanel(state: MaterialListState, f: MaterialFilter, vm: Materia
 /** 素材卡：可点的头部（勾选框 + 标题 + 元信息 + 播讲正文，长按进入多选）+ 细线下的右侧工具列。 */
 @Composable
 private fun MaterialRow(
-    m: Material, categoryName: String, blocked: Boolean, selected: Boolean, selectionMode: Boolean,
-    onClick: () -> Unit, onToggleSelect: () -> Unit, onPreview: () -> Unit, onFav: () -> Unit, onPin: () -> Unit,
+    m: Material, categoryName: String, blocked: Boolean, selected: Boolean, selectionMode: Boolean, audioReady: Boolean,
+    onClick: () -> Unit, onToggleSelect: () -> Unit, onPreview: () -> Unit, onPlay: () -> Unit, onSynth: () -> Unit, onFav: () -> Unit, onPin: () -> Unit,
     onBlock: () -> Unit, onDelete: () -> Unit, onUnblock: () -> Unit, onRestore: () -> Unit, trash: Boolean,
 ) {
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
@@ -455,7 +500,10 @@ private fun MaterialRow(
         if (!trash) {
             YsIconButton(if (m.favorite) Icons.Outlined.Star else Icons.Outlined.StarBorder, contentDescription = if (m.favorite) "取消收藏" else "收藏", onClick = onFav, tint = if (m.favorite) GoldPrimary else muted)
             YsIconButton(Icons.Outlined.PushPin, contentDescription = if (m.pinned) "取消必播" else "必播", onClick = onPin, tint = if (m.pinned) GoldPrimary else muted)
-            YsIconButton(Icons.Outlined.PlayArrow, contentDescription = "试听", onClick = onPreview, tint = GoldPrimary)
+            // 「播放」= 进直播队列立即播（计播放次数）；卡片不再放「试听」（与播放并存易混，快速试听走搜索旁「随机抽取 3 条试听」）。
+            // 单条合成：有缓存 = 重新合成（灰），没有 = 合成（金）
+            YsIconButton(Icons.Outlined.PlayCircle, contentDescription = "播放", onClick = onPlay, tint = GoldPrimary)
+            YsIconButton(Icons.Outlined.GraphicEq, contentDescription = if (audioReady) "重新合成语音" else "合成语音", onClick = onSynth, tint = if (audioReady) muted else GoldPrimary)
         } else {
             if (blocked) TextAction("解除屏蔽", onUnblock)
             TextAction("恢复", onRestore)
@@ -467,14 +515,16 @@ private fun MaterialRow(
 
 /** 设计稿 .batch：底栏之上的批量操作条。 */
 @Composable
-private fun BatchBar(count: Int, trash: Boolean, onTags: () -> Unit, onMove: () -> Unit, onSynth: () -> Unit, onDelete: () -> Unit, onRestore: () -> Unit, onCancel: () -> Unit) {
+private fun BatchBar(count: Int, trash: Boolean, onPlay: () -> Unit, onTags: () -> Unit, onMove: () -> Unit, onSynth: () -> Unit, onPin: () -> Unit, onDelete: () -> Unit, onRestore: () -> Unit, onCancel: () -> Unit) {
     Surface(color = MaterialTheme.colorScheme.surface) {
         Column {
             HorizontalDivider(color = LineSubtle)
-            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("已选 " + count, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("已选 " + count, style = MaterialTheme.typography.titleMedium)
+                if (!trash) TextAction("播放所选", onPlay)
                 if (!trash) TextAction("合成语音", onSynth)
                 if (!trash) TextAction("改栏目", onMove)
+                if (!trash) TextAction("必播", onPin)
                 if (!trash) TextAction("标签", onTags)
                 if (trash) TextAction("恢复", onRestore)
                 TextAction(if (trash) "彻底删除所选" else "删除所选", onDelete, danger = true)
@@ -501,7 +551,7 @@ private fun MoveDialog(categories: List<Pair<String, String>>, onDismiss: () -> 
 
 @Composable
 private fun TagDialog(onDismiss: () -> Unit, onApply: (List<String>, List<String>) -> Unit) {
-    var text by remember { mutableStateOf("") }
+    var text by rememberSaveable { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("批量标签") },

@@ -70,6 +70,7 @@ fun MusicScreen(onBack: () -> Unit) {
     var filter by remember { mutableStateOf<String?>(null) }
     var pendingUri by remember { mutableStateOf<android.net.Uri?>(null) }
     var playingId by remember { mutableStateOf<String?>(null) }
+    var deleteTarget by remember { mutableStateOf<MusicAsset?>(null) }
     var player by remember { mutableStateOf<MediaPlayer?>(null) }
     val snackbar = remember { SnackbarHostState() }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { pendingUri = it }
@@ -111,13 +112,22 @@ fun MusicScreen(onBack: () -> Unit) {
             items(items.filter { filter == null || it.category == filter }, key = { it.id }) { m ->
                 TrackCard(
                     m = m, playing = playingId == m.id, onPlay = { togglePlay(m) }, onFavorite = { vm.setFavorite(m, !m.favorite) },
-                    onCategory = { vm.setCategory(m, it) }, onDelete = if (m.builtin) null else { { vm.delete(m) } },
+                    onCategory = { vm.setCategory(m, it) }, onDelete = if (m.builtin) null else { { deleteTarget = m } },
                 )
             }
             item { CreditsCard() }
         }
     }
 
+    // 删导入的音乐会连文件一起删，先确认；正在试听的先停
+    deleteTarget?.let { m ->
+        com.yousheng.live.ui.components.YsConfirmDialog(
+            title = "删除「" + m.title + "」？",
+            text = "导入的音频文件会一起删掉，无法恢复；内置底乐不受影响。",
+            onConfirm = { if (playingId == m.id) player?.release(); playingId = null; deleteTarget = null; vm.delete(m) },
+            onDismiss = { deleteTarget = null },
+        )
+    }
     pendingUri?.let { uri ->
         var title by remember(uri) { mutableStateOf(vm.suggestedTitle(uri)) }
         var category by remember(uri) { mutableStateOf(MusicViewModel.CATEGORIES.first()) }

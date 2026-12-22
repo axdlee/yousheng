@@ -226,7 +226,12 @@ ${if (req.duoHost) "本档节目是双主持（主播 = 主音色，搭档 = 第
             val (soft, strikes) = TimeMention.soften(item.speechText)
             if (strikes > 0) {
                 AiLog.log("generate:" + req.categoryId + " 去掉具体钟点 " + strikes + " 处：" + item.speechText.take(24))
-                item = item.copy(speechText = soft, segments = item.segments.map { it.copy(text = TimeMention.soften(it.text).first) })
+                // 声音剧本才是真正送 TTS 的文本（SoundScriptRenderer.partsOf 优先读它），钟点要一起抹；否则校验只对着 speechText 生效
+                item = item.copy(
+                    speechText = soft,
+                    segments = item.segments.map { it.copy(text = TimeMention.soften(it.text).first) },
+                    soundScript = item.soundScript?.let { ss -> ss.copy(segments = ss.segments.map { s -> if (s is SoundScriptSegment.Speech) s.copy(text = TimeMention.soften(s.text).first) else s }) },
+                )
             }
             val reason = validate(item, req, range, seenHashes, seenSigs)
             if (reason != null) {
@@ -294,12 +299,16 @@ ${if (req.duoHost) "本档节目是双主持（主播 = 主音色，搭档 = 第
         )
     }
 
+    /** 剧本里的台词（播放时优先用它），校验禁题/重复时一并算进去 */
+    private fun scriptText(item: GeneratedItem): String =
+        item.soundScript?.segments.orEmpty().filterIsInstance<SoundScriptSegment.Speech>().joinToString("") { it.text }
+
     private fun validate(item: GeneratedItem, req: GenerationRequest, range: Pair<Int, Int>?, hashes: Set<String>, sigs: List<Long>): String? {
         val speech = item.speechText.trim()
         if (speech.isEmpty()) return "speechText 为空"
         val len = TextNormalizer.normalize(speech).length
         if (range != null && (len < range.first || len > range.second)) return "长度 $len 字超出 ${range.first}–${range.second}"
-        val hay = item.title + speech
+        val hay = item.title + speech + scriptText(item)
         req.forbiddenTopics.firstOrNull { it.isNotBlank() && hay.contains(it) }?.let { return "涉及禁题「$it」" }
         val hash = TextNormalizer.sha256(TextNormalizer.normalize(item.title + speech))
         if (hash in hashes) return "与已有内容精确重复"

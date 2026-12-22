@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -81,6 +82,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.password
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.drawBehind
@@ -176,7 +178,7 @@ private fun YsTopBar(title: String, onBack: (() -> Unit)?, actions: @Composable 
     // 顶栏自己吃掉状态栏/挖孔的内边距：Scaffold 只给内容区补 inset，顶栏不给（真机挖孔屏会把返回钮与标题压掉一半）
     Box(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.statusBars).height(56.dp).padding(horizontal = 8.dp)) {
         if (onBack != null) {
-            IconButton(onClick = onBack, modifier = Modifier.size(40.dp).align(Alignment.CenterStart)) {
+            IconButton(onClick = onBack, modifier = Modifier.size(48.dp).align(Alignment.CenterStart)) {   // 触控目标 48dp
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回", tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(22.dp))
             }
         }
@@ -270,9 +272,9 @@ fun YsHelpTip(text: String, modifier: Modifier = Modifier) {
     var open by remember { mutableStateOf(false) }
     Box(modifier) {
         Box(
-            // 视觉是 18dp 小圆，触控区用 padding 撑到 36dp（原先只有 18dp，手指点不中）
-            Modifier.clip(CircleShape).clickableNoRipple { open = true }.padding(9.dp)
-                .semantics { role = Role.Button; contentDescription = "打开说明" },
+            // 视觉是 18dp 小圆，触控区用 padding 撑到 44dp（原先只有 18dp，手指点不中）；读屏要能区分是哪条说明
+            Modifier.clip(CircleShape).clickableNoRipple { open = true }.padding(13.dp)
+                .semantics { role = Role.Button; contentDescription = "说明：" + text.take(20) },
             contentAlignment = Alignment.Center,
         ) {
             Box(Modifier.size(18.dp).border(1.dp, cs.onSurfaceVariant.copy(alpha = 0.55f), CircleShape), contentAlignment = Alignment.Center) {
@@ -354,7 +356,8 @@ fun YsEntryTile(icon: ImageVector, label: String, onClick: () -> Unit, modifier:
                 Icon(icon, contentDescription = null, tint = GoldPrimary, modifier = Modifier.size(20.dp))
             }
             Spacer(Modifier.width(10.dp))
-            Text(label, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium), color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            // 大字号 1.3× 时「AI 创作室」「主播知识库」会被截成「AI 创…」：允许两行（第六轮大字号走查）
+            Text(label, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium), color = MaterialTheme.colorScheme.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -449,17 +452,17 @@ fun YsSecondaryButton(text: String, onClick: () -> Unit, enabled: Boolean = true
     }
 }
 
-/** 小图标按钮：40dp 透明圆钮（卡片右上角的复制/删除等） */
+/** 小图标按钮：48dp 触控区、20dp 图标（卡片右上角的复制/删除等） */
 @Composable
 fun YsIconButton(icon: ImageVector, contentDescription: String?, onClick: () -> Unit, tint: Color = MaterialTheme.colorScheme.onSurface, enabled: Boolean = true) {
-    IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(40.dp)) {
+    IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(48.dp)) {
         Icon(icon, contentDescription = contentDescription, tint = tint, modifier = Modifier.size(20.dp))
     }
 }
 
 /** 金色开关（.switch 48×28：开 = 金 30% 轨道 + 金滑块；关 = surface-2 轨道 + 灰滑块） */
 @Composable
-fun YsSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit, enabled: Boolean = true) {
+fun YsSwitch(checked: Boolean, onCheckedChange: ((Boolean) -> Unit)?, enabled: Boolean = true) {
     val cs = MaterialTheme.colorScheme
     Switch(
         checked = checked, onCheckedChange = onCheckedChange, enabled = enabled,
@@ -474,7 +477,8 @@ fun YsSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit, enabled: Bool
 @Composable
 fun YsSwitchRow(title: String, subtitle: String? = null, checked: Boolean, onChange: (Boolean) -> Unit, enabled: Boolean = true, modifier: Modifier = Modifier, help: String? = null) {
     val cs = MaterialTheme.colorScheme
-    Row(modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+    // 整行可点（原生开关行习惯），语义挂在行上；开关本体只负责画，免得读屏读出两个可点目标
+    Row(modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChange), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             if (help != null) Row(verticalAlignment = Alignment.Top) {
                 Text(title, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium), color = cs.onSurface.copy(alpha = if (enabled) 1f else 0.5f), modifier = Modifier.weight(1f, fill = false))
@@ -485,7 +489,7 @@ fun YsSwitchRow(title: String, subtitle: String? = null, checked: Boolean, onCha
             if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
         }
         Spacer(Modifier.width(12.dp))
-        YsSwitch(checked, onChange, enabled)
+        YsSwitch(checked, null, enabled)
     }
 }
 
@@ -500,11 +504,11 @@ private fun Color.compositeOverSurface(surface: Color): Color =
 @Composable
 fun YsSliderRow(icon: ImageVector?, label: String, value: Float, onChange: (Float) -> Unit, onChangeFinished: () -> Unit, modifier: Modifier = Modifier) {
     val cs = MaterialTheme.colorScheme
-    Row(modifier.fillMaxWidth().height(44.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant, modifier = Modifier.width(44.dp), maxLines = 1)
+    Row(modifier.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant, modifier = Modifier.widthIn(min = 44.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
         Spacer(Modifier.width(12.dp))
         androidx.compose.material3.Slider(
-            value = value, onValueChange = onChange, onValueChangeFinished = onChangeFinished, modifier = Modifier.weight(1f).height(44.dp),
+            value = value, onValueChange = onChange, onValueChangeFinished = onChangeFinished, modifier = Modifier.weight(1f).height(44.dp).semantics { contentDescription = label },
             thumb = { Box(Modifier.size(18.dp).shadow(3.dp, CircleShape).background(cs.onSurface, CircleShape)) },
             track = { state ->
                 val fraction = if (state.valueRange.endInclusive > state.valueRange.start) ((state.value - state.valueRange.start) / (state.valueRange.endInclusive - state.valueRange.start)) else 0f
@@ -515,7 +519,7 @@ fun YsSliderRow(icon: ImageVector?, label: String, value: Float, onChange: (Floa
             },
         )
         Spacer(Modifier.width(12.dp))
-        Text((value * 100).toInt().toString() + "%", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant, modifier = Modifier.width(44.dp), textAlign = TextAlign.End)
+        Text((value * 100).toInt().toString() + "%", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant, modifier = Modifier.widthIn(min = 44.dp), textAlign = TextAlign.End)
     }
 }
 
@@ -542,7 +546,8 @@ fun YsField(value: String, onValueChange: (String) -> Unit, placeholder: String,
         ),
         keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }),
         // modifier 已交给外层 Column（调用方的 weight 生效在这里）；输入框自己只填满，否则 weight 在 Column 里第二次生效把输入框压成 0 高
-        modifier = Modifier.fillMaxWidth(),
+        // 读屏：有标签读标签、密码框标成密码（uiautomator 也据此打码）
+        modifier = Modifier.fillMaxWidth().semantics { if (label != null) contentDescription = label; if (password) password() },
         decorationBox = { inner ->
             Box(
                 Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).clip(shape).background(cs.background).border(1.dp, LineSubtle, shape)
@@ -560,6 +565,18 @@ fun YsField(value: String, onValueChange: (String) -> Unit, placeholder: String,
         },
     )
     }
+}
+
+/** 危险操作确认框（删除 / 清空 / 彻底删）：标题 + 说明 + 红色确认键；各页面的破坏性操作统一走它，不再裸删 */
+@Composable
+fun YsConfirmDialog(title: String, text: String, confirmLabel: String = "删除", onConfirm: () -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title, style = MaterialTheme.typography.titleMedium) },
+        text = { Text(text, style = MaterialTheme.typography.bodyMedium) },
+        confirmButton = { TextButton(onClick = onConfirm) { Text(confirmLabel, color = MaterialTheme.colorScheme.error) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
 }
 
 /** 空态：宋体标题 + 说明，居中，上下 36dp */

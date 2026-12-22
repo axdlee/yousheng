@@ -70,13 +70,20 @@ class ZipVoiceTtsEngine(private val context: Context, private val numThreads: In
 
     override suspend fun synthesize(text: String, params: TtsParams, target: File): SynthesisResult = withContext(Dispatchers.IO) {
         val obj = tts ?: throw TtsException("ZipVoice 未加载")
-        val clean = text.trim()
+        // 词典里没有数字、字母、%、℃：sherpa 对 OOV 是无声跳过（第六轮真机回识别实测「2024年他50岁，卖25%」念成「年他岁，卖」）
+        val clean = SpokenText.localize(text).trim()
         if (clean.isEmpty()) throw TtsException("空文本")
         val voices = listVoices()
-        // 指定音色的参考文本不可用（含英文）时退到第一个可用音色，一个坏音色不能让整条播讲失败
-        val v = voices.firstOrNull { it.speakerId == params.speakerId && voiceUsable(context, it.id) }
-            ?: voices.firstOrNull { voiceUsable(context, it.id) }
-            ?: throw TtsException("没有可用的参考音色（参考文本须为中文），请先在「语音 / 浮窗」页导入")
+        // 指定音色不可用（参考文本为空/含英文）时直接报错，不再静默退回别的音色：
+        // 2026-12-21 真机事故——用户克隆了男声，参考文本被判不可用后播讲悄悄换成女声示例，界面却仍显示自己的音色
+        val wanted = voices.firstOrNull { it.speakerId == params.speakerId }
+        if (wanted == null || !voiceUsable(context, wanted.id)) {
+            val name = wanted?.displayName ?: ("#" + params.speakerId)
+            val why = if (wanted == null) "不存在" else if (referenceTextOf(context, wanted).isBlank()) "参考文本为空" else "参考文本含英文"
+            Log.e(TAG, "指定音色不可用，拒绝合成 voice=" + (wanted?.id ?: params.speakerId) + " reason=" + why)
+            throw TtsException("音色「" + name + "」" + why + "，本地引擎用不了；请到音色管理改成中文参考文本，或换一个音色")
+        }
+        val v = wanted
         cancelRequested = false
         val t0 = System.nanoTime()
         val gc = generationConfig(v, params.speed)
@@ -91,11 +98,10 @@ class ZipVoiceTtsEngine(private val context: Context, private val numThreads: In
             if (audio.samples.isEmpty()) throw TtsException("合成结果为空")
             val wallMs = (System.nanoTime() - t0) / 1_000_000
             // ADR 0018：响度一致 + 抑制段内「越说越远」+ 去毛刺 + 底噪门限（替代原先的峰值归一）
-            val pcm = AudioPost.process(audio.samples, audio.sampleRate)
-            WavIo.write(target, pcm, audio.sampleRate)
-            val durationMs = pcm.size * 1000L / audio.sampleRate
-            lastWallMs = wallMs; lastAudioMs = durationMs
-            SynthesisResult(target, durationMs, audio.sampleRate, wallMs, if (durationMs > 0) wallMs.toFloat() / durationMs else Float.MAX_VALUE)
+            writeLocalSpeech(target, audio.samples, audio.sampleRate, wallMs).also {
+                lastWallMs = wallMs
+                lastAudioMs = it.durationMs
+            }
         } catch (e: TtsException) {
             throw e
         } catch (e: Throwable) {
@@ -228,9 +234,19 @@ class ZipVoiceTtsEngine(private val context: Context, private val numThreads: In
         }
 
         /** 参考文本可用：非空且不含英文字母（英文参考文本会让模型失控，2026-12-19 Mac 复现） */
-        fun voiceUsable(context: Context, id: String): Boolean {
+        fun voiceUsable(context: Context, id: String): Boolean = voiceProblem(context, id) == null
+
+        /** 本地音色为什么用不了（null = 可用）：参考音频丢了 / 参考文本为空 / 含英文。音色管理页与播讲失败提示共用这个口径 */
+        fun voiceProblem(context: Context, id: String): String? {
+            val refOk = when {
+                id.startsWith(TEST_VOICE_ID_PREFIX) -> testVoices(context).any { it.id == id }
+                else -> File(voicesDir(context), id.removePrefix(VOICE_ID_PREFIX) + ".wav").isFile
+            }
+            if (!refOk) return "参考音频不存在"
             val t = referenceTextOf(context, TtsVoice(id, 0, "", "zh"))
-            return t.isNotBlank() && !t.any { it in 'A'..'Z' || it in 'a'..'z' }
+            if (t.isBlank()) return "参考文本为空"
+            if (t.any { it in 'A'..'Z' || it in 'a'..'z' }) return "参考文本含英文"
+            return null
         }
 
         /** 改显示名（写入 .name；参考音频不动） */

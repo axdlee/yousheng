@@ -57,11 +57,11 @@ data class LlmConfig(
 data class LlmReply(val content: String, val model: String, val promptTokens: Int, val completionTokens: Int, val latencyMs: Long, /** finish_reason / stop_reason：length|max_tokens = 被 max_tokens 截断；stop|end_turn|空 = 正常结束 */ val finish: String = "")
 
 /** httpCode 非空表示服务端返回了状态码；retryable=false（4xx 配置类错误）时调用方不得重试。 */
-class LlmException(message: String, val httpCode: Int? = null, val retryable: Boolean = false, /** 输出被 max_tokens 截断：重试时应放大上限 */ val truncated: Boolean = false) : Exception(message)
+class LlmException(message: String, val httpCode: Int? = null, val retryable: Boolean = false, /** 输出被 max_tokens 截断：重试时应放大上限 */ val truncated: Boolean = false, /** 429 时服务端要求的等待（Retry-After，毫秒）；有就按它等，没有才走指数退避 */ val retryAfterMs: Long? = null) : Exception(message)
 
 /** 可替换的 HTTP 层，便于单测用假服务端验证退避与备用模型切换。 */
 interface HttpTransport {
-    data class Response(val code: Int, val body: String)
+    data class Response(val code: Int, val body: String, /** 响应头（键小写）：429 的 Retry-After 从这里读；假实现可不填 */ val headers: Map<String, String> = emptyMap())
     fun post(url: String, headers: Map<String, String>, body: String, timeoutMs: Int): Response
     /**
      * 流式 POST（SSE）：连接最多等 connectMs，两段数据之间最多等 stallMs（服务端卡住不发字就按超时失败，而不是把整段时间当一次读超时）；
@@ -94,7 +94,9 @@ class UrlHttpTransport : HttpTransport {
             val text = stream?.bufferedReader(Charsets.UTF_8)?.use { r ->
                 if (onLine == null) r.readText() else { val sb = StringBuilder(); while (true) { val line = r.readLine() ?: break; sb.append(line).append('\n'); onLine(line) }; sb.toString() }
             } ?: ""
-            return HttpTransport.Response(code, text)
+            val headers = HashMap<String, String>()
+            conn.headerFields?.forEach { (k, v) -> if (k != null) headers[k.lowercase()] = v.firstOrNull() ?: "" }
+            return HttpTransport.Response(code, text, headers)
         } finally {
             conn.disconnect()
         }
@@ -186,7 +188,7 @@ class LlmClient(private val transport: HttpTransport = UrlHttpTransport(), priva
                 val canFallback = config.fallbackModel.isNotBlank() && useModel != config.fallbackModel
                 if (attempt >= 3) {
                     if (canFallback) { useModel = config.fallbackModel; attempt = 0 } else { failure = e; break }
-                } else delay(backoffBaseMs shl (attempt - 1))
+                } else delay(e.retryAfterMs?.coerceIn(0L, RETRY_AFTER_CAP_MS) ?: (backoffBaseMs shl (attempt - 1))) // 服务端说了等多久就按它等（封顶 60 s）
             }
         }
         failure?.let { throw it }
@@ -214,7 +216,9 @@ class LlmClient(private val transport: HttpTransport = UrlHttpTransport(), priva
             val reply = chat(config, messages, purpose, model, tokens, onCall)
             parseJson(reply.content)?.let { return it }
             val salvaged = JsonSalvage.salvage(reply.content)
-            if (salvaged != null) {
+            // 流被掐断（无 finish_reason 且看着没写完）时 salvage 会丢掉最后一个字段却装成功：先按截断加 token 重试，到最后一次才接受修复
+            val streamCut = reply.finish.isEmpty() && JsonSalvage.looksTruncated(reply.content)
+            if (salvaged != null && (!streamCut || attempt >= 3)) {
                 parseJson(salvaged)?.let {
                     AiLog.log(purpose + " JSON 未闭合，已截断修复：丢弃没写完的部分，保留 " + JsonSalvage.countItems(it) + " 条（原 " + reply.content.length + " 字，finish=" + reply.finish.ifBlank { "-" } + "）")
                     return it
@@ -259,14 +263,15 @@ class LlmClient(private val transport: HttpTransport = UrlHttpTransport(), priva
         // （真机 12-20 14:00：非流式 245 s 才报 timeout，重试 94 s 就成功——白等了 2 分半）
         val acc = StreamAccumulator(config.protocol, model, t0, maxTokens)
         val resp = try {
-            transport.postStream(config.endpoint(), headers, body, CONNECT_TIMEOUT_MS, STALL_TIMEOUT_MS) { line -> acc.onLine(line) }
+            // 第八轮审计：AI 设置的「超时」现在是两段数据之间的最长等待（30–300 s）；连接超时取它和 20 s 的较小值
+            transport.postStream(config.endpoint(), headers, body, minOf(CONNECT_TIMEOUT_MS, config.timeoutSec * 1000), stallMsFor(config)) { line -> acc.onLine(line) }
         } catch (e: IOException) {
             if (isCleartextBlocked(e)) throw LlmException(CLEARTEXT_HINT, retryable = false)
             throw LlmException("网络错误：" + redact(e.message) + (if (acc.started) "（已收到 " + acc.chars + " 字后中断）" else ""), retryable = true)
         }
         if (resp.code !in 200..299) {
             val retryable = resp.code == 408 || resp.code == 429 || resp.code >= 500
-            throw LlmException("HTTP " + resp.code + " " + redact(resp.body.take(200)), resp.code, retryable)
+            throw LlmException("HTTP " + resp.code + " " + redact(resp.body.take(200)) + retryAfterNote(resp), resp.code, retryable, retryAfterMs = retryAfterMs(resp))
         }
         // 服务端按 SSE 流式回了：用累加结果；否则（不支持 stream 的假服务端/网关）退回整段 JSON 解析
         acc.finish(resp.code)?.let { return it }
@@ -326,7 +331,7 @@ class LlmClient(private val transport: HttpTransport = UrlHttpTransport(), priva
             throw LlmException("网络错误：" + redact(e.message), retryable = true)
         }
         if (resp.code !in 200..299) {
-            throw LlmException("HTTP " + resp.code + " " + redact(resp.body.take(200)), resp.code, resp.code == 408 || resp.code == 429 || resp.code >= 500)
+            throw LlmException("HTTP " + resp.code + " " + redact(resp.body.take(200)), resp.code, resp.code == 408 || resp.code == 429 || resp.code >= 500, retryAfterMs = retryAfterMs(resp))
         }
         // OpenAI / Anthropic 都是 {"data":[{"id":...}]}；个别服务商直接回数组
         val root = try { json.parseToJsonElement(resp.body) } catch (e: Exception) {
@@ -381,12 +386,67 @@ class LlmClient(private val transport: HttpTransport = UrlHttpTransport(), priva
         /** 连接超时；两段流式数据之间的最长等待（服务端卡住就失败重试，而不是等满整次调用的 timeout） */
         const val CONNECT_TIMEOUT_MS = 20_000
         const val STALL_TIMEOUT_MS = 90_000
+        /** Retry-After 封顶：服务商要求等更久就不再死等，直接走备用模型 */
+        const val RETRY_AFTER_CAP_MS = 60_000L
+
+        /** AI 设置的「超时」→ 两段数据之间的最长等待（30–300 s）；连接超时另取较小值 */
+        fun stallMsFor(config: LlmConfig): Int = config.timeoutSec.coerceIn(30, 300) * 1000
+
+        /** Retry-After：秒数或 HTTP 日期（RFC 1123）；没有或解析不了返回 null */
+        fun retryAfterMs(resp: HttpTransport.Response): Long? {
+            // 键不区分大小写：真传输层已小写化，假实现可能原样给
+            val v = resp.headers.entries.firstOrNull { it.key.equals("retry-after", ignoreCase = true) }?.value?.trim().takeUnless { it.isNullOrEmpty() } ?: return null
+            v.toLongOrNull()?.let { return (it * 1000).coerceAtLeast(0L) }
+            return runCatching {
+                val at = java.time.ZonedDateTime.parse(v, java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME)
+                java.time.Duration.between(java.time.ZonedDateTime.now(at.zone), at).toMillis().coerceAtLeast(0L)
+            }.getOrNull()
+        }
+
+        private fun retryAfterNote(resp: HttpTransport.Response): String {
+            val ms = retryAfterMs(resp) ?: return ""
+            return "（服务商要求 " + (ms / 1000) + " s 后再试）"
+        }
 
         /** 适用「轻量模型」的短任务 purpose（见 LlmClient.chatRaw） */
         val LIGHT_PURPOSES = setOf("today_theme", "category_rule", "suggest_categories", "work_story", "profile_draft", "profile_styles", "profile_knowledge")
 
         /** 错误信息脱敏：去掉可能的 Bearer 令牌与 sk- 开头的 Key。 */
         fun redact(s: String?): String = (s ?: "").replace(Regex("Bearer [A-Za-z0-9._-]+"), "Bearer ***").replace(Regex("sk-[A-Za-z0-9_-]{4,}"), "sk-***").take(200)
+
+        /** 把 HTTP / 网络错误翻成用户看得懂、知道下一步做什么的一句话（文案里带「AI 设置」的，页面会顺手给「去 AI 设置」按钮）；认不出的原样脱敏返回。 */
+        fun friendly(e: Throwable): String {
+            val m = e.message ?: ""
+            if (m.contains("CLEARTEXT")) return m
+            if (e is LlmException && e.httpCode == null && m.startsWith("网络错误")) {
+                // 流式中断时保留「（已收到 N 字后中断）」这句，用户知道不是一上来就断的
+                val cut = m.indexOf("（已收到")
+                val tail = if (cut > 0) m.substring(cut) else ""
+                val why = m.substringAfter("：").substringBefore("（已收到")
+                return when {
+                    why.contains("connect", true) || why.contains("resolve host", true) || why.contains("refused", true) -> "连不上服务商：检查网络，或到 AI 设置检查 Base URL" + tail
+                    why.contains("timeout", true) || why.contains("timed out", true) -> "服务商响应超时：稍后重试，或换个更快的模型" + tail
+                    else -> "网络中断，请检查网络后重试" + tail
+                }
+            }
+            if (e is LlmException && e.httpCode != null) {
+                val c = e.httpCode
+                return when {
+                    c == 401 || c == 403 -> "API Key 不对或没有权限（HTTP " + c + "）：到 AI 设置检查 Key 与服务商"
+                    c == 404 -> "接口地址不对（404）：到 AI 设置检查 Base URL，或重新拉取模型列表确认模型名"
+                    c == 429 -> "服务商限流或余额不足（429）：等一会儿再试，或换个模型"
+                    c == 408 -> "服务商响应超时（408）：稍后重试"
+                    c >= 500 -> "服务商暂时不可用（HTTP " + c + "）：稍后点「重试」"
+                    else -> "请求被服务商拒绝（HTTP " + c + "）：" + redact(m.removePrefix("HTTP " + c + " ").take(160))
+                }
+            }
+            return when (e) {
+                is java.net.ConnectException, is java.net.UnknownHostException -> "连不上服务商：检查网络，或到 AI 设置检查 Base URL"
+                is java.net.SocketTimeoutException -> "服务商响应超时：稍后重试，或换个更快的模型"
+                is javax.net.ssl.SSLException -> "安全连接失败（证书或 HTTPS 地址不对）：到 AI 设置检查 Base URL"
+                else -> redact(m.ifBlank { e.javaClass.simpleName })
+            }
+        }
 
         /** Android 9+ 默认禁明文 HTTP：填了局域网 http:// 地址时给可懂的提示（本机 127.0.0.1 / localhost 在白名单里不受影响）。 */
         const val CLEARTEXT_HINT = "系统禁止明文 HTTP 连接（CLEARTEXT）：请把 Base URL 改成 https:// 地址；仅本机 127.0.0.1 / localhost 允许 http://"

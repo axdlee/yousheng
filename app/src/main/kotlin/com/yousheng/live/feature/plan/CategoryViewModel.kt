@@ -35,6 +35,9 @@ class CategoryViewModel : ViewModel() {
     val styles: StateFlow<List<String>> = AppGraph.db.knowledgeDao().observeAll().map { list -> list.filter { it.confirmed && it.category == "style" }.map { it.title } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val autoReview: StateFlow<Boolean> = AppGraph.settings.settings.map { it.aiAutoReview }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+    /** 每个栏目可播素材 id（与 byCategory 同口径）与已有语音的素材 id：「合成语音」对话框据此算「只补缺的 / 全部重新合成」 */
+    val playableIdsByCategory: StateFlow<Map<String, List<String>>> = AppGraph.db.materialDao().observeAll().map { l -> l.groupBy { it.categoryId }.mapValues { e -> e.value.map { it.id } } }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+    val audioIds: StateFlow<Set<String>> = AppGraph.db.audioCacheDao().observeMaterialIds().map { it.toSet() }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
 
     /** 给这个栏目直接写 count 条新内容（按栏目规则 + 主播档案）；应用级后台作业，退出页面也继续 */
     fun aiWrite(c: Category, count: Int, styleName: String?) = viewModelScope.launch {
@@ -43,7 +46,7 @@ class CategoryViewModel : ViewModel() {
         AiJobRunner.submit("category-write", "写「" + c.name + "」节目稿") {
             val review = AppGraph.settings.settings.first().aiAutoReview
             val r = AppGraph.director.refresh(com.yousheng.live.core.model.GenerationMode.MANUAL, c.id, null, null, count, sessionId = null, config = cfg, style = styleName, autoReview = review)
-            _message.emit(r.fold({ it.job.message ?: "已完成" }, { "生成失败：" + LlmClient.redact(it.message ?: "") }))
+            _message.emit(r.fold({ it.job.message ?: "已完成" }, { "生成失败：" + LlmClient.friendly(it) }))
         }
     }
 
@@ -58,9 +61,18 @@ class CategoryViewModel : ViewModel() {
         viewModelScope.launch { aiConfigured.value = AppGraph.settings.llmConfig().isConfigured }
     }
 
+    /** 编辑页的表单缓存：旋转/重建页面时从 VM 取回，13 个字段不丢（第六轮审计） */
+    private var formCache: Pair<String?, Form>? = null
+    fun cachedForm(id: String?): Form? = formCache?.takeIf { it.first == id }?.second
+    fun rememberForm(id: String?, f: Form) { formCache = id to f }
+    /** 打开时从库里读到的那份：页面用它判断「有没有改过」，旋转后仍以它为准 */
+    private var initialCache: Pair<String?, Form>? = null
+    fun initialForm(id: String?): Form? = initialCache?.takeIf { it.first == id }?.second
+
     suspend fun load(id: String?): Form {
-        val c = id?.let { dao.byId(it) } ?: return Form(id, "", "", "7", "", "", "", "", "", "", "", "", "", "", false)
-        return Form(c.id, c.name, c.description, c.cooldownDays.toString(), c.purpose, c.defaultLength, c.tone, c.pace, c.voiceHint, c.musicHint, c.originalRatio, c.factRule, c.forbidden, c.example, c.builtin)
+        cachedForm(id)?.let { return it }
+        val c = id?.let { dao.byId(it) } ?: run { Form(id, "", "", "7", "", "", "", "", "", "", "", "", "", "", false).also { rememberForm(id, it); initialCache = id to it }; return cachedForm(id)!! }
+        return Form(c.id, c.name, c.description, c.cooldownDays.toString(), c.purpose, c.defaultLength, c.tone, c.pace, c.voiceHint, c.musicHint, c.originalRatio, c.factRule, c.forbidden, c.example, c.builtin).also { rememberForm(id, it); initialCache = id to it }
     }
 
     /** 返回 true 表示哪些字段已有值（编辑页用「AI 补全规则」时只填空着的） */
@@ -93,13 +105,23 @@ class CategoryViewModel : ViewModel() {
     /** 一句话提示（Snackbar） */
     fun hint(text: String) { _message.tryEmit(text) }
 
-    /** 预合成：把这个栏目下可播的素材逐条合成进缓存（素材多时一次最多 60 条），播到时不用等 */
-    fun preSynth(c: Category) = viewModelScope.launch {
+    /** 预合成：把这个栏目下可播的素材逐条合成进缓存（素材多时一次最多 60 条），播到时不用等；force=true 先删旧缓存重新合成 */
+    /** 点播这个栏目：从可播素材里随机抽几条立即播（没开播先开场） */
+    fun play(c: Category, n: Int = 3) = viewModelScope.launch {
+        val ids = playableIdsByCategory.value[c.id].orEmpty().shuffled().take(n)
+        if (ids.isEmpty()) { _message.emit("「" + c.name + "」还没有可播的素材"); return@launch }
+        com.yousheng.live.feature.playback.PlaybackLink.send(
+            AppGraph.appCtx,
+            com.yousheng.live.engine.command.Command(com.yousheng.live.core.model.CommandAction.PLAY_MATERIALS, com.yousheng.live.core.model.CommandSource.UI, com.yousheng.live.core.model.ApplyMode.NOW, mapOf("ids" to ids.joinToString(","))),
+        )
+    }
+
+    fun preSynth(c: Category, force: Boolean = false) = viewModelScope.launch {
         val ids = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { AppGraph.db.materialDao().byCategory(c.id).map { it.id } }
         if (ids.isEmpty()) { _message.emit("「" + c.name + "」还没有可播的素材：先让 AI 写几条或导入"); return@launch }
         val r = com.yousheng.live.feature.playback.PlaybackLink.send(
             AppGraph.appCtx,
-            com.yousheng.live.engine.command.Command(com.yousheng.live.core.model.CommandAction.PRE_SYNTH, com.yousheng.live.core.model.CommandSource.UI, com.yousheng.live.core.model.ApplyMode.NOW, mapOf("ids" to ids.joinToString(","))),
+            com.yousheng.live.engine.command.Command(com.yousheng.live.core.model.CommandAction.PRE_SYNTH, com.yousheng.live.core.model.CommandSource.UI, com.yousheng.live.core.model.ApplyMode.NOW, mapOf("ids" to ids.joinToString(","), "force" to force.toString())),
         )
         _message.emit("「" + c.name + "」" + r.message)
     }
@@ -111,7 +133,7 @@ class CategoryViewModel : ViewModel() {
     fun delete(id: String, onDone: () -> Unit) = viewModelScope.launch {
         val db = AppGraph.db
         val n = db.materialDao().countByCategory(id)
-        if (n > 0) db.materialDao().softDeleteAll(db.materialDao().allLive().filter { it.categoryId == id }.map { it.id }, System.currentTimeMillis())
+        if (n > 0) AppGraph.materials.delete(db.materialDao().allLive().filter { it.categoryId == id }.map { it.id })   // 走仓库：回收站与 FTS 一起同步（第五轮审计 D4）
         var plansDropped = 0; var plansTrimmed = 0
         val removedPlans = mutableSetOf<String>()
         for (p in db.planDao().all()) {

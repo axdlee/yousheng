@@ -25,6 +25,8 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -56,9 +58,11 @@ class StudioViewModel(
     fun loadMoreJobs() = jobPager.more()
     fun loadMoreCalls() = callPager.more()
 
-    private val dayStart = clock().let { now -> java.util.Calendar.getInstance().apply { timeInMillis = now; set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0); set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0) }.timeInMillis }
+    /** 当天零点每次重算：此前是构造时算死的 val，页面停过午夜「今日已用」不归零（第六轮审计） */
+    private fun dayStart(): Long = clock().let { now -> java.util.Calendar.getInstance().apply { timeInMillis = now; set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0); set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0) }.timeInMillis }
     /** 今日已用 token：按 ai_call_log 全天精确求和（原先只统计最近 30 条调用记录，调用多了会少算）。 */
-    val todayTokens = calls.observeTokensSince(dayStart).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0L)
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val todayTokens = flow { emit(dayStart()) }.flatMapLatest { calls.observeTokensSince(it) }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0L)
 
     private val _message = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val message = _message
@@ -83,7 +87,7 @@ class StudioViewModel(
             form.mode, form.categoryId.ifBlank { null }, form.theme.ifBlank { null }, form.goal.ifBlank { null },
             form.count, sessionId = null, config = cfg, style = form.style.ifBlank { null }, autoReview = review,
         )
-        _message.emit(r.fold({ it.job.message ?: "已完成" }, { "生成失败：" + LlmClient.redact(it.message) }))
+        _message.emit(r.fold({ it.job.message ?: "已完成" }, { "生成失败：" + LlmClient.friendly(it) }))
     }
 
     fun setAutoReview(on: Boolean) = viewModelScope.launch { settings.setAutoReview(on) }
@@ -134,8 +138,21 @@ class StudioViewModel(
         _message.emit("已保存为作品故事素材，审核通过后进入素材池")
     }
 
+    fun clearFinishedJobs() = viewModelScope.launch {
+        val n = director.clearFinishedJobs()
+        _message.emit(if (n == 0) "没有已结束的记录" else "已清除 $n 条已结束的生成记录")
+    }
+
+    /** 重试按原作业类型走：改写作业重试仍是改写（此前一律走 refresh，重试一次就变成一批原创，源素材还挂在「待讲解」） */
     fun retry(jobId: String) = viewModelScope.launch {
-        director.findJob(jobId)?.let { j -> generate(Form(j.mode, j.categoryId, j.theme, j.goal, j.requestedCount)) }
+        val j = director.findJob(jobId) ?: return@launch
+        if (j.mode != GenerationMode.REWRITE) { generate(Form(j.mode, j.categoryId, j.theme, j.goal, j.requestedCount)); return@launch }
+        AiJobRunner.submit("studio-rewrite", "改写讲解稿") {
+            val cfg = settings.llmConfig()
+            val review = settings.aiSettings.first().autoReview
+            val r = director.rewrite(j.categoryId, j.requestedCount, cfg, review, styleName = j.theme.ifBlank { null })
+            _message.emit(r.fold({ "改写完成：" + (it.job.message ?: "已完成") }, { "改写失败：" + LlmClient.friendly(it) }))
+        }
     }
 
     fun cancel(jobId: String) = director.cancel(jobId)

@@ -79,7 +79,10 @@ class CloudTtsViewModel : ViewModel() {
         if (!cfg.isConfigured) { msg.value = "请先填写 API Key"; return@launch }
         msg.value = "拉取克隆音色…"
         val r = withContext(Dispatchers.IO) { runCatching { CloudTtsEngine.fetchCustomVoices(cfg) } }
-        r.onSuccess { customVoices.value = it; msg.value = "已拉取 " + it.size + " 个克隆音色（在服务商控制台创建的）" }
+        r.onSuccess {
+            if (it == null) msg.value = "服务商没返回音色表（网络或 Key 问题），已保留现有克隆音色，稍后再拉"
+            else { customVoices.value = it; msg.value = "已拉取 " + it.size + " 个克隆音色（在服务商控制台创建的）" }
+        }
             .onFailure { msg.value = "拉取失败：" + it.message }
     }
 

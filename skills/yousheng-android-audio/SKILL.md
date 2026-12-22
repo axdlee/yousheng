@@ -89,3 +89,11 @@ description: 有声小筑的 Android 音频实现事实：Media3 MediaSessionSer
 - 模拟器强制复现（软删 poetry/craft/thoughts 全部素材）：18:35:07 第 1/3 次 → 18:37:08 第 2/3 次 → 18:39:08 第 3/3 次 → 18:41:11 `wait=4` 结束回待命，与设计一致；真机因补货总先填满未触发。
 - 垫场期间首页状态必须保留垫场说明：补货循环四处写 `statusText` 都要先加 `bedPrefix()`（垫场中「方案可播内容已播完，底乐垫场中（第 n/3 次）· 」，结束后「…垫场 6 分钟仍没有新内容，播讲结束 · 」），否则用户只看到「生成 0 条，拒绝 1 条…」不知道在等什么（走查第 76 条）。
 - 排查口径：日志 `YS/PLAN 方案无可播内容 reason=… wait=n` 计数垫场轮次；`YS/PLAY 底乐段 minutes=2` 是垫场段。
+
+## 媒体会话与系统暂停（2026-12-22 第五轮审计）
+- `MediaSession` 必须绑 `ForwardingPlayer`：`play()` → `control.resume()`（按住说话期间忽略）、`pause()` → `control.pause()`。直接把 ExoPlayer 交给 MediaSession 的后果：媒体卡片/耳机键只停播放器，`phase` 仍是 PLAYING——首页显示直播中、底乐继续响、再按播放绕过 resume。
+- 失去音频焦点 / 拔耳机（`onPlayWhenReadyChanged` reason = AUDIO_FOCUS_LOSS / AUDIO_BECOMING_NOISY）→ `onExternalPause(why)`：进 PAUSED、`stopBed()`、记 PAUSE 事件；焦点回来不自动续播，点「继续」。
+- 人工接管把 speech `stop()` 成 IDLE，`resume()` 前要 `prepare()` 才出声。
+- 合成期间被暂停/接管：音频就绪先不起底乐（先判 PAUSED/TAKEOVER 再 `startBed`），否则 600 ms 内又拉起一层；`rampMusic` 持有 `bedAnimator`，新的先 cancel 旧的。
+- 停播且无在途合成/试听/预合成 → `retireIfIdle()` 退出前台服务，不留常驻通知。
+- 验证手段：`adb shell cmd media_session dispatch pause` / `play`（`KEYCODE_MEDIA_PAUSE` 不走会话）；`AUDIO_BECOMING_NOISY` 是受保护广播，shell 发不了，拔耳机只能真机。

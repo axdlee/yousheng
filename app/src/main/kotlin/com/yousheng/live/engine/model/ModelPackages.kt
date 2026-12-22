@@ -38,7 +38,21 @@ object ModelPackages {
         "sensevoice", "离线 ASR · SenseVoiceSmall int8（回退）", ModelStore.SENSEVOICE_DIR.removePrefix("models/"),
         listOf("model.int8.onnx", "tokens.txt"),
     )
-    val all = listOf(ZIPVOICE, SUXIN_LIGHT, PARAFORMER, SENSEVOICE)
+    /**
+     * POC-09 候选。官方归档不带 22 kHz 声码器，vocos-22khz-univ.onnx 要单独下载；探针 ModelStore.poc09Config 从 poc09 根（与 matcha 目录平级）读它，
+     * 所以必需文件写成 ../vocos-22khz-univ.onnx —— 与探针的既有布局一致，不改已冻结的探针代码。
+     */
+    val MATCHA = ModelPackage(
+        "matcha-baker", "本地 TTS 候选 · Matcha-Baker 中文女声（POC-09）", ModelStore.POC09_DIR.removePrefix("models/") + "/matcha-icefall-zh-baker",
+        listOf("model-steps-3.onnx", "lexicon.txt", "tokens.txt", "../vocos-22khz-univ.onnx"),
+    )
+    /** POC-08 候选：中英流式 Zipformer，encoder/decoder/joiner 三个 onnx + tokens */
+    val XASR = ModelPackage(
+        "x-asr", "流式 ASR 候选 · X-ASR Zipformer int8（POC-08）", ModelStore.XASR_DIR.removePrefix("models/"),
+        listOf("encoder.int8.onnx", "decoder.onnx", "joiner.int8.onnx", "tokens.txt"),
+    )
+    val all = listOf(ZIPVOICE, SUXIN_LIGHT, PARAFORMER, SENSEVOICE, MATCHA, XASR)
+    fun byId(id: String) = all.firstOrNull { it.id == id }
     fun byDirName(name: String) = all.firstOrNull { it.dirName == name }
 }
 
@@ -77,29 +91,47 @@ object ModelImporter {
             return Result(p, dst, p.missingIn(dst), 1, out.length())
         }
         val tmp = File(cacheRoot, System.nanoTime().toString()).apply { mkdirs() }
+        var dstDir: File? = null
         val result = try {
             val entries = unzip(input, tmp)
             if (entries.isEmpty()) throw ImportException("压缩包里没有文件")
             val target = pkg ?: detect(entries, tmp) ?: throw ImportException(
                 "认不出这个压缩包：zip 里的顶层目录名需要是 " + ModelPackages.all.joinToString(" / ") { it.dirName } + " 之一，或直接在根目录放齐模型文件",
             )
-            val src = sourceDir(tmp, target.dirName)
-            val dst = File(modelsRoot, target.dirName).apply { mkdirs() }
-            var n = 0
-            var bytes = 0L
+            installFrom(sourceDir(tmp, target.dirName), modelsRoot, target).also { dstDir = it.dir }
+        } catch (e: Exception) {
+            // 中途失败不残留 .part（下次导入会把它当旧文件覆盖，但占着几百 MB）
+            dstDir?.listFiles()?.filter { it.name.endsWith(".part") }?.forEach { it.delete() }
+            throw e
+        } finally {
+            tmp.deleteRecursively()
+        }
+        return result
+    }
+
+    /**
+     * 把解好的模型目录装进 files/models/<dirName>：zip 导入与官方归档下载共用这一条路。
+     * 每个文件先写 .part 再 rename —— 引擎可能正 mmap 着旧模型，原地截断重写会让运行中的推理读到脏数据。
+     * 只覆盖同名文件，不删包内其它文件（用户放进模型目录的东西不受影响）；中途失败清掉残留的 .part。
+     */
+    fun installFrom(src: File, modelsRoot: File, pkg: ModelPackage): Result {
+        val dst = File(modelsRoot, pkg.dirName).apply { mkdirs() }
+        var n = 0
+        var bytes = 0L
+        try {
             src.walkTopDown().filter { it.isFile }.forEach { f ->
                 val out = File(dst, f.relativeTo(src).path).apply { parentFile?.mkdirs() }
                 val part = File(out.parentFile, out.name + ".part")
                 f.copyTo(part, overwrite = true)
                 if (out.exists()) out.delete()
-                part.renameTo(out)
+                if (!part.renameTo(out)) throw ImportException("无法写入 " + out.name + "，请检查存储空间")
                 n++; bytes += f.length()
             }
-            Result(target, dst, target.missingIn(dst), n, bytes)
-        } finally {
-            tmp.deleteRecursively()
+        } catch (e: Exception) {
+            dst.walkTopDown().filter { it.isFile && it.name.endsWith(".part") }.forEach { it.delete() }
+            throw e
         }
-        return result
+        return Result(pkg, dst, pkg.missingIn(dst), n, bytes)
     }
 
     /** 解压；拒绝绝对路径与 ..（zip-slip），目录条目跳过。返回写出的相对路径。 */

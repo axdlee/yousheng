@@ -203,8 +203,9 @@ object PolyphoneFixer {
     private val COMPLEMENT_DE: Pair<Regex, String> =
         Regex("([跑走做写唱跳玩吃睡过活觉懂晓显值认记气急累忙闲坐站躺拿提举抬飞转卖买读学舍来省免使落剩])得(?=$CJK|[，。！？、；：,.!?;:]|$)") to "$1的"
 
-    /** 读法规则版本：改动任何规则（词级 / 上下文 / 副词）必须 +1；播放服务启动时据此作废旧音频缓存（PRD 缓存键含 pronunciationVersion） */
-    const val VERSION = 4
+    /** 读法规则版本：改动任何规则（词级 / 上下文 / 副词 / SpokenText 文本归一）必须 +1；播放服务启动时据此作废旧音频缓存（PRD 缓存键含 pronunciationVersion）。
+     *  5：2026-12-22 第六轮审计，加入 SpokenText（数字/字母/Markdown/emoji 归一），之前合成的音频里数字是无声消失的 */
+    const val VERSION = 5
 
     /** 内置规则条数（设置页展示用） */
     val builtinCount: Int get() = BUILTIN_WORDS.size + CONTEXT.size + ADVERB_PATTERNS.size + 1

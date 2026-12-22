@@ -19,6 +19,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -31,7 +33,7 @@ class HistoryViewModel(private val db: YouShengDatabase) : ViewModel() {
     val sessionTotal: StateFlow<Int> = db.sessionDao().observeCount().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
     fun loadMoreSessions() = sessionPager.more()
-    val planNames: StateFlow<Map<String, String>> = db.planDao().observeAll().flatMapLatest { flowOf(it.associate { p -> p.id to p.name }) }
+    val planNames: StateFlow<Map<String, String>> = db.planDao().observeAll().map { l -> l.associate { p -> p.id to p.name } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
     private val _selected = MutableStateFlow<String?>(null)
@@ -39,18 +41,23 @@ class HistoryViewModel(private val db: YouShengDatabase) : ViewModel() {
 
     /** repeated = 这场里播完 ≥2 次的素材数（PRD「重复」：看节目是否在原地打转） */
     data class Summary(val played: Int, val skipped: Int, val favorites: Int, val takeovers: Int, val durationMs: Long, val repeated: Int = 0)
-    data class Detail(val session: Session?, val events: List<PlayEvent>, val titles: Map<String, String>, val metrics: List<PlatformMetric>, val summary: Summary)
+    data class Detail(val session: Session?, val events: List<PlayEvent>, val titles: Map<String, String>, val metrics: List<PlatformMetric>, val summary: Summary, val favorites: Set<String> = emptySet())
 
     @OptIn(ExperimentalCoroutinesApi::class)
+    // 只按这场事件里出现过的素材 id 查标题/收藏（byIds），不再订阅整张素材表（第六轮审计）
     val detail: StateFlow<Detail?> = _selected.flatMapLatest { id ->
         if (id == null) flowOf(null) else combine(
-            db.playEventDao().observeBySession(id), db.platformMetricDao().observeBySession(id), db.materialDao().observeAllLive(),
-        ) { ev, met, mats -> build(ev, met, mats) }
+            db.playEventDao().observeBySession(id), db.platformMetricDao().observeBySession(id),
+        ) { ev, met -> ev to met }.mapLatest { (ev, met) ->
+            val ids = ev.mapNotNull { it.materialId }.distinct()
+            build(ev, met, if (ids.isEmpty()) emptyList() else db.materialDao().byIds(ids))
+        }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     private fun build(ev: List<PlayEvent>, met: List<PlatformMetric>, mats: List<Material>): Detail {
         val titles = mats.associate { it.id to it.title }
-        return Detail(null, ev, titles, met, summarizePlayEvents(ev))
+        val favorites = mats.filter { it.favorite }.map { it.id }.toSet()
+        return Detail(null, ev, titles, met, summarizePlayEvents(ev), favorites)
     }
 
     fun select(id: String?) { _selected.value = id }

@@ -71,6 +71,7 @@ fun AiSettingsScreen(onBack: () -> Unit, vm: AiSettingsViewModel = viewModel(fac
     val testResult by vm.testResult.collectAsState()
     val testing by vm.testing.collectAsState()
     val snackbar = remember { SnackbarHostState() }
+    var confirmClearKey by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { vm.message.collect { snackbar.showSnackbar(it) } }
 
     var baseUrl by remember { mutableStateOf("") }
@@ -85,6 +86,15 @@ fun AiSettingsScreen(onBack: () -> Unit, vm: AiSettingsViewModel = viewModel(fac
     var lightModel by remember { mutableStateOf("") }
     var fallbackModel by remember { mutableStateOf("") }
     var apiKey by remember { mutableStateOf("") }
+    if (confirmClearKey) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirmClearKey = false },
+            title = { Text("清除 API Key？") },
+            text = { Text("清掉后云端 AI 生成、云端 TTS 音色、知识库 / 风格 AI 起草都不可用，进行中的生成任务会失败；本地播讲不受影响。要换 Key 直接在输入框粘贴新的再保存即可，不必先清。") },
+            confirmButton = { androidx.compose.material3.TextButton(onClick = { confirmClearKey = false; apiKey = ""; vm.clearKey() }) { Text("清除") } },
+            dismissButton = { androidx.compose.material3.TextButton(onClick = { confirmClearKey = false }) { Text("取消") } },
+        )
+    }
     var temperature by remember { mutableStateOf("") }
     var maxTokens by remember { mutableStateOf("") }
     var timeout by remember { mutableStateOf("") }
@@ -196,7 +206,7 @@ fun AiSettingsScreen(onBack: () -> Unit, vm: AiSettingsViewModel = viewModel(fac
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     YsPrimaryButton("保存", onClick = { vm.save(build()) }, enabled = initialized, modifier = Modifier.weight(1f))
                     YsSecondaryButton("连接测试", onClick = { vm.testConnection(build()) }, enabled = !testing && baseUrl.isNotBlank() && model.isNotBlank())
-                    TextAction("清除 Key", { apiKey = ""; vm.clearKey() }, danger = true)
+                    TextAction("清除 Key", { confirmClearKey = true }, danger = true)
                 }
                 testResult?.let {
                     Text(it, style = MaterialTheme.typography.bodyMedium, color = when { it.startsWith("成功") -> cs.primary; it.startsWith("测试中") -> cs.onSurfaceVariant; else -> cs.error })

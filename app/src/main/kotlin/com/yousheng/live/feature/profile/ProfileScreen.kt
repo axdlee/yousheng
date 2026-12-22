@@ -68,6 +68,7 @@ fun ProfileScreen(onBack: () -> Unit, onOpenKnowledge: () -> Unit, onOpenAiSetti
 
     var sentence by remember { mutableStateOf("") }
     var form by remember { mutableStateOf(profile) }
+    var confirmReset by remember { mutableStateOf(false) }
     // 没定义过阶段时给通用四段（不含主题词、不绑栏目），保存时一并写进档案
     LaunchedEffect(profile) { form = if (profile.stages.isEmpty()) profile.copy(stages = StageRules.DEFAULTS) else profile }
     // AI 草稿到达：直接填进表单，使用者改完再保存
@@ -119,7 +120,11 @@ fun ProfileScreen(onBack: () -> Unit, onOpenKnowledge: () -> Unit, onOpenAiSetti
                 YsField(form.audience, { form = form.copy(audience = it) }, "25–40 岁、对这个主题感兴趣的普通人", singleLine = false, maxLines = 2, label = "观众是谁")
                 YsField(form.avoid.joinToString("、"), { form = form.copy(avoid = it.split('、', ',', '，').map { s -> s.trim() }.filter { s -> s.isNotEmpty() }) }, "竞品、政治、价格以外的隐私", singleLine = false, maxLines = 2, label = "不要提到的")
                 YsPrimaryButton("保存档案", { vm.save(form) }, enabled = !busy)
-                YsSecondaryButton("清空档案", { vm.resetToDefault() }, enabled = !profile.isDefault)
+                YsSecondaryButton("清空档案", { confirmReset = true }, enabled = !profile.isDefault)
+                    if (confirmReset) com.yousheng.live.ui.components.YsConfirmDialog(
+                        title = "清空主播档案？", text = "主播名、主题、背景、语气、观众全部回到默认的「小筑 · 葫芦手作」；已生成的方案、素材、风格与知识库不动。",
+                        confirmLabel = "清空", onConfirm = { confirmReset = false; vm.resetToDefault() }, onDismiss = { confirmReset = false },
+                    )
                 Text("预览：" + form.personaBlock().replace("\n", " / "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 4, overflow = TextOverflow.Ellipsis)
             }
 

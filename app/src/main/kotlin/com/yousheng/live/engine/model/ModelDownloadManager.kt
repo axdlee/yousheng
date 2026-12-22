@@ -1,0 +1,192 @@
+package com.yousheng.live.engine.model
+
+import android.content.Context
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.io.File
+import java.io.RandomAccessFile
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.MessageDigest
+
+/**
+ * 模型下载安装：仅接受 HTTPS，支持断点续传、SHA-256 校验、解包与原子切换；真实源只来自 ModelDownloadCatalog。
+ * install 的核心是纯 JVM（fetch 可替换），方便单测；start() 把整条链路放到应用级作用域，离开页面不中断。
+ */
+object ModelDownloadManager {
+    enum class State { IDLE, DOWNLOADING, VERIFYING, READY, FAILED, CANCELLED ;
+        val inProgress: Boolean get() = this == DOWNLOADING || this == VERIFYING
+    }
+    data class Manifest(val id: String, val version: String, val url: String, val sha256: String, val bytes: Long)
+    data class Progress(val state: State = State.IDLE, val downloaded: Long = 0, val total: Long = 0, val message: String = "")
+    data class InstallResult(val pkg: ModelPackage, val dir: File, val missing: List<String>, val state: State, val message: String) {
+        val ok: Boolean get() = state == State.READY && missing.isEmpty()
+    }
+
+    /** 当前（或最近一次）下载任务；页面退出不中断，再进来还能看到进度与结果 */
+    data class Active(val pkg: ModelPackage, val entry: ModelDownloadCatalog.Entry, val progress: Progress, val cancel: (() -> Unit)?)
+    private val _active = MutableStateFlow<Active?>(null)
+    val active: StateFlow<Active?> = _active.asStateFlow()
+    private var job: Job? = null
+
+    fun isBusy(): Boolean = _active.value?.progress?.state?.inProgress == true
+
+    /** 某条目安装后能补齐的必需文件：单文件条目就是它自己；归档条目 = 包里不由其它单文件条目提供的那些 */
+    fun provides(entry: ModelDownloadCatalog.Entry, pkg: ModelPackage): List<String> {
+        val files = ModelDownloadCatalog.forPackage(pkg.id).mapNotNull { it.filePath }
+        return if (entry.filePath != null) listOf(entry.filePath) else pkg.required.filter { it !in files }
+    }
+
+    /** 在应用级作用域里把一个模型包缺的条目依次下载安装（归档在前、声码器在后）；同一时间只跑一个，避免抢带宽和磁盘。 */
+    fun start(scope: CoroutineScope, context: Context, pkg: ModelPackage, allowInsecureHttp: Boolean = false) {
+        if (isBusy()) return
+        val entries = ModelDownloadCatalog.forPackage(pkg.id)
+        if (entries.isEmpty()) return
+        _active.value = Active(pkg, entries.first(), Progress(State.DOWNLOADING, 0, 0, "正在检查已安装文件"), null)
+        job = scope.launch(Dispatchers.IO) { // 缺哪些文件要查磁盘，放进 IO 线程（主线程只负责发起）
+            var cur = entries.first()
+            var last: InstallResult? = null
+            for (e in entries) {
+                if (!isActive) break
+                if (provides(e, pkg).none { it in pkg.missingIn(pkg.targetDir(context)) }) continue
+                cur = e
+                last = install(context, e, onProgress = { _active.value = Active(pkg, e, it) { job?.cancel() } }, isCancelled = { !isActive }, allowInsecureHttp = allowInsecureHttp)
+                if (last.state != State.READY) break
+            }
+            val missing = pkg.missingIn(pkg.targetDir(context))
+            val state = if (missing.isEmpty()) State.READY else last?.state?.takeIf { it != State.READY } ?: State.FAILED
+            val msg = if (missing.isEmpty()) "「${pkg.title}」已就绪" else "「${pkg.title}」还缺：" + missing.joinToString("、")
+            _active.value = Active(pkg, cur, Progress(state, 0, 0, msg), null)
+        }
+    }
+
+    fun cancel() { job?.cancel() }
+
+    /** 清掉已结束任务的结果文案（进行中的不能清） */
+    fun clear() { if (!isBusy()) _active.value = null }
+
+    /** 调用方把该函数设为 true 即可在下一个读取块结束后取消；已下载 .part 会保留以便下次续传。 */
+    fun download(entry: ModelDownloadCatalog.Entry, target: File, onProgress: (Progress) -> Unit = {}, isCancelled: () -> Boolean = { false }, allowInsecureHttp: Boolean = false): Progress =
+        download(Manifest(entry.targetPackageId, entry.id, entry.url, entry.sha256, entry.bytes), target, onProgress, isCancelled, allowInsecureHttp)
+
+    fun download(manifest: Manifest, target: File, onProgress: (Progress) -> Unit = {}, isCancelled: () -> Boolean = { false }, allowInsecureHttp: Boolean = false): Progress {
+        val https = manifest.url.startsWith("https://", ignoreCase = true)
+        val http = manifest.url.startsWith("http://", ignoreCase = true)
+        require(https || (allowInsecureHttp && http)) { "模型下载必须使用 HTTPS；仅在用户明确允许时才可使用 HTTP" }
+        require(manifest.sha256.matches(Regex("[0-9a-fA-F]{64}"))) { "manifest SHA-256 无效" }
+        require(manifest.bytes > 0) { "manifest 模型大小无效" }
+        val parent = target.parentFile ?: error("模型目标目录无效")
+        parent.mkdirs()
+        require(parent.usableSpace >= manifest.bytes + 16L * 1024 * 1024) { "存储空间不足，至少需要 ${manifest.bytes / 1_048_576 + 16} MB" }
+        val part = File(parent, target.name + ".part")
+        var raf: RandomAccessFile? = null
+        var conn: HttpURLConnection? = null
+        return try {
+            val existing = if (part.isFile) part.length() else 0L
+            conn = (URL(manifest.url).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 15_000; readTimeout = 30_000; requestMethod = "GET"
+                instanceFollowRedirects = true
+                if (existing > 0) setRequestProperty("Range", "bytes=$existing-")
+            }
+            conn.connect()
+            if (conn.responseCode !in 200..299 && conn.responseCode != HttpURLConnection.HTTP_PARTIAL) {
+                throw IllegalStateException("下载源返回 HTTP ${conn.responseCode}")
+            }
+            val append = existing > 0 && conn.responseCode == HttpURLConnection.HTTP_PARTIAL
+            val start = if (append) existing else 0L
+            if (!append && existing > 0) part.delete()
+            val total = manifest.bytes
+            onProgress(Progress(State.DOWNLOADING, start, total, "正在下载"))
+            raf = RandomAccessFile(part, "rw").apply { setLength(start); seek(start) }
+            conn.inputStream.use { input ->
+                val buf = ByteArray(1024 * 1024); var done = start
+                while (true) {
+                    if (isCancelled()) {
+                        val cancelled = Progress(State.CANCELLED, done, total, "已取消，已下载部分保留，下次续传")
+                        onProgress(cancelled); return cancelled
+                    }
+                    val n = input.read(buf); if (n < 0) break
+                    raf.write(buf, 0, n); done += n
+                    if (done > manifest.bytes) throw IllegalStateException("下载内容超过声明大小")
+                    onProgress(Progress(State.DOWNLOADING, done, total, "正在下载"))
+                }
+            }
+            raf.close(); raf = null
+            if (part.length() != manifest.bytes) throw IllegalStateException("文件大小不匹配：${part.length()} / ${manifest.bytes}")
+            onProgress(Progress(State.VERIFYING, part.length(), manifest.bytes, "正在校验 SHA-256"))
+            if (!sha256(part).equals(manifest.sha256, true)) { part.delete(); throw IllegalStateException("SHA-256 校验失败：文件与目录登记不一致，已删除，请重新下载") }
+            val old = File(parent, target.name + ".old")
+            old.delete()
+            val hadTarget = target.exists()
+            if (hadTarget && !target.renameTo(old)) throw IllegalStateException("旧文件无法暂存，已保留原文件")
+            if (!part.renameTo(target)) { old.takeIf { it.exists() }?.renameTo(target); throw IllegalStateException("文件切换失败，已恢复旧文件") }
+            old.delete()
+            val ready = Progress(State.READY, target.length(), target.length(), "下载完成")
+            onProgress(ready); ready
+        } catch (e: Throwable) {
+            raf?.close()
+            val failed = Progress(State.FAILED, if (part.isFile) part.length() else 0L, manifest.bytes, e.message ?: "下载失败")
+            onProgress(failed); failed
+        } finally { conn?.disconnect() }
+    }
+
+    fun install(context: Context, entry: ModelDownloadCatalog.Entry, onProgress: (Progress) -> Unit = {}, isCancelled: () -> Boolean = { false }, allowInsecureHttp: Boolean = false): InstallResult =
+        install(entry, File(context.filesDir, "models"), File(context.cacheDir, "model-dl").apply { mkdirs() }, onProgress) { e, target ->
+            download(e, target, onProgress, isCancelled, allowInsecureHttp)
+        }
+
+    /**
+     * 纯 JVM 核心：fetch 负责把 entry 下载到给定归档文件（生产走 download()，测试可直接拷一个本地归档）。
+     * 归档 → 解到缓存 → ModelInstaller 装进 files/models/<dirName>；单文件（声码器）→ .part 原子替换到位；最后按包的必需文件复核。
+     */
+    fun install(entry: ModelDownloadCatalog.Entry, modelsRoot: File, work: File, onProgress: (Progress) -> Unit = {}, fetch: (ModelDownloadCatalog.Entry, File) -> Progress): InstallResult {
+        val pkg = ModelPackages.byId(entry.targetPackageId)
+            ?: throw IllegalArgumentException("下载条目 ${entry.id} 指向未注册的模型包 ${entry.targetPackageId}")
+        val dir = File(modelsRoot, pkg.dirName)
+        val archive = File(work.apply { mkdirs() }, entry.id + ".download")
+        try {
+            // 归档：压缩包 + 解压副本 + 装进模型目录，按 3 倍压缩大小留空间
+            if (entry.isArchive) require(work.usableSpace >= entry.bytes * 3 + (64L shl 20)) { "存储空间不足，解包 ${entry.title} 至少需要 ${entry.bytes * 3 / 1_048_576 + 64} MB" }
+            val d = fetch(entry, archive)
+            if (d.state != State.READY) return InstallResult(pkg, dir, pkg.missingIn(dir), d.state, d.message)
+            if (entry.filePath != null) {
+                val dst = File(dir, entry.filePath).canonicalFile
+                if (!dst.path.startsWith(modelsRoot.canonicalPath + File.separator)) throw IllegalStateException("下载条目 ${entry.id} 的目标路径越出模型目录：${entry.filePath}")
+                dst.parentFile?.mkdirs()
+                val part = File(dst.parentFile, dst.name + ".part")
+                archive.copyTo(part, overwrite = true)
+                if (dst.exists()) dst.delete()
+                if (!part.renameTo(dst)) throw IllegalStateException("无法写入 ${dst.name}，请检查存储空间")
+            } else {
+                onProgress(Progress(State.VERIFYING, 0, entry.bytes, "正在解包"))
+                val tmp = File(work, entry.id + ".extract").apply { deleteRecursively(); mkdirs() }
+                val src = ModelArchive.extract(archive, tmp) { w -> onProgress(Progress(State.VERIFYING, w, entry.bytes, "正在解包")) }
+                ModelImporter.installFrom(src, modelsRoot, pkg)
+            }
+            val missing = pkg.missingIn(dir)
+            val msg = if (missing.isEmpty()) "「${pkg.title}」已就绪" else "已安装，但「${pkg.title}」还缺：" + missing.joinToString("、") + (if (ModelDownloadCatalog.forPackage(pkg.id).any { it.id != entry.id }) "（继续下载其余条目）" else "")
+            val state = if (missing.isEmpty()) State.READY else State.FAILED
+            onProgress(Progress(state, 0, 0, msg))
+            return InstallResult(pkg, dir, missing, state, msg)
+        } catch (e: Throwable) {
+            val msg = e.message ?: e.javaClass.simpleName
+            onProgress(Progress(State.FAILED, 0, 0, msg))
+            return InstallResult(pkg, dir, pkg.missingIn(dir), State.FAILED, msg)
+        } finally {
+            archive.delete()
+            File(work, entry.id + ".extract").deleteRecursively()
+        }
+    }
+
+    private fun sha256(file: File): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input -> val b = ByteArray(1024 * 1024); while (true) { val n = input.read(b); if (n < 0) break; md.update(b, 0, n) } }
+        return md.digest().joinToString("") { "%02x".format(it) }
+    }
+}

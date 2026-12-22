@@ -39,7 +39,7 @@ class MusicViewModel(private val db: YouShengDatabase, private val ctx: Context)
                 val ext = extensionOf(ctx.contentResolver.getType(uri))
                 val dir = File(ctx.filesDir, "music").apply { mkdirs() }
                 val file = File(dir, name.replace(Regex("[^\\p{L}\\p{N}_-]"), "_") + "." + ext)
-                ctx.contentResolver.openInputStream(uri)?.use { ins ->
+                try { ctx.contentResolver.openInputStream(uri)?.use { ins ->
                     // 先看文档提供者报的大小，再在拷贝时硬性截断：两条路都卡 50 MB
                     val declared = runCatching {
                         ctx.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.SIZE), null, null, null)?.use { c ->
@@ -57,7 +57,7 @@ class MusicViewModel(private val db: YouShengDatabase, private val ctx: Context)
                             out.write(buf, 0, n)
                         }
                     }
-                } ?: error("无法读取所选文件")
+                } ?: error("无法读取所选文件") } catch (e: Exception) { file.delete(); throw e }
 
                 val dur = runCatching { MediaMetadataRetriever().let { r -> r.setDataSource(file.absolutePath); r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L } }.getOrDefault(0L)
                 db.musicAssetDao().upsert(MusicAsset(id = "music-" + UUID.randomUUID().toString().take(8), title = title.ifBlank { name }, category = category, path = file.absolutePath, durationMs = dur, builtin = false))

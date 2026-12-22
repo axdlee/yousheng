@@ -14,6 +14,8 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.util.UUID
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /** 栏目删除后从回收站找回的素材归入这个栏目（没有就懒创建） */
 const val UNCATEGORIZED_ID = "uncategorized"
@@ -37,6 +39,13 @@ data class MaterialJson(
     val voiceHint: String? = null,
     val musicHint: String? = null,
     val segments: List<MaterialSegment>? = null,
+    // 以下为导出时附带的库内状态：旧文件没有这些字段就按缺省处理（第五轮审计 D8：备份自己的库再导入不丢审核态/收藏/必播）
+    val reviewStatus: String? = null,
+    val favorite: Boolean? = null,
+    val pinned: Boolean? = null,
+    val playCount: Int? = null,
+    val lastPlayedAt: Long? = null,
+    val createdAt: Long? = null,
 )
 
 @Serializable
@@ -52,6 +61,9 @@ class MaterialRepository(private val db: YouShengDatabase) {
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = true; encodeDefaults = true }
 
     fun observeAll(): Flow<List<Material>> = db.materialDao().observeAllLive()
+
+    /** 只数条数：首页「库里有没有可播内容」不该把全部素材拉进内存（12-22 第五轮审计） */
+    fun observeLiveCount(): Flow<Int> = db.materialDao().observeLiveCount()
 
     /** 含回收站：素材页的回收站视图需要看到 deletedAt != null 的条目 */
     fun observeAllWithTrash(): Flow<List<Material>> = db.materialDao().observeAllWithTrash()
@@ -72,18 +84,27 @@ class MaterialRepository(private val db: YouShengDatabase) {
         return runCatching { db.materialFtsDao().search(tokens.joinToString(" ")) }.getOrDefault(emptyList())
     }
 
+    /** 清掉一条素材的全部已合成音频：先删 wav 文件再删表行（只删行会在 files/audio 留下永远没人引用的孤儿文件） */
+    private suspend fun purgeAudio(materialId: String) {
+        val rows = withContext(Dispatchers.IO) { db.audioCacheDao().byMaterial(materialId) }
+        if (rows.isNotEmpty()) withContext(Dispatchers.IO) { rows.forEach { r -> runCatching { java.io.File(r.path).delete() } } }
+        db.audioCacheDao().deleteByMaterial(materialId)
+    }
+
     /** 保存（新建或编辑）：补齐哈希/指纹，写主表并同步 FTS。 */
     suspend fun save(m: Material): Material {
         val now = System.currentTimeMillis()
         // 稿子（正文/分段/声音剧本）变了，旧音频就不能再播：按素材清掉所有音色的缓存，下一条播到时重新合成
         val old = db.materialDao().byId(m.id)
-        if (old != null && (old.speechText != m.speechText || old.segmentsJson != m.segmentsJson || old.soundScriptJson != m.soundScriptJson)) {
-            db.audioCacheDao().deleteByMaterial(m.id)
-        }
+        if (old != null && (old.speechText != m.speechText || old.segmentsJson != m.segmentsJson || old.soundScriptJson != m.soundScriptJson)) purgeAudio(m.id)
+        val hash = TextNormalizer.sha256(TextNormalizer.normalize(m.title + m.speechText))
+        // 同内容还在回收站里：唯一索引连软删行一起管，直接写会撞索引闪退；回收站那份让位（用户正在重新保存同样的内容）
+        val clash = db.materialDao().byHashAny(hash)
+        if (clash != null && clash.id != m.id && clash.deletedAt != null) hardDelete(clash.id)
         val ready = m.copy(
             displayText = m.displayText.ifBlank { m.title },
             speechText = m.speechText.ifBlank { m.displayText.ifBlank { m.title } },
-            normalizedHash = TextNormalizer.sha256(TextNormalizer.normalize(m.title + m.speechText)),
+            normalizedHash = hash,
             similaritySignature = TextNormalizer.simhash(TextNormalizer.normalize(m.speechText)).toString(),
             createdAt = if (m.createdAt == 0L) now else m.createdAt,
             deletedAt = null,
@@ -154,7 +175,13 @@ class MaterialRepository(private val db: YouShengDatabase) {
         for (m in byIds(ids)) db.materialFtsDao().insertAll(listOf(toFts(m)))
     }
 
-    suspend fun hardDelete(id: String) { db.materialDao().hardDelete(id); db.materialFtsDao().delete(id) }
+    /** 彻底删除：连同已合成的音频文件与缓存行一起清（第五轮审计 D5：以前只删库行，wav 永久留在 files/audio） */
+    suspend fun hardDelete(id: String) {
+        db.audioCacheDao().byMaterial(id).forEach { c -> runCatching { java.io.File(c.path).delete() } }
+        db.audioCacheDao().deleteByMaterial(id)
+        purgeAudio(id)
+        db.materialDao().hardDelete(id); db.materialFtsDao().delete(id)
+    }
 
     /** 重建 FTS（迁移或导入后调用）。 */
     suspend fun rebuildFts() {
@@ -185,17 +212,19 @@ class MaterialRepository(private val db: YouShengDatabase) {
 
     // ---------------------------------------------------------------- 导入 / 导出
 
-    fun exportJson(list: List<Material>): String {
+    /** 导出在 Default 线程序列化：万条素材 prettyPrint 要几百毫秒，不能压主线程 */
+    suspend fun exportJson(list: List<Material>): String = withContext(Dispatchers.Default) {
         val pack = MaterialPack(exportedAt = System.currentTimeMillis(), materials = list.map { toJson(it) })
-        return json.encodeToString(pack)
+        json.encodeToString(pack)
     }
 
-    fun exportCsv(list: List<Material>): String = buildString {
-        appendLine("title,displayText,speechText,categoryId,tags,author,sourceUrl,emotion,tone")
+    suspend fun exportCsv(list: List<Material>): String = withContext(Dispatchers.Default) { buildString {
+        // origin / voiceHint / musicHint 也导出，否则换机导入后来源与声音提示全丢；segments 结构化只在 JSON 包里
+        appendLine("title,displayText,speechText,categoryId,tags,author,sourceUrl,emotion,tone,origin,voiceHint,musicHint")
         for (m in list) {
-            appendLine(listOf(m.title, m.displayText, m.speechText, m.categoryId, m.tags, m.author.orEmpty(), m.sourceUrl.orEmpty(), m.emotion.orEmpty(), m.tone.orEmpty()).joinToString(",") { csv(it) })
+            appendLine(listOf(m.title, m.displayText, m.speechText, m.categoryId, m.tags, m.author.orEmpty(), m.sourceUrl.orEmpty(), m.emotion.orEmpty(), m.tone.orEmpty(), m.origin.name, m.voiceHint.orEmpty(), m.musicHint.orEmpty()).joinToString(",") { csv(it) })
         }
-    }
+    } }
 
     fun parse(text: String, fileName: String): List<Material> = when {
         fileName.endsWith(".json", true) || text.trimStart().startsWith("{") -> parseJson(text)
@@ -203,7 +232,8 @@ class MaterialRepository(private val db: YouShengDatabase) {
         else -> parseTxt(text)
     }
 
-    fun parseJson(text: String): List<Material> = runCatching { json.decodeFromString<MaterialPack>(text).materials.map { fromJson(it) } }.getOrElse { emptyList() }
+    /** 格式错误直接抛：调用方会把原因回给用户（以前吞成空列表，用户只看到「没解析出素材」） */
+    fun parseJson(text: String): List<Material> = json.decodeFromString<MaterialPack>(text).materials.map { fromJson(it) }
 
     /** 纯文本：空行分块，每块一条；首行形如「标题：xxx」或「# xxx」时作为标题，其余为正文。 */
     fun parseTxt(text: String): List<Material> = text.split(Regex("\\n\\s*\\n")).map { it.trim() }.filter { it.isNotEmpty() }.map { block ->
@@ -233,6 +263,9 @@ class MaterialRepository(private val db: YouShengDatabase) {
                 sourceUrl = row(r, "sourceurl").ifBlank { null },
                 emotion = row(r, "emotion").ifBlank { null },
                 tone = row(r, "tone").ifBlank { null },
+                voiceHint = row(r, "voicehint").ifBlank { null },
+                musicHint = row(r, "musichint").ifBlank { null },
+                origin = MaterialOrigin.entries.firstOrNull { it.name.equals(row(r, "origin"), ignoreCase = true) } ?: MaterialOrigin.USER,
             )
         }
     }
@@ -241,7 +274,8 @@ class MaterialRepository(private val db: YouShengDatabase) {
     suspend fun preview(list: List<Material>): List<ImportRow> {
         val live = db.materialDao().allLive()
         val byHash = live.groupBy { it.normalizedHash }
-        val near = nearDuplicates(live + list)
+        // SimHash 两两比对是 O(n²)：万条库在主线程跑会直接 ANR，放 Default 线程
+        val near = withContext(Dispatchers.Default) { nearDuplicates(live + list) }
         return list.map { m ->
             ImportRow(m, duplicate = byHash.containsKey(m.normalizedHash), near = near.firstOrNull { g -> g.any { it.id == m.id } }?.filter { it.id != m.id }?.map { it.title }.orEmpty())
         }
@@ -254,11 +288,25 @@ class MaterialRepository(private val db: YouShengDatabase) {
             if (m.origin == MaterialOrigin.CURATED || m.origin == MaterialOrigin.USER) m.copy(reviewStatus = ReviewStatus.APPROVED) else m
         }
         if (chosen.isEmpty()) return 0
-        db.withTransaction {
-            db.materialDao().upsertAll(chosen)
-            db.materialFtsDao().insertAll(chosen.map { toFts(it) })
+        // 导入包里的栏目 id 本机没有（别人导出的 CSV / 栏目已删）：归到「未分类」，否则列表显示英文 id、调度永远选不到
+        val liveCats = db.categoryDao().all()
+        val liveIds = liveCats.map { it.id }.toSet()
+        val orphans = chosen.filter { it.categoryId.isNotBlank() && it.categoryId !in liveIds }
+        if (orphans.isNotEmpty() && UNCATEGORIZED_ID !in liveIds) {
+            db.categoryDao().upsert(Category(id = UNCATEGORIZED_ID, name = "未分类", description = "导入或恢复时原栏目已不存在的素材", sortOrder = (liveCats.maxOfOrNull { it.sortOrder } ?: 0) + 10, builtin = false))
         }
-        return chosen.size
+        val fixed = chosen.map { m -> if (m.categoryId.isNotBlank() && m.categoryId !in liveIds) m.copy(categoryId = UNCATEGORIZED_ID) else m }
+            .filter { m ->
+                // 与 save 同口径：回收站里的同内容行让位，库内活着的同内容行撞唯一索引插不进（用户选了「不跳过重复」也只能丢，回执按实际数）
+                val clash = db.materialDao().byHashAny(m.normalizedHash)
+                if (clash != null && clash.id != m.id && clash.deletedAt != null) hardDelete(clash.id)
+                clash == null || clash.id == m.id || clash.deletedAt != null
+            }
+        db.withTransaction {
+            db.materialDao().upsertAll(fixed)
+            db.materialFtsDao().insertAll(fixed.map { toFts(it) })
+        }
+        return fixed.size
     }
 
     // ---------------------------------------------------------------- 转换
@@ -267,15 +315,17 @@ class MaterialRepository(private val db: YouShengDatabase) {
         title: String, displayText: String = "", speechText: String = "", categoryId: String = "user", tags: List<String> = emptyList(),
         origin: MaterialOrigin = MaterialOrigin.USER, author: String? = null, sourceUrl: String? = null, rightsStatus: String? = null,
         emotion: String? = null, tone: String? = null, voiceHint: String? = null, musicHint: String? = null, segments: List<MaterialSegment>? = null,
+        id: String? = null, reviewStatus: ReviewStatus? = null, favorite: Boolean = false, pinned: Boolean = false, playCount: Int = 0, lastPlayedAt: Long? = null, createdAt: Long? = null,
     ): Material {
         val body = speechText.ifBlank { displayText.ifBlank { title } }
         return Material(
-            id = "m-" + UUID.randomUUID().toString().take(12), title = title.trim(), displayText = displayText.ifBlank { title }.trim(), speechText = body.trim(),
+            id = id ?: "m-" + UUID.randomUUID().toString().take(12), title = title.trim(), displayText = displayText.ifBlank { title }.trim(), speechText = body.trim(),
             categoryId = categoryId, tags = tags.joinToString(","), origin = origin, author = author, sourceUrl = sourceUrl, rightsStatus = rightsStatus,
             emotion = emotion, tone = tone, voiceHint = voiceHint, musicHint = musicHint,
             normalizedHash = TextNormalizer.sha256(TextNormalizer.normalize(title + body)),
             similaritySignature = TextNormalizer.simhash(TextNormalizer.normalize(body)).toString(),
-            createdAt = System.currentTimeMillis(), reviewStatus = if (origin == MaterialOrigin.USER) ReviewStatus.APPROVED else ReviewStatus.UNREVIEWED,
+            createdAt = createdAt ?: System.currentTimeMillis(), reviewStatus = reviewStatus ?: if (origin == MaterialOrigin.USER) ReviewStatus.APPROVED else ReviewStatus.UNREVIEWED,
+            favorite = favorite, pinned = pinned, playCount = playCount, lastPlayedAt = lastPlayedAt,
             segmentsJson = segments?.takeIf { it.isNotEmpty() }?.let { PlanCodec.encodeMaterialSegments(it) },
         )
     }
@@ -285,12 +335,15 @@ class MaterialRepository(private val db: YouShengDatabase) {
         author = m.author, sourceUrl = m.sourceUrl, rightsStatus = m.rightsStatus, factRefs = m.factRefs, emotion = m.emotion, tone = m.tone,
         voiceHint = m.voiceHint, musicHint = m.musicHint,
         segments = m.segmentsJson?.let { runCatching { PlanCodec.decodeMaterialSegments(it) }.getOrNull() },
+        reviewStatus = m.reviewStatus.name, favorite = m.favorite, pinned = m.pinned, playCount = m.playCount, lastPlayedAt = m.lastPlayedAt, createdAt = m.createdAt,
     )
 
     private fun fromJson(j: MaterialJson): Material = draft(
         title = j.title, displayText = j.displayText, speechText = j.speechText, categoryId = j.categoryId, tags = j.tags,
         origin = runCatching { MaterialOrigin.valueOf(j.origin) }.getOrDefault(MaterialOrigin.USER), author = j.author, sourceUrl = j.sourceUrl,
         rightsStatus = j.rightsStatus, emotion = j.emotion, tone = j.tone, voiceHint = j.voiceHint, musicHint = j.musicHint, segments = j.segments,
+        id = j.id, reviewStatus = j.reviewStatus?.let { s -> runCatching { ReviewStatus.valueOf(s) }.getOrNull() }, favorite = j.favorite == true, pinned = j.pinned == true,
+        playCount = j.playCount ?: 0, lastPlayedAt = j.lastPlayedAt, createdAt = j.createdAt,
     )
 
     private fun toFts(m: Material) = MaterialFts(materialId = m.id, title = m.title, tokens = tokenize(m.title + " " + m.displayText + " " + m.tags).joinToString(" "))

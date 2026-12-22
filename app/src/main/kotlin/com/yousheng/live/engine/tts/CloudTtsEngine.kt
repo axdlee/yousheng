@@ -69,7 +69,8 @@ class CloudTtsEngine(val cfg: CloudTtsConfig, customVoices: List<TtsVoice> = emp
     )
 
     override suspend fun synthesize(text: String, params: TtsParams, target: File): SynthesisResult = withContext(Dispatchers.IO) {
-        val v = voices.firstOrNull { it.speakerId == params.speakerId } ?: voices.first()
+        // 指定的音色不在表里（服务商删了克隆 / 表没刷新）就报错让上层回退，不静默换成第 0 个音色（对白双音色会变成同一人）
+        val v = voices.firstOrNull { it.speakerId == params.speakerId } ?: throw TtsException("云端音色（speakerId=" + params.speakerId + "）不在当前音色表里，请刷新音色表或换一个音色")
         // 克隆音色可能属于另一个云端模型（CosyVoice2 / MOSS-TTSD 都能克隆）：按音色选模型，预设音色沿用配置的模型
         val model = v.model ?: cfg.model
         val cosy = model.contains("CosyVoice", ignoreCase = true)
@@ -129,14 +130,15 @@ class CloudTtsEngine(val cfg: CloudTtsConfig, customVoices: List<TtsVoice> = emp
         private const val TAG = "YS/CloudTTS"
 
         /** 拉取账号自定义克隆音色（硅基流动 GET /audio/voice/list，返回 uri 直接当 voice 用）；失败返回空表并记日志 */
-        fun fetchCustomVoices(cfg: CloudTtsConfig): List<TtsVoice> {
+        /** 拉取服务商的克隆音色；返回 null = 这次没拉到（网络 / 非 200），调用方要保留旧表，不能当成「账号没有克隆」 */
+        fun fetchCustomVoices(cfg: CloudTtsConfig): List<TtsVoice>? {
             if (!cfg.isConfigured) return emptyList()
             return runCatching {
                 val c = (URL(cfg.baseUrl.trimEnd('/') + "/audio/voice/list").openConnection() as HttpURLConnection).apply {
                     connectTimeout = 10_000; readTimeout = 15_000; setRequestProperty("Authorization", "Bearer " + cfg.apiKey)
                 }
                 try {
-                    if (c.responseCode != 200) return emptyList()
+                    if (c.responseCode != 200) { Log.w(TAG, "拉取自定义音色失败 HTTP " + c.responseCode + "，保留旧表"); return null }
                     val arr = Json.parseToJsonElement(c.inputStream.bufferedReader().readText()).jsonObject["result"]?.jsonArray ?: return emptyList()
                     arr.mapNotNull { e ->
                         val o = e.jsonObject
@@ -146,7 +148,7 @@ class CloudTtsEngine(val cfg: CloudTtsConfig, customVoices: List<TtsVoice> = emp
                         TtsVoice(id = voiceIdOf(uri), speakerId = 0, displayName = name, lang = "zh", ref = uri, model = o["model"]?.jsonPrimitive?.content)
                     }
                 } finally { c.disconnect() }
-            }.getOrElse { Log.w(TAG, "拉取自定义音色失败: " + it.message); emptyList() }
+            }.getOrElse { Log.w(TAG, "拉取自定义音色失败: " + it.message + "，保留旧表"); null }
         }
 
         /**

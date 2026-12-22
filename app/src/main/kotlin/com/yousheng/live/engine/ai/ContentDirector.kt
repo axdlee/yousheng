@@ -2,6 +2,7 @@ package com.yousheng.live.engine.ai
 
 import com.yousheng.live.core.data.MaterialRepository
 import com.yousheng.live.core.data.db.YouShengDatabase
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.first
@@ -49,6 +50,9 @@ class ContentDirector(
 
     /** 最近作业（含进行中），供 UI 显示「正在准备新内容…」与取消按钮。 */
     fun recentJobs(limit: Int = 20): Flow<List<GenerationJob>> = jobs.recent(limit)
+
+    /** 清掉已结束的生成记录（进行中的不动），返回条数；创作室「清除已结束」 */
+    suspend fun clearFinishedJobs(): Int = jobs.deleteFinished()
     /** 作业总数：创作室「生成任务」分页用（已加载数 < 总数 才显示「加载更多」）。 */
     fun jobCount(): Flow<Int> = jobs.observeCount()
     suspend fun hasActive(): Boolean = jobs.active().isNotEmpty()
@@ -144,8 +148,12 @@ class ContentDirector(
             )
             jobs.upsert(done)
             Result.success(Outcome(done, saved, result.rejected))
+        } catch (e: CancellationException) {
+            // 协程被取消（AiJobRunner 同 tag 重提 / 全部取消）：只标自己这条，再把异常抛回去让作业层收尾，别吞成 FAILED
+            jobs.updateStatus(id, ProductionStatus.CANCELLED, clock(), "已取消")
+            throw e
         } catch (e: Exception) {
-            val msg = LlmClient.redact(e.message ?: e.javaClass.simpleName)
+            val msg = LlmClient.friendly(e)
             // 被取消时 HTTP 请求返回后才抛 CancellationException，不能让协程异常文案盖掉「已取消」
             if (cancelled.contains(id)) jobs.updateStatus(id, ProductionStatus.CANCELLED, clock(), "已取消")
             else jobs.updateStatus(id, ProductionStatus.FAILED, clock(), msg)
@@ -228,8 +236,12 @@ class ContentDirector(
             val done = job.copy(updatedAt = clock(), gotCount = saved.size, status = ProductionStatus.TEXT_READY, message = text, materialIds = saved.joinToString(",") { it.id })
             jobs.upsert(done)
             Result.success(Outcome(done, saved, rejectedAll))
+        } catch (e: CancellationException) {
+            // 协程被取消（AiJobRunner 同 tag 重提 / 全部取消）：只标自己这条，再把异常抛回去让作业层收尾，别吞成 FAILED
+            jobs.updateStatus(id, ProductionStatus.CANCELLED, clock(), "已取消")
+            throw e
         } catch (e: Exception) {
-            val msg = LlmClient.redact(e.message ?: e.javaClass.simpleName)
+            val msg = LlmClient.friendly(e)
             // 被取消时 HTTP 请求返回后才抛 CancellationException，不能让协程异常文案盖掉「已取消」
             if (cancelled.contains(id)) jobs.updateStatus(id, ProductionStatus.CANCELLED, clock(), "已取消")
             else jobs.updateStatus(id, ProductionStatus.FAILED, clock(), msg)

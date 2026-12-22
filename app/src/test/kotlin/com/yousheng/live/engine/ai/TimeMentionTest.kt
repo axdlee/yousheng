@@ -12,6 +12,9 @@ class TimeMentionTest {
         assertEquals("灯先点上。直播间里人渐渐多了。" to 1, TimeMention.soften("灯先点上。现在是晚上八点，直播间里人渐渐多了。"))
         assertEquals("给你三点建议，都实用。" to 0, TimeMention.soften("给你三点建议，都实用。"))
         assertEquals("三点建议，都实用。" to 0, TimeMention.soften("三点建议，都实用。"))
+        // 第七轮审计：钟点后面不一定跟逗号，「晚上八点开播」也是要抹掉的钟点；没有时段词的「三点」仍当数量词保留
+        assertEquals("开播，灯先点上。" to 1, TimeMention.soften("晚上八点开播，灯先点上。"))
+        assertEquals("给你三点建议都实用。" to 0, TimeMention.soften("给你三点建议都实用。"))
     }
 
     @Test fun 时段与当前钟点核对() {

@@ -42,8 +42,8 @@ object AiJobRunner {
                 block()
             } catch (e: CancellationException) {
                 cancelledByUser = true
-                // 被取消：作业表里还挂着的「生成中」标成已取消，避免创作室堆僵尸任务（已取消的协程里要 NonCancellable 才能再挂起）
-                withContext(NonCancellable) { runCatching { AppGraph.director.cancelAllActive("已取消") } }
+                // 作业行由 ContentDirector 自己在 catch(CancellationException) 里标「已取消」；这里不再 cancelAllActive——
+                // 同 tag 重提时新作业已排进 mutex 等待，旧作业的收尾会把它一并标成取消（第七轮审计 P2-7）
                 throw e
             } finally {
                 // 同 tag 重提时，旧作业的 finally 不能清掉新作业的任务行或停止前台服务。

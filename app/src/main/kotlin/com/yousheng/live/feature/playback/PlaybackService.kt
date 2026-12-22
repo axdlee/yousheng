@@ -4,6 +4,7 @@ import android.app.PendingIntent
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.widget.Toast
 import android.util.Log
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -65,10 +66,12 @@ import com.yousheng.live.engine.tts.CloudTtsEngine
 import com.yousheng.live.engine.tts.PcmDecoder
 import com.yousheng.live.engine.tts.PolyphoneFixer
 import com.yousheng.live.engine.tts.SoundScriptRenderer
+import com.yousheng.live.engine.tts.SpokenText
 import com.yousheng.live.engine.tts.SuxinLightTtsEngine
 import com.yousheng.live.engine.tts.SpeechPart
 import com.yousheng.live.engine.tts.TtsCapabilities
 import com.yousheng.live.engine.tts.TtsEngine
+import com.yousheng.live.engine.tts.TtsVoice
 import com.yousheng.live.engine.tts.TtsParams
 import com.yousheng.live.engine.tts.ZipVoiceTtsEngine
 import com.yousheng.live.probe.audio.WavIo
@@ -88,6 +91,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
@@ -166,6 +170,7 @@ class PlaybackService : MediaSessionService() {
     private val synthesizing: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
     private val PREEMPTED = "合成被抢占"
     private var lastNotifKey = ""
+    private var lastNotifFavorite: Boolean? = null   // 上次写进媒体通知自定义按钮的收藏态
     /** 焕新产物首批音频就绪后，在下一条边界重载素材池（原子切换）。 */
     @Volatile private var poolDirty = false
     /** 按住说话期间为 true：合成循环在条目边界前等待，不起新的 TTS 任务。 */
@@ -175,6 +180,9 @@ class PlaybackService : MediaSessionService() {
     private var musicVolumeBeforePtt: Float? = null
     private var refreshJob: Job? = null
     private var lastSynthAt = 0L
+    /** 时长类判断一律用单调钟（elapsedRealtime）：系统时间被回拨/前调时，冷却、空闲释放、补货节流不会卡死或提前（第六轮审计） */
+    private fun nowMs(): Long = android.os.SystemClock.elapsedRealtime()
+    private var lastReplenishEl = 0L
     private var engineFailLogged = false
 
     private val audioDir by lazy { File(filesDir, "audio").apply { mkdirs() } }
@@ -236,11 +244,18 @@ class PlaybackService : MediaSessionService() {
             .setWakeMode(C.WAKE_MODE_LOCAL)
             .build()
             .apply { repeatMode = Player.REPEAT_MODE_ONE; volume = 0f }
-        mediaSession = MediaSession.Builder(this, speech)
+        // 系统媒体卡片 / 耳机键的播放暂停走服务状态机（第五轮审计 A1/B1/L7）：直接绑 speech 时，通知栏暂停只停了播放器、
+        // phase 仍是「播讲中」，在途合成完成后会自己恢复出声；播放键恢复不重起底乐、不记 RESUME；按住说话期间人声会压过录音
+        val sessionPlayer = object : androidx.media3.common.ForwardingPlayer(speech) {
+            override fun play() { if (pttHold) return; scope.launch { control.resume() } }
+            override fun setPlayWhenReady(playWhenReady: Boolean) { if (playWhenReady) play() else pause() }
+            override fun pause() { scope.launch { control.pause() } }
+        }
+        mediaSession = MediaSession.Builder(this, sessionPlayer)
             .setId("playback")   // 同进程还有探针会话：Media3 1.11 要求会话 ID 唯一，空 ID 第二个会话会直接崩溃
             .setSessionActivity(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
             .setCallback(sessionCallback)
-            .setCustomLayout(notificationButtons())
+            .setCustomLayout(notificationButtons(false))
             .build()
         setMediaNotificationProvider(DefaultMediaNotificationProvider.Builder(this).setChannelName(R.string.notif_channel_playback).build())
         // Media3 只管理已 addSession 的会话：不加的话媒体通知永远不会替换自建的「正在准备播讲」通知（真机 2026-12-19 09:40 实测）
@@ -252,8 +267,8 @@ class PlaybackService : MediaSessionService() {
             val rule = com.yousheng.live.engine.tts.PolyphoneFixer.VERSION * 100 + com.yousheng.live.engine.tts.AudioPost.VERSION
             if (cur.pronVersion != rule) {
                 val old = db.audioCacheDao().all()
-                old.forEach { c -> runCatching { File(c.path).delete() } }
-                db.audioCacheDao().clear()
+                // 规则升级可能有几百个文件：删文件放 IO 线程，服务主线程只做状态切换（第五轮审计 L8'）
+                withContext(Dispatchers.IO) { old.forEach { c -> runCatching { File(c.path).delete() } }; db.audioCacheDao().clear() }
                 com.yousheng.live.core.data.AppGraph.settings.setPronVersion(rule)
                 log("CACHE", "音频规则升级到 v$rule（读法 v${com.yousheng.live.engine.tts.PolyphoneFixer.VERSION} + 后处理 v${com.yousheng.live.engine.tts.AudioPost.VERSION}）", mapOf("作废缓存" to old.size))
                 statusText = "音频规则已更新，正在重新合成音频"; publish()
@@ -280,8 +295,8 @@ class PlaybackService : MediaSessionService() {
                     stageLoaded = true
                 }
                 if (prevSig != polySigOf(s)) scope.launch { invalidateAudioCache("读法规则已改"); AppGraph.settings.setPolySig(polySigOf(s)) }
-                // 线程数或步数改了都要重载引擎（构造时固定）
-                if (s.zipThreads != prevThreads || s.zipSteps != prevSteps) scope.launch { engineMutex.withLock { if (zipInst != null) { val old = zipInst!!; zipInst = null; if (engine === old) engine = null; old.release(); log("TTS", "本地引擎参数改为 " + s.zipThreads + " 线程 / " + s.zipSteps + " 步，ZipVoice 下次使用时重新加载", emptyMap()) } } }
+                // 线程数或步数改了都要重载引擎（构造时固定）。有合成在飞时不能 free 原生模型（use-after-free）：只记脏，等空闲再换（第五轮审计 L1）
+                if (s.zipThreads != prevThreads || s.zipSteps != prevSteps) { zipParamsDirty = true; scope.launch { reloadZipIfIdle() } }
                 cloudCfg = AppGraph.settings.cloudTts.first()
                 publish()   // 云端 TTS 配置变化要立刻反映到首页「云端 TTS 已配置/未配置」
                 com.yousheng.live.core.model.BroadcasterProfileRuntime.current = s.profile
@@ -314,8 +329,11 @@ class PlaybackService : MediaSessionService() {
 
     /** 作废全部已合成音频（删文件 + 清表），下次播放按当前规则重合成 */
     private suspend fun invalidateAudioCache(reason: String) {
-        val old = db.audioCacheDao().all()
-        old.forEach { c -> runCatching { File(c.path).delete() } }
+        val old = withContext(Dispatchers.IO) {
+            val rows = db.audioCacheDao().all()
+            rows.forEach { c -> runCatching { File(c.path).delete() } }   // 万条缓存逐文件删是磁盘 IO，不压主线程
+            rows
+        }
         db.audioCacheDao().clear()
         log("CACHE", reason + "，作废音频缓存", mapOf("条数" to old.size))
         if (old.isNotEmpty()) { statusText = "读法规则已更新，正在重新合成音频"; publish() }
@@ -337,6 +355,8 @@ class PlaybackService : MediaSessionService() {
                 if (session != null && phase != SessionState.STOPPED) {
                     if (phase != SessionState.PLAYING) control.resume() else Log.i(TAG, "已在播讲中")
                 } else startSession(planId)
+                // 没方案 / 起播失败：不能挂着「正在准备播讲…」的前台通知常驻（第五轮审计 L10）
+                if (session == null) retireIfIdle()
                 }
             }
             ACTION_STOP -> scope.launch { control.stop() }
@@ -365,15 +385,33 @@ class PlaybackService : MediaSessionService() {
         phaseTimer?.cancel(); tickerJob?.cancel(); replenishJob?.cancel(); refreshJob?.cancel(); prefetchJob?.cancel()
         mediaSession?.release()
         speech.release(); music.release()
+        previewPlayer?.release(); previewPlayer = null
+        // 服务销毁时释放原生模型，否则 ZipVoice 的 ~200 MB 常驻进程（第五轮审计 B6/L8）
+        runCatching { zipInst?.release() }; zipInst = null
+        runCatching { suxinInst?.release() }; suxinInst = null
+        runCatching { cloudInst?.release() }; cloudInst = null
+        engine = null
         PlaybackLink.detach(dispatcher)
         scope.cancel()
         super.onDestroy()
     }
 
+    /** 停播且没有任何在途合成 / 试听 / 预合成：退出前台并结束服务，不留常驻通知（第五轮审计 B2/L10）。下次「开始」由 PlaybackLink 重新拉起。 */
+    private fun retireIfIdle() {
+        if (session != null || onDemand.get() + bgDemand.get() > 0 && (previewing.get() || preSynthing.get())) return
+        androidx.core.app.ServiceCompat.stopForeground(this, androidx.core.app.ServiceCompat.STOP_FOREGROUND_REMOVE)
+        stopSelf()
+        Log.i(TAG, "播讲已停，服务退出")
+    }
+
     // ------------------------------------------------------------------ 会话
 
     /** 新开场：方案 → 素材池 → 会话 → 第一条。启动后立即让会话播放器出声（占位静音），Media3 据此提升前台，避免 startForegroundService 超时 ANR。 */
-    private suspend fun startSession(planId: String?) {
+    private val startMutex = kotlinx.coroutines.sync.Mutex()
+
+    private suspend fun startSession(planId: String?) = startMutex.withLock {
+        // 「开始」快速双击 / 首页与浮窗连点会并发进来：锁内二次判定，不再落第二条孤儿会话（第五轮审计 L3）
+        if (session != null && phase != SessionState.STOPPED) return@withLock
         val s = settings
         val p = withContext(Dispatchers.IO) { (planId ?: s.lastPlanId).let { db.planDao().byId(it) } ?: db.planDao().all().firstOrNull() }
             ?: run {
@@ -382,7 +420,7 @@ class PlaybackService : MediaSessionService() {
                 statusText = ""
                 publish()
                 PlaybackLink.emitResult(CommandResult("", com.yousheng.live.core.model.CommandStatus.FAILED, "还没有节目方案：先在首页放入示例内容，或到 AI 创作室建一个节目"))
-                return
+                return@withLock
             }
         val segs = PlanCodec.decodeSegments(p.segmentsJson)
         plan = p; segments = segs
@@ -442,6 +480,7 @@ class PlaybackService : MediaSessionService() {
         }
         session = null
         currentItem = null
+        synchronized(pendingInserts) { pendingInserts.clear() }   // 插播属于这一场：不清的话下一场会先播上一场的点播（第五轮审计 L6）
         schedule = ScheduleState.of(schedule.plan, segments)
         phase = state
         statusText = ""
@@ -458,7 +497,7 @@ class PlaybackService : MediaSessionService() {
         withContext(Dispatchers.IO) { for (c in cats) { val all = db.materialDao().byCategory(c); sketches += all.count { ContentSpec.isSketch(it) && !it.pinned }; by[c] = all.filter { !ContentSpec.isSketch(it) || it.pinned } } }
         // 栏目里只剩简注（刚「放入示例内容」、还没写讲解稿）：一条不播会让点灯直接掉进「只听音乐」，用户以为播放坏了（2026-12-21 模拟器复现）。
         // 这种栏目退一步按原文播，状态行说明是简注；写了讲解稿后正式稿优先、简注自然被挤出去。
-        for (c in cats) { val full = withContext(Dispatchers.IO) { db.materialDao().byCategory(c) }; if (by[c].orEmpty().isEmpty() && full.isNotEmpty()) { by[c] = full; sketchFallback += full.size } }
+        for (c in cats) { val full = by[c]?.takeIf { it.isNotEmpty() } ?: withContext(Dispatchers.IO) { db.materialDao().byCategory(c) }; if (full.isNotEmpty()) { by[c] = full; sketchFallback += full.size } }
         if (sketches > 0) log("POOL", "简注不播", mapOf("count" to sketches, "放行为空栏目兜底" to sketchFallback))
         categoryNames = categories.associate { it.id to it.name }
         val stats = withContext(Dispatchers.IO) { db.playEventDao().categorySkipStats() }
@@ -486,8 +525,7 @@ class PlaybackService : MediaSessionService() {
         val all = withContext(Dispatchers.IO) { db.voiceProfileDao().allActive() }
         if (eng == null) return com.yousheng.live.engine.tts.VoicePicker.pick(settings.voiceMode, all, preferred, settings.voiceId, hints)
         // 随机 / AI 搭配只在该引擎家族内选（云端引擎别挑中本地克隆），家族内没人选才退回全量
-        val family = com.yousheng.live.engine.tts.VoiceCatalog.familyOf(eng.id)
-        val pool = all.filter { com.yousheng.live.engine.tts.VoiceCatalog.familyOf(it.engineId) == family }
+        val pool = all.filter { sameFamily(it, eng) }
         return com.yousheng.live.engine.tts.VoicePicker.pick(settings.voiceMode, pool, preferred, settings.voiceId, hints)
             ?: com.yousheng.live.engine.tts.VoicePicker.pick(settings.voiceMode, all, preferred, settings.voiceId, hints)
     }
@@ -602,7 +640,7 @@ class PlaybackService : MediaSessionService() {
 
     private suspend fun playItem(item: QueueItem) {
         currentItem = item
-        itemStartedAt = System.currentTimeMillis()
+        itemStartedAt = nowMs()
         placeholder = false
         when (item.kind) {
             SegmentKind.MUSIC -> {
@@ -642,18 +680,27 @@ class PlaybackService : MediaSessionService() {
                     publish()
                     // 这条正被补货循环合成：等它完成直接播（真机 2026-12-20：取消正在进行的 80 秒云端请求再重来，白等一分钟）
                     if (mat.id in synthesizing) {
-                        val waitUntil = System.currentTimeMillis() + 90_000
-                        while (mat.id in synthesizing && session != null && currentItem?.id == item.id && System.currentTimeMillis() < waitUntil) delay(250)
+                        val waitUntil = nowMs() + 90_000
+                        while (mat.id in synthesizing && session != null && currentItem?.id == item.id && nowMs() < waitUntil) delay(250)
                         if (session == null || currentItem?.id != item.id) return
                         findCached(mat)?.let { startSpeech(item, mat, it); return }
                     }
                     onDemand.incrementAndGet()
-                    synthGen.incrementAndGet()
-                    engine?.cancel(); zipInst?.cancel(); cloudInst?.cancel()
+                    val gen = synthGen.incrementAndGet()
+                    engine?.cancel(); zipInst?.cancel(); suxinInst?.cancel(); cloudInst?.cancel()
                     val result = try { synthesizeMaterial(mat) } finally { onDemand.decrementAndGet() }
                     // 被下一条/停止/插播抢占：这条已不属于当前，什么都不报，由新条目的流程接管
                     if (session == null || currentItem?.id != item.id) return
-                    if (result == null && lastSynthError == PREEMPTED) return playItem(item)   // 换音色取消了合成：用新音色重来
+                    // 只有真的被抢占（换音色/取消让 synthGen 变了）才重来；同一代合成返回 null 而没有原因也不再递归（第六轮审计：无限重试）
+                    if (result == null && lastSynthError == PREEMPTED && synthGen.get() != gen) return playItem(item)
+                    val voiceErr = lastSynthError?.takeIf { it.startsWith("音色「") }
+                    if (result == null && voiceErr != null) {
+                        // 音色本身坏了（参考文本为空/含英文）：等一分钟再试还是它，垫场只会无限循环——直接停下并把原因说清楚
+                        log("PLAY", "音色不可用，播讲停止", mapOf("error" to voiceErr))
+                        control.stop()
+                        if (session == null) { statusText = voiceErr + "；请到音色管理修正，或换一个音色"; publish() }
+                        return
+                    }
                     if (result == null) {
                         // 云端暂不可用（未配 Key / 断网 / 限流 / 鉴权 / 冷却中）：连跳多条只会更快冷场，改底乐垫场后再试，时长逐次加长
                         val minutes = (cloudBridgeCount + 1).coerceIn(1, 5)
@@ -686,14 +733,14 @@ class PlaybackService : MediaSessionService() {
         speech.prepare(); speech.play()
         placeholder = false
         statusText = ""
-        startBed()
+        // 合成期间被暂停/接管：音频就绪但不播出，等恢复后再 play；这时不起底乐（原来先起再压回去，600 ms 内又拉起会叠）（第五轮审计 B7）
+        if (phase == SessionState.PAUSED) speech.pause()
+        else if (phase == SessionState.TAKEOVER) stopSpeechOnly()
+        else startBed()
         publish()
         log("PLAY", "开始播讲", mapOf("material" to mat.id, "title" to mat.title, "durationMs" to audio.durationMs, "kind" to item.kind.name))
         scope.launch { logEvent(PlayEventType.START, mat.id, positionMs = 0) }
         startTicker()
-        // 合成期间被暂停/接管：音频就绪但不播出，等恢复后再 play
-        if (phase == SessionState.PAUSED) { speech.pause(); releaseBed("暂停") }
-        else if (phase == SessionState.TAKEOVER) stopSpeechOnly()
         prefetchUpcoming()
     }
 
@@ -734,12 +781,14 @@ class PlaybackService : MediaSessionService() {
     /** advance=false：调用方自行推进（插播立即播放、手动结束栏目），避免二次推进。 */
     private suspend fun finishItem(skipped: Boolean, note: String? = null, advance: Boolean = true) {
         val item = currentItem ?: return
+        // 进入即同步置空：播完 / 出错 / 跳过同时触发时第二次调用直接返回，不会双写 PlayEvent、两次 onItemFinished（第五轮审计 L5）
+        currentItem = null
         phaseTimer?.cancel()
         tickerJob?.cancel()
         if (item.kind == SegmentKind.SPEECH) releaseBed(if (skipped) "跳过" else "播完")
         val durationMs = if (item.kind == SegmentKind.SPEECH) {
             if (placeholder) 0L else if (skipped) speech.currentPosition.coerceAtLeast(0L) else (itemAudioMs.takeIf { it > 0 } ?: item.durationMs ?: speech.duration.takeIf { it != C.TIME_UNSET } ?: 0L)
-        } else if (skipped) (System.currentTimeMillis() - itemStartedAt).coerceIn(0L, item.plannedMs ?: Long.MAX_VALUE) else item.plannedMs ?: 0L
+        } else if (skipped) (nowMs() - itemStartedAt).coerceIn(0L, item.plannedMs ?: Long.MAX_VALUE) else item.plannedMs ?: 0L
         val mat = item.materialId?.let { withContext(Dispatchers.IO) { db.materialDao().byId(it) } }
         // 先用播前状态把素材归入滚动窗口象限，再写 lastPlayedAt
         if (session != null) schedule = scheduler.onItemFinished(schedule, skipped, item, durationMs, pool)
@@ -753,10 +802,14 @@ class PlaybackService : MediaSessionService() {
             db.playEventDao().insert(PlayEvent(0, item.sessionId, item.materialId, if (skipped) PlayEventType.SKIP else PlayEventType.COMPLETE, System.currentTimeMillis(), durationMs, note))
         }
         log("PLAY", if (skipped) "跳过" else "播完", mapOf("material" to item.materialId, "durationMs" to durationMs, "kind" to item.kind.name))
-        currentItem = null
         if (session == null) return
         stopSpeechOnly()
-        if (!advance) return
+        if (!advance) {
+            // 调用方自己推进，但这条确实结束了：排队的 AFTER_ITEM 命令不该等到下一个自然边界（第八轮审计，走查 §3 已知问题）；
+            // 同样放独立协程——调用方多半经分发器持锁进来，同步执行会死锁
+            scope.launch { dispatcher.onItemBoundary() }
+            return
+        }
         // 边界分发与推进放到独立协程：skip() 经分发器持锁调用本方法，若在此同步执行 onItemBoundary 会与分发器互斥锁死锁，
         // 且同步合成下一条会让后续指令（暂停等）一直等锁。至少等 100ms，保证外层 advance() 已释放推进锁。
         scope.launch {
@@ -783,6 +836,28 @@ class PlaybackService : MediaSessionService() {
         speech.repeatMode = Player.REPEAT_MODE_OFF
         speech.stop()
         speech.volume = 1f
+    }
+
+    /** 失去音频焦点 / 拔耳机：播放器已被 ExoPlayer 停下，状态机跟着进「已暂停」，底乐也要停——否则首页仍显示直播中、只剩音乐在响（第五轮审计 A1/A2）。 */
+    private suspend fun onExternalPause(why: String) {
+        if (phase != SessionState.PLAYING && phase != SessionState.MUSIC_ONLY && phase != SessionState.SILENCE) return
+        phaseBeforePause = phase
+        phase = SessionState.PAUSED
+        stopBed()
+        logEvent(PlayEventType.PAUSE, currentItem?.materialId, speech.currentPosition, why)
+        log("PLAY", "系统暂停：" + why, mapOf("phase" to phaseBeforePause.name))
+        publish()
+    }
+
+    /** 点播等「必须出声」的操作前，把暂停 / 接管 / 只听音乐 / 留白态拉回播讲态；按住说话中不动（松手由 pttEnd 恢复）。 */
+    private suspend fun resumeToPlaying(why: String) {
+        if (phase == SessionState.PLAYING || pttHold) return
+        val from = phase
+        if (from == SessionState.TAKEOVER) logEvent(PlayEventType.TAKEOVER_END, currentItem?.materialId, speech.currentPosition)
+        phaseBeforePause = SessionState.PLAYING
+        phase = SessionState.PLAYING
+        log("PLAY", why + "：回到播讲态", mapOf("from" to from.name))
+        publish()
     }
 
     private fun startTicker() {
@@ -839,6 +914,21 @@ class PlaybackService : MediaSessionService() {
      * 按设置与温控依次尝试引擎（ADR 0010）：auto = 本地 ZipVoice 优先、云端兜底；机身温控 ≥2 且云端已配置时云端优先；
      * zipvoice / cloud 只用指定的一个。任一引擎成功即返回；失败者进入冷却并释放，全部失败交给调用方垫场。
      */
+    /** 引擎在本次合成里记了故障（lastFaultAt ≥ t0）：进冷却、写 lastSynthError。主音色与第二音色引擎共用，返回是否记了故障。 */
+    private fun penalize(e: TtsEngine, t0: Long): Boolean {
+        val faultAt = when (e) { is CloudTtsEngine -> e.lastFaultAt; is ZipVoiceTtsEngine -> e.lastFaultAt; is SuxinLightTtsEngine -> e.lastFaultAt; else -> 0L }
+        if (faultAt < t0) return false
+        val why = when (e) { is CloudTtsEngine -> e.lastFault; is ZipVoiceTtsEngine -> e.lastFault; is SuxinLightTtsEngine -> e.lastFault; else -> null } ?: "合成失败"
+        when (e) {
+            is CloudTtsEngine -> { cloudCooldownUntil = nowMs() + CLOUD_COOLDOWN_MS; cloudLastFault = why; log("TTS", "云端 TTS 合成失败，进入冷却", mapOf("error" to why, "cooldownMs" to CLOUD_COOLDOWN_MS)) }
+            is ZipVoiceTtsEngine -> { zipCooldownUntil = nowMs() + ZIP_COOLDOWN_MS; zipLastFault = why; log("TTS", "ZipVoice 合成失败，进入冷却", mapOf("error" to why, "cooldownMs" to ZIP_COOLDOWN_MS)) }
+            is SuxinLightTtsEngine -> { suxinCooldownUntil = nowMs() + ZIP_COOLDOWN_MS; suxinLastFault = why; log("TTS", "Suxin-Light 合成失败，进入冷却", mapOf("error" to why, "cooldownMs" to ZIP_COOLDOWN_MS)) }
+            else -> return false
+        }
+        lastSynthError = why
+        return true
+    }
+
     private suspend fun synthesizeMaterial(mat: Material): AudioCache? {
         val t0 = System.currentTimeMillis()
         val gen = synthGen.get()
@@ -853,48 +943,44 @@ class PlaybackService : MediaSessionService() {
             if (r != null) { cloudBridgeCount = 0; pool = pool.copy(readyAudio = pool.readyAudio + mat.id); return r }
             // 被抢占：不再试下一个引擎（省一次云端调用），也不算故障
             if (synthGen.get() != gen) { lastSynthError = PREEMPTED; return null }
-            // 单条失败（异常/空结果）：记冷却并释放，换下一个引擎；被抢占（session 变化）不算故障
-            if (engine === eng) {
-                if (eng is CloudTtsEngine && eng.lastFaultAt >= t0) {
-                    cloudCooldownUntil = System.currentTimeMillis() + CLOUD_COOLDOWN_MS
-                    cloudLastFault = eng.lastFault ?: ""
-                    lastSynthError = cloudLastFault
-                    log("TTS", "云端 TTS 合成失败，进入冷却", mapOf("error" to cloudLastFault, "cooldownMs" to CLOUD_COOLDOWN_MS))
-                } else if (eng is ZipVoiceTtsEngine && eng.lastFaultAt >= t0) {
-                    zipCooldownUntil = System.currentTimeMillis() + ZIP_COOLDOWN_MS
-                    zipLastFault = eng.lastFault ?: ""
-                    lastSynthError = zipLastFault
-                    log("TTS", "ZipVoice 合成失败，进入冷却", mapOf("error" to zipLastFault, "cooldownMs" to ZIP_COOLDOWN_MS))
-                }
-                if (lastSynthError != null) {
-                    eng.release()
-                    if (eng is CloudTtsEngine) cloudInst = null
-                    if (eng is ZipVoiceTtsEngine) zipInst = null
-                    if (engine === eng) engine = null
-                }
+            // 音色配置问题（参考文本为空/含英文）：引擎没记故障，错误文案由 synthesizeWith 写好；本地用不了换云端是换成别人的声音，不再往下试
+            val faultAt = when (eng) { is CloudTtsEngine -> eng.lastFaultAt; is ZipVoiceTtsEngine -> eng.lastFaultAt; is SuxinLightTtsEngine -> eng.lastFaultAt; else -> 0L }
+            if (r == null && lastSynthError != null && lastSynthError != PREEMPTED && faultAt < t0) return null
+            // 单条失败（异常/空结果）：按真正记了故障的引擎进冷却并释放，换下一个引擎；被抢占（session 变化）不算故障。
+            // 第二音色引擎在 synthesizeWith 里失败也走 penalize（第六轮审计：此前 engine 字段已被 duo 引擎占用，engine === eng 为假 →
+            // 不冷却、lastSynthError 置成「被抢占」→ playItem 无限重试同一条）
+            if (r == null && penalize(eng, t0)) {
+                eng.release()
+                if (eng is CloudTtsEngine) cloudInst = null
+                if (eng is ZipVoiceTtsEngine) zipInst = null
+                if (eng is SuxinLightTtsEngine) suxinInst = null
+                if (engine === eng) engine = null
             }
-            if (lastSynthError == null) lastSynthError = PREEMPTED
+            if (r == null && lastSynthError == null) lastSynthError = PREEMPTED
         }
         return null
     }
 
     /**
-     * 引擎尝试顺序：true = 云端。音色家族优先（选了云端音色先试云端，选了本地克隆先试本地）；
+     * 引擎尝试顺序：音色家族优先（选了云端音色先试云端，选了本地克隆先试本地）；
      * 没有固定音色时「自动」= 云端优先（已配置 Key）：Ace 3 真机实测本地 ZipVoice int8 合成 RTF 1.5–2.5 跑不过实时、
      * 两分钟内温控升到 3、输出带杂音，云端 CosyVoice2 音质与延迟都更好；本地只做离线/失败兜底（ADR 0010 修订）。
      */
-    private fun engineOrder(): List<Boolean> = when (settings.ttsEngine) {
-        "zipvoice" -> listOf(false)
-        "cloud" -> listOf(true)
+    private fun engineOrder(): List<String> = when (settings.ttsEngine) {
+        "zipvoice" -> listOf(ZipVoiceTtsEngine.ID)
+        "suxin-light" -> listOf(SuxinLightTtsEngine.ID)
+        "cloud" -> listOf(CloudTtsEngine.ID)
         else -> {
-            val id = voice?.id ?: ""
+            val id = voice?.id ?: settings.voiceId
+            val local = listOf(ZipVoiceTtsEngine.ID, SuxinLightTtsEngine.ID)
             val voiceIsCloud = id.startsWith(CloudTtsEngine.VOICE_ID_PREFIX)
-            val voiceIsLocal = id.startsWith(ZipVoiceTtsEngine.VOICE_ID_PREFIX)
+            val voiceIsLocal = id.startsWith(ZipVoiceTtsEngine.VOICE_ID_PREFIX) || id == SuxinLightTtsEngine.VOICE_ID
             when {
-                voiceIsCloud -> listOf(true, false)
-                voiceIsLocal -> listOf(false, true)
-                cloudCfg?.isConfigured == true -> listOf(true, false)
-                else -> listOf(false, true)
+                voiceIsCloud -> listOf(CloudTtsEngine.ID) + local
+                id == SuxinLightTtsEngine.VOICE_ID -> listOf(SuxinLightTtsEngine.ID, CloudTtsEngine.ID, ZipVoiceTtsEngine.ID)
+                voiceIsLocal -> listOf(ZipVoiceTtsEngine.ID, CloudTtsEngine.ID, SuxinLightTtsEngine.ID)
+                cloudCfg?.isConfigured == true -> listOf(CloudTtsEngine.ID) + local
+                else -> local + CloudTtsEngine.ID
             }
         }
     }
@@ -907,8 +993,9 @@ class PlaybackService : MediaSessionService() {
             v.disabled -> "「" + v.displayName + "」已禁用：到「音色管理」点「启用」后再选（现在继续用「" + cur + "」）"
             com.yousheng.live.core.data.isLegacyVoiceId(v.id) -> "「" + v.displayName + "」来自已停用的引擎，用不了了，请换一个音色"
             cloud && cloudCfg?.isConfigured != true -> "「" + v.displayName + "」是云端音色：先到「AI 设置」或「音色管理」填好硅基流动 API Key 再选它（现在继续用「" + cur + "」）"
-            !cloud && !ZipVoiceTtsEngine.isModelReady(applicationContext) -> "本地模型缺失，本地音色暂时用不了：把 zipvoice-distill-int8 放进 models 目录（现在继续用「" + cur + "」）"
-            !cloud && !ZipVoiceTtsEngine.voiceUsable(applicationContext, v.id) -> "「" + v.displayName + "」的参考文本为空或含英文，本地引擎用不了：到「音色管理」改成中文参考文本，或先选别的音色（现在继续用「" + cur + "」）"
+            !cloud && v.engineId == SuxinLightTtsEngine.ID && !SuxinLightTtsEngine.isModelReady(applicationContext) -> "Suxin-Light 模型缺失，本地音色暂时用不了（现在继续用「" + cur + "」）"
+            !cloud && v.engineId != SuxinLightTtsEngine.ID && !ZipVoiceTtsEngine.isModelReady(applicationContext) -> "本地模型缺失，本地音色暂时用不了：把 zipvoice-distill-int8 放进 models 目录（现在继续用「" + cur + "」）"
+            !cloud && v.engineId != SuxinLightTtsEngine.ID && !ZipVoiceTtsEngine.voiceUsable(applicationContext, v.id) -> "「" + v.displayName + "」的参考文本为空或含英文，本地引擎用不了：到「音色管理」改成中文参考文本，或先选别的音色（现在继续用「" + cur + "」）"
             else -> null
         }
     }
@@ -920,52 +1007,82 @@ class PlaybackService : MediaSessionService() {
     }
 
     private fun cloudUnavailableReason(): String =
-        if (cloudCfg?.isConfigured != true) "未配置云端 TTS" else if (System.currentTimeMillis() < cloudCooldownUntil) "云端冷却中（上次失败：" + cloudLastFault + "）" else "云端未就绪"
+        if (cloudCfg?.isConfigured != true) "未配置云端 TTS" else if (nowMs() < cloudCooldownUntil) "云端冷却中（上次失败：" + cloudLastFault + "）" else "云端未就绪"
+
+    private fun unavailableReason(id: String): String = when (id) {
+        CloudTtsEngine.ID -> cloudUnavailableReason()
+        ZipVoiceTtsEngine.ID -> zipUnavailableReason()
+        SuxinLightTtsEngine.ID -> {
+            val (dir, missing) = SuxinLightTtsEngine.modelStatus(applicationContext)
+            when {
+                missing.isNotEmpty() -> "Suxin-Light 模型缺失 " + missing.joinToString(",") + "（" + dir.absolutePath + "）"
+                nowMs() < suxinCooldownUntil -> "Suxin-Light 冷却中（上次失败：" + suxinLastFault + "）"
+                else -> "Suxin-Light 未就绪"
+            }
+        }
+        else -> "TTS 引擎未注册：" + id
+    }
 
     private fun zipUnavailableReason(): String {
         val (dir, missing) = ZipVoiceTtsEngine.modelStatus(applicationContext)
         return when {
             missing.isNotEmpty() -> "ZipVoice 模型缺失 " + missing.joinToString(",") + "（" + dir.absolutePath + "）"
-            System.currentTimeMillis() < zipCooldownUntil -> "ZipVoice 冷却中（上次失败：" + zipLastFault + "）"
+            nowMs() < zipCooldownUntil -> "ZipVoice 冷却中（上次失败：" + zipLastFault + "）"
             else -> "ZipVoice 未就绪"
         }
     }
 
     /** 按设置与温控选一个就绪引擎（试听等单次合成用） */
     private suspend fun acquireEngine(): TtsEngine? {
-        for (engineId in engineOrder()) {
-            val eng = acquireEngine(engineId)
-            if (eng != null) return eng
+        for (id in engineOrder()) {
+            acquireEngine(id)?.let { return it }
         }
         return null
+    }
+
+    private suspend fun acquireEngine(engineId: String): TtsEngine? = when (engineId) {
+        CloudTtsEngine.ID -> cloudEngine()
+        ZipVoiceTtsEngine.ID -> zipEngine()
+        SuxinLightTtsEngine.ID -> suxinEngine()
+        else -> null
     }
 
     /** 音色与引擎不属同一家族时，退到该引擎的第一个音色，避免 speakerId 越界；退回必须留日志，用户选的音色不能被悄悄换掉 */
     @Volatile private var lastFallbackKey: String = ""
     private fun voiceFor(v: VoiceProfile, eng: TtsEngine): VoiceProfile {
-        if (com.yousheng.live.engine.tts.VoiceCatalog.familyOf(v.engineId) == com.yousheng.live.engine.tts.VoiceCatalog.familyOf(eng.id)) {
+        if (sameFamily(v, eng)) {
             // 云端克隆音色的下标由引擎按 id 排序分配，库里存的 speakerId 可能过期（刚克隆 / 删过别的音色）：同家族也按 id 对一次下标
             if (eng is CloudTtsEngine) eng.listVoices().firstOrNull { it.id == v.id }?.let { return if (it.speakerId == v.speakerId) v else v.copy(speakerId = it.speakerId) }
             return v
         }
-        val fv = eng.listVoices().firstOrNull() ?: return v
-        val key = v.id + ">" + eng.id
+        // 家族不符（如云端音色 + 只用本地）：不静默换成引擎第一个音色——那会在用户没察觉时变成另一个人的声音（12-21 男声克隆「变女声」根因之一）。
+        // 退回该引擎按设置/收藏/克隆顺序挑的音色；一个都没有才用引擎默认，并把实际用的声音写进日志
+        val picked = pickVoiceForBlocking(eng, v.id)
+        val key = v.id + ">" + eng.id + ">" + picked.id
         if (lastFallbackKey != key) {
             lastFallbackKey = key
-            log("TTS", "音色与引擎不匹配，已退回", mapOf("voice" to v.displayName, "family" to com.yousheng.live.engine.tts.VoiceCatalog.familyOf(v.engineId), "engine" to eng.id, "fallback" to fv.displayName))
+            log("TTS", "音色与引擎不匹配，已换用", mapOf("voice" to v.displayName, "family" to com.yousheng.live.engine.tts.VoiceCatalog.familyOf(v.engineId), "engine" to eng.id, "actual" to picked.displayName))
         }
-        return VoiceProfile(id = fv.id, engineId = eng.id, modelVersion = eng.modelVersion, speakerId = fv.speakerId, displayName = fv.displayName, tags = "zh", builtin = true)
+        return picked
+    }
+
+    /** voiceFor 不是挂起函数，这里用 runBlocking 读一次库（只在家族不符时走到，频率极低） */
+    private fun pickVoiceForBlocking(eng: TtsEngine, excludeId: String): VoiceProfile = runBlocking {
+        pickVoiceFor(eng)?.takeIf { it.id != excludeId } ?: eng.listVoices().firstOrNull()?.let { fv ->
+            VoiceProfile(id = fv.id, engineId = eng.id, modelVersion = eng.modelVersion, speakerId = fv.speakerId, displayName = fv.displayName, tags = "zh", builtin = true)
+        } ?: VoiceProfile(id = "", engineId = eng.id, modelVersion = eng.modelVersion, speakerId = 0, displayName = "默认", tags = "zh", builtin = true)
     }
 
     /** 用户多音字规则的解析缓存：规则 JSON 不变就不重复反序列化 */
     @Volatile private var polyRulesKey: String? = null
     @Volatile private var polyRules: List<PolyphoneFixer.Rule> = emptyList()
 
-    /** 送给 TTS 的文本：多音字消歧只改朗读文本，不动素材、不进提示词（ADR 0015） */
+    /** 送给 TTS 的文本：先 [SpokenText.clean] 去 Markdown/emoji/网址（所有引擎，云端会念星号），再多音字消歧；只改朗读文本，不动素材、不进提示词（ADR 0015）。
+     *  数字/字母翻中文读法（[SpokenText.localize]）在本地引擎入口做，云端 CosyVoice 自己会读 */
     private fun spoken(text: String): String {
         val s = settings
         if (s.polyphoneRules != polyRulesKey) { polyRulesKey = s.polyphoneRules; polyRules = PolyphoneFixer.decode(s.polyphoneRules) }
-        val out = PolyphoneFixer.apply(text, s.polyphoneFix, polyRules)
+        val out = PolyphoneFixer.apply(SpokenText.clean(text), s.polyphoneFix, polyRules)
         if (out != text) Log.i("YS/TTS", "多音字消歧：" + text + " → " + out)
         return out
     }
@@ -976,6 +1093,12 @@ class PlaybackService : MediaSessionService() {
         } ?: return null
         // 固定模式用会话音色；随机池用素材 id 做稳定种子；AI 搭配按素材 voiceHint 与标签匹配；随机/AI 搭配选出的音色也过家族校验
         val v = (if (settings.voiceMode == "fixed") fixed else resolveVoice(mat.id, listOfNotNull(mat.voiceHint) + mat.tagList, eng) ?: fixed).let { voiceFor(it, eng) }
+        // 本地克隆的参考文本不可用：这是音色配置问题，不是引擎故障——不进冷却、不换引擎（换了也还是这个音色），直接给用户可操作的提示
+        if (eng is ZipVoiceTtsEngine) ZipVoiceTtsEngine.voiceProblem(applicationContext, v.id)?.let { why ->
+            lastSynthError = "音色「" + v.displayName + "」" + why
+            log("TTS", "音色不可用，拒绝合成", mapOf("voice" to v.id, "reason" to why))
+            return null
+        }
         val caps = eng.capabilities()
         val scale = settings.pauseScale / 100f
         val rendered = SoundScriptRenderer.partsOf(mat, caps).filter { it.text.isNotBlank() }
@@ -992,7 +1115,7 @@ class PlaybackService : MediaSessionService() {
         // 双人对话：素材分段带角色且设置了第二音色时，非「主播」角色用第二音色合成
         val duoRaw = if (rendered.any { it.role != null } && settings.duoVoiceId.isNotBlank()) withContext(Dispatchers.IO) { db.voiceProfileDao().byId(settings.duoVoiceId) } else null
         // 第二音色与当前引擎不同家族时按家族换引擎（云端主音色 + 本地克隆第二音色同台）；另一引擎不可用才退回主音色家族
-        val duoEng = duoRaw?.let { d -> if (sameFamily(d, eng)) eng else runCatching { if (eng is CloudTtsEngine) zipEngine() else cloudEngine() }.getOrNull()?.takeIf { sameFamily(d, it) } }
+        val duoEng = duoRaw?.let { d -> if (sameFamily(d, eng)) eng else runCatching { acquireEngine(d.engineId) }.getOrNull()?.takeIf { sameFamily(d, it) } }
         val duo = duoRaw?.let { voiceFor(it, duoEng ?: eng) }
         // 本地引擎段合并（同角色相邻段一次合成，省掉每段 0.5–1 s 的参考编码）
         val parts = if (eng is ZipVoiceTtsEngine || duoEng is ZipVoiceTtsEngine) mergeForLocal(rendered) else rendered
@@ -1027,7 +1150,11 @@ class PlaybackService : MediaSessionService() {
             } catch (e: Exception) {
                 Log.e(TAG, "合成失败 " + mat.title + ": " + e); null
             }
-            if (r == null || !tmp.exists() || tmp.length() < 1000) return null
+            if (r == null || !tmp.exists() || tmp.length() < 1000) {
+                // 第二音色那段用的是别的引擎：它失败要记冷却并把原因带回，否则外层把 null 当「被抢占」无限重来（第六轮审计）
+                if (r == null && pe !== eng && penalize(pe, t0)) Log.i("YS/TTS", "第二音色引擎失败：" + lastSynthError)
+                return null
+            }
             if (r.sampleRate > 0 && rawRate[0] == 0) rawRate[0] = r.sampleRate
             val data = withContext(Dispatchers.IO) { WavIo.read(tmp) }
             tmp.delete()
@@ -1045,7 +1172,7 @@ class PlaybackService : MediaSessionService() {
         val aborted = AtomicBoolean(false)
         // 试听也会置 onDemand，但没有播放会话（待命时也能试听）：session 判定要放开 previewing（真机 12-20：停止播讲后随机试听报「合成失败」）
         fun live(): Boolean = onDemand.get() + bgDemand.get() > 0 && (session != null || previewing.get() || preSynthing.get())
-        if (parts.size > 1 && eng !is ZipVoiceTtsEngine && duoEng !is ZipVoiceTtsEngine) {
+        if (parts.size > 1 && eng is CloudTtsEngine && (duoEng == null || duoEng is CloudTtsEngine)) {
             // 云端每段一次 HTTPS 往返：多段并行请求（限并发）再按序拼接，整条音频就绪后再起播
             val gate = Semaphore(CLOUD_SYNTH_CONCURRENCY)
             val pcms: List<ShortArray?> = coroutineScope {
@@ -1056,7 +1183,7 @@ class PlaybackService : MediaSessionService() {
                     }
                 }.awaitAll()
             }
-            if (aborted.get()) { lastSynthAt = System.currentTimeMillis(); Log.i(TAG, "合成被抢占或失败: " + mat.title); return null }
+            if (aborted.get()) { lastSynthAt = nowMs(); Log.i(TAG, "合成被抢占或失败: " + mat.title); return null }
             parts.indices.forEach { i -> assemble(i, pcms[i]!!) }
         } else {
             // 本地引擎单模型串行：逐段合成、按序拼入（ZipVoice 内部对同一 Generate 已复用参考特征，这里段数已被合并到最少）
@@ -1067,11 +1194,11 @@ class PlaybackService : MediaSessionService() {
             }
         }
         if (aborted.get()) {
-            lastSynthAt = System.currentTimeMillis()
+            lastSynthAt = nowMs()
             Log.i(TAG, "合成被抢占或失败: " + mat.title)
             return null
         }
-        lastSynthAt = System.currentTimeMillis()
+        lastSynthAt = nowMs()
         val samples = concat(chunks)
         withContext(Dispatchers.IO) { WavIo.write(target, samples, rate) }
         val durationMs = samples.size * 1000L / rate
@@ -1123,7 +1250,7 @@ class PlaybackService : MediaSessionService() {
     private suspend fun cloudEngine(): TtsEngine? = engineMutex.withLock { cloudEngineLocked() }
 
     private suspend fun cloudEngineLocked(): TtsEngine? {
-        if (System.currentTimeMillis() < cloudCooldownUntil) return null
+        if (nowMs() < cloudCooldownUntil) return null
         val cfg = cloudCfg?.takeIf { it.isConfigured } ?: return null
         if (cloudVoicesStale) {
             cloudVoicesStale = false
@@ -1133,9 +1260,11 @@ class PlaybackService : MediaSessionService() {
         }
         cloudInst?.takeIf { it.isPrepared }?.let { engine = it; return it }
         val t0 = System.currentTimeMillis()
-        val custom = withContext(Dispatchers.IO) { runCatching { CloudTtsEngine.fetchCustomVoices(cfg) } }  // 阻塞网络调用，服务协程在主线程
+        // 阻塞网络调用，服务协程在主线程。拉不到（null）就沿用库里上次同步的克隆音色：syncCloudVoices 会按 fresh 删行，传空表等于一次网络抖动删光全部克隆
+        val fetched = withContext(Dispatchers.IO) { runCatching { CloudTtsEngine.fetchCustomVoices(cfg) } }
             .onFailure { Log.w(TAG, "拉取云端克隆音色失败: " + it.message) }
-            .getOrDefault(emptyList())
+            .getOrNull()
+        val custom = fetched ?: cachedCustomVoices(cfg).also { if (it.isNotEmpty()) log("TTS", "云端音色表没拉到，沿用库里的克隆音色", mapOf("count" to it.size)) }
         val eng = CloudTtsEngine(cfg, custom)
         try { eng.prepare() } catch (e: Exception) {
             if (!engineFailLogged) { Log.e(TAG, "云端 TTS 初始化失败", e); engineFailLogged = true }
@@ -1170,6 +1299,13 @@ class PlaybackService : MediaSessionService() {
 
     private fun cfgSpeed(eng: CloudTtsEngine): Float = cloudCfg?.speed ?: 1f
 
+    /** 库里上次同步成功的云端克隆音色（params 存服务商 uri，预设音色没有 uri） */
+    private suspend fun cachedCustomVoices(cfg: CloudTtsConfig): List<TtsVoice> {
+        val presets = CloudTtsEngine.presetVoices(cfg.model).map { it.id }.toSet()
+        return db.voiceProfileDao().all().filter { it.id.startsWith(CloudTtsEngine.VOICE_ID_PREFIX) && it.id !in presets && it.params.isNotBlank() }
+            .map { TtsVoice(id = it.id, speakerId = 0, displayName = it.displayName, lang = "zh", ref = it.params, model = it.modelVersion.takeIf { mv -> mv != "cloud" }) }
+    }
+
     /**
      * 云端预设音色在服务启动时就同步进库（没配 Key 也同步，音色管理页要能列出并标「未配置」）：
      * 显示名用中文雅名，每次都刷新；用户改的收藏/语速/标签保留。
@@ -1188,10 +1324,40 @@ class PlaybackService : MediaSessionService() {
     }
 
     /** 本地 ZipVoice（ADR 0010，主引擎）：模型缺失或冷却期内返回 null；已就绪直接复用。 */
+    private suspend fun suxinEngine(): TtsEngine? = engineMutex.withLock { suxinEngineLocked() }
+
+    private suspend fun suxinEngineLocked(): TtsEngine? {
+        if (nowMs() < suxinCooldownUntil) return null
+        suxinInst?.takeIf { it.isPrepared }?.let { engine = it; return it }
+        val (dir, missing) = SuxinLightTtsEngine.modelStatus(applicationContext)
+        if (missing.isNotEmpty()) {
+            log("TTS", "Suxin-Light 模型缺失", mapOf("dir" to dir.absolutePath, "missing" to missing))
+            return null
+        }
+        val eng = SuxinLightTtsEngine(applicationContext, settings.zipThreads.coerceIn(1, 8))
+        return try {
+            eng.prepare()
+            suxinInst = eng
+            engine = eng
+            com.yousheng.live.engine.tts.VoiceCatalog.syncSuxin(applicationContext, db.voiceProfileDao())
+            if (voice == null || sameFamily(voice!!, eng)) { voice = pickVoiceFor(eng) ?: voice; refreshReadyAudio() }
+            publish()
+            eng
+        } catch (e: Exception) {
+            suxinInst = null
+            if (engine === eng) engine = null
+            suxinCooldownUntil = nowMs() + ZIP_COOLDOWN_MS
+            suxinLastFault = e.message.orEmpty()
+            Log.e(TAG, "Suxin-Light 初始化失败", e)
+            eng.release()
+            null
+        }
+    }
+
     private suspend fun zipEngine(): TtsEngine? = engineMutex.withLock { zipEngineLocked() }
 
     private suspend fun zipEngineLocked(): TtsEngine? {
-        if (System.currentTimeMillis() < zipCooldownUntil) return null
+        if (nowMs() < zipCooldownUntil) return null
         zipInst?.takeIf { it.isPrepared }?.let { engine = it; return it }
         val (dir, missing) = ZipVoiceTtsEngine.modelStatus(applicationContext)
         if (missing.isNotEmpty()) {
@@ -1215,11 +1381,24 @@ class PlaybackService : MediaSessionService() {
 
     /** 本地参考音色同步进 voice_profiles（与音色管理页共用同一口径） */
     private suspend fun syncZipVoices(eng: ZipVoiceTtsEngine) = withContext(Dispatchers.IO) {
-        com.yousheng.live.engine.tts.ZipVoiceProfiles.sync(applicationContext, db.voiceProfileDao(), eng.listVoices())
+        val r = com.yousheng.live.engine.tts.ZipVoiceProfiles.sync(applicationContext, db.voiceProfileDao(), eng.listVoices())
+        if (!r.changed) return@withContext
+        // 被删 / 被停用的克隆若正是主音色或对话音色：清掉设置，不让后续播讲悄悄退回别的音色（2026-12-21 男声克隆变女声事故）
+        val hit = (r.removed + r.disabled)
+        val touched = listOfNotNull(settings.voiceId.takeIf { id -> hit.any { it.id == id } }, settings.duoVoiceId.takeIf { id -> hit.any { it.id == id } })
+        if (touched.isNotEmpty()) {
+            if (settings.voiceId in touched) AppGraph.settings.setVoice("")
+            if (settings.duoVoiceId in touched) AppGraph.settings.setDuoVoiceId("")
+            val why = hit.filter { it.id in touched }.joinToString("、") { "「" + it.displayName + "」" + (if (it.id in r.removed.map { r -> r.id }) "的参考音频已丢失" else "的参考文本为空或含英文") }
+            log("VOICE", "主音色不可用，已清空", mapOf("voices" to touched.joinToString(","), "reason" to why))
+            PlaybackLink.emitResult(CommandResult("voice:" + System.currentTimeMillis(), CommandStatus.FAILED, why + "，已从主音色移除；请到音色管理重新克隆或修正参考文本"))
+        }
+        if (voice != null && hit.any { it.id == voice!!.id }) { voice = pickVoiceFor(eng); refreshReadyAudio() }
     }
 
     private fun sameFamily(v: VoiceProfile, eng: TtsEngine): Boolean =
-        com.yousheng.live.engine.tts.VoiceCatalog.familyOf(v.engineId) == com.yousheng.live.engine.tts.VoiceCatalog.familyOf(eng.id)
+        if (v.engineId == SuxinLightTtsEngine.ID || eng.id == SuxinLightTtsEngine.ID) v.engineId == eng.id
+        else com.yousheng.live.engine.tts.VoiceCatalog.familyOf(v.engineId) == com.yousheng.live.engine.tts.VoiceCatalog.familyOf(eng.id)
 
     /** 引擎切换后为会话选音色：设置里选的 → 收藏的 → 该引擎自家第一个 → 引擎列表第一个 */
     private suspend fun pickVoiceFor(eng: TtsEngine): VoiceProfile? = withContext(Dispatchers.IO) {
@@ -1234,15 +1413,40 @@ class PlaybackService : MediaSessionService() {
         eng.listVoices().firstOrNull()?.let { fv -> all.firstOrNull { it.id == fv.id } } ?: all.firstOrNull()
     }
 
+    @Volatile private var zipParamsDirty = false
+    /** 本地引擎参数（线程 / 步数）改了：等没有合成在飞（按需 / 后台 / 试听 / 预合成）再释放旧实例，下次使用按新参数加载；
+     *  在途合成正拿着原生模型，直接 release 会 use-after-free（第五轮审计 L1）。 */
+    /** 线程数/步数改了：空闲时把本地引擎实例放掉，下次使用按新参数重建。Suxin-Light 的线程数也是构造时固定的（第六轮审计：此前只管 ZipVoice） */
+    private suspend fun reloadZipIfIdle() {
+        if (!zipParamsDirty || (zipInst == null && suxinInst == null)) return
+        if (onDemand.get() + bgDemand.get() > 0 || previewing.get() || preSynthing.get()) return
+        if (!engineMutex.tryLock()) return
+        try {
+            if (!zipParamsDirty || (zipInst == null && suxinInst == null) || onDemand.get() + bgDemand.get() > 0) return
+            zipParamsDirty = false
+            val oldZip = zipInst
+            val oldSuxin = suxinInst
+            zipInst = null
+            suxinInst = null
+            if (engine === oldZip || engine === oldSuxin) engine = null
+            oldZip?.release()
+            oldSuxin?.release()
+            log("TTS", "本地引擎参数改为 " + settings.zipThreads + " 线程 / " + settings.zipSteps + " 步，下次使用时按新参数重新加载", emptyMap())
+        } finally { engineMutex.unlock() }
+    }
+
     private fun releaseEngineIfIdle() {
-        val idle = onDemand.get() + bgDemand.get() == 0 && lastSynthAt > 0 && System.currentTimeMillis() - lastSynthAt > ENGINE_IDLE_RELEASE_MS
+        scope.launch { reloadZipIfIdle() }   // 补货循环常来这儿：参数改了但一直有合成在飞，空闲时在这里换
+        val idle = onDemand.get() + bgDemand.get() == 0 && lastSynthAt > 0 && nowMs() - lastSynthAt > ENGINE_IDLE_RELEASE_MS
         if (!idle) return
         val eng = engine ?: return
         if (eng.isPrepared) {
-            zipInst?.release(); zipInst = null
-            cloudInst?.release(); cloudInst = null
+            // 先摘引用再在 IO 线程释放：Suxin 的 release 会持锁等正在跑的合成，主线程上等不得（第六轮审计）
+            val z = zipInst; val sx = suxinInst; val c = cloudInst
+            zipInst = null; suxinInst = null; cloudInst = null
             engine = null
-            log("TTS", "引擎空闲释放", mapOf("idleMs" to (System.currentTimeMillis() - lastSynthAt)))
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) { runCatching { z?.release() }; runCatching { sx?.release() }; runCatching { c?.release() } }
+            log("TTS", "引擎空闲释放", mapOf("idleMs" to (nowMs() - lastSynthAt)))
             publish()
         }
     }
@@ -1282,17 +1486,22 @@ class PlaybackService : MediaSessionService() {
                         if (ready) poolDirty = true
                     }
                 }.onFailure { e ->
-                    statusText = bedPrefix() + if (e.message == "已取消") "已取消准备新内容" else "准备新内容失败：" + (e.message ?: e.javaClass.simpleName)
+                    statusText = bedPrefix() + refreshErrText(e)
                     log("REFRESH", "失败", mapOf("mode" to mode, "error" to com.yousheng.live.engine.ai.LlmClient.redact(e.message ?: "")))
                 }
             } catch (e: Exception) {
-                statusText = bedPrefix() + "准备新内容失败：" + (e.message ?: e.javaClass.simpleName)
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                statusText = bedPrefix() + refreshErrText(e)
                 log("REFRESH", "异常", mapOf("error" to com.yousheng.live.engine.ai.LlmClient.redact(e.message ?: "")))
             }
             publish()
         }
         return true
     }
+
+    /** 协程被取消（换音色/停播/页面重建）不是「准备失败」：此前首页显示「准备新内容失败：StandaloneCoroutine was cancelled」（第六轮实测） */
+    private fun refreshErrText(e: Throwable): String =
+        if (e is kotlinx.coroutines.CancellationException || e.message == "已取消") "已取消准备新内容" else "准备新内容失败：" + (e.message ?: e.javaClass.simpleName)
 
     private suspend fun cancelRefresh(): Boolean {
         val active = withContext(Dispatchers.IO) { db.generationJobDao().active() }
@@ -1309,7 +1518,7 @@ class PlaybackService : MediaSessionService() {
                 delay(REPLENISH_INTERVAL_MS)
                 if (!settings.autogen || session == null) { releaseEngineIfIdle(); continue }
                 // 温控只拦本地引擎的补货合成（云端补货几乎不占 CPU）；文字补货（LLM）不受影响
-                val hot = (monitor.sample().thermalStatus ?: 0) >= thermalPauseStatus() && engineOrder().first() == false
+                val hot = (monitor.sample().thermalStatus ?: 0) >= thermalPauseStatus() && engineOrder().firstOrNull() != CloudTtsEngine.ID
                 if (hot) {
                     if (statusText.isEmpty()) { statusText = "机身较热，本地合成暂停补货"; publish() }
                 } else if (statusText == "机身较热，本地合成暂停补货") { statusText = ""; publish() }
@@ -1324,7 +1533,8 @@ class PlaybackService : MediaSessionService() {
                 if (settings.aiRatio > 0f && !poolDirty && report.textReadyMs < report.targetMs && !refreshing()) {
                     val cfg = AppGraph.settings.llmConfig()
                     val last = AppGraph.director.lastJob()
-                    if (cfg.isConfigured && (last == null || System.currentTimeMillis() - last.updatedAt > REPLENISH_INTERVAL_MS)) {
+                    if (cfg.isConfigured && (last == null || nowMs() - lastReplenishEl > REPLENISH_INTERVAL_MS)) {
+                        lastReplenishEl = nowMs()
                         // 方案里有还没讲解的简注（诗词原文、典故梗概）时，补货优先把它们写成节目，而不是凭空新写
                         val cur = schedule.segments.getOrNull(schedule.segmentIndex)?.categoryId
                         val sketchCat = withContext(Dispatchers.IO) {
@@ -1356,7 +1566,7 @@ class PlaybackService : MediaSessionService() {
 
     /** 后台合成入口：云端直接合成（HTTPS 可并行），本地单模型用 localSynth 串行，补货循环与前瞻合成互不撞模型 */
     private suspend fun synthSerialized(mat: Material): AudioCache? =
-        if (engineOrder().first()) synthesizeMaterial(mat) else localSynth.withLock { synthesizeMaterial(mat) }
+        if (engineOrder().firstOrNull() == CloudTtsEngine.ID) synthesizeMaterial(mat) else localSynth.withLock { synthesizeMaterial(mat) }
 
     /** 前瞻条数：跨过当前条目后往后看的语音条目数。云端合成 10–60 s 一条，往前看 4 条足够把边界处的等待藏起来。 */
     private val PREFETCH_LOOKAHEAD = 4
@@ -1382,7 +1592,7 @@ class PlaybackService : MediaSessionService() {
                 if (session == null) { statusText = "预合成语音 " + done + "/" + total; publish() }
                 // 按住说话 / 本地引擎过热时让路，云端合成不受温控影响
                 while (pttHold && isActive) delay(200)
-                while ((monitor.sample().thermalStatus ?: 0) >= thermalPauseStatus() && !engineOrder().first() && isActive) {
+                while ((monitor.sample().thermalStatus ?: 0) >= thermalPauseStatus() && engineOrder().firstOrNull() != CloudTtsEngine.ID && isActive) {
                     if (session == null) { statusText = "机身较热，预合成暂停中 " + done + "/" + total; publish() }
                     delay(3_000)
                 }
@@ -1434,7 +1644,7 @@ class PlaybackService : MediaSessionService() {
             if (todo.isEmpty()) { log("PREFETCH", "前瞻：接下来几条都已有音频", emptyMap()); return@launch }
             val mats = todo.mapNotNull { pool.find(it) }
             if (mats.isEmpty()) return@launch
-            val cloudFirst = engineOrder().first()
+            val cloudFirst = engineOrder().firstOrNull() == CloudTtsEngine.ID
             val hot = (monitor.sample().thermalStatus ?: 0) >= thermalPauseStatus() && !cloudFirst
             log("PREFETCH", "前瞻合成", mapOf("count" to mats.size, "titles" to mats.joinToString("、") { it.title }, "cloudFirst" to cloudFirst, "hot" to hot))
             coroutineScope {
@@ -1485,21 +1695,27 @@ class PlaybackService : MediaSessionService() {
 
     private fun applyVolumes() {
         speech.volume = when (currentItem?.kind) {
-            SegmentKind.MUSIC -> bedFull()
+            SegmentKind.MUSIC -> bedFull().takeIf { it > 0.02f } ?: 0.6f   // 与 bedOnly/playItem 一致：底乐音量为 0 时只听音乐段临时给 0.6
             SegmentKind.SILENCE -> 1f
             else -> if (placeholder) 0f else settings.voiceVolume
         }
         if (music.isPlaying) music.volume = if (speech.isPlaying && !placeholder) bedDucked() else bedFull()
     }
 
+    /** 当前底乐音量动画：新动画开始前取消上一个，被取消的那个不再触发 onEnd（否则 stopBed 的「动画结束后 pause」会把刚 startBed 拉起的底乐按停） */
+    private var bedAnimator: android.animation.ValueAnimator? = null
     private fun rampMusic(to: Float, durationMs: Long, onEnd: (() -> Unit)? = null) {
+        bedAnimator?.cancel()
+        var cancelled = false
         val anim = android.animation.ValueAnimator.ofFloat(music.volume, to).apply {
             duration = durationMs.coerceAtLeast(1)
             addUpdateListener { music.volume = it.animatedValue as Float }
             addListener(object : android.animation.AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: android.animation.Animator) { onEnd?.invoke() }
+                override fun onAnimationCancel(animation: android.animation.Animator) { cancelled = true }
+                override fun onAnimationEnd(animation: android.animation.Animator) { if (!cancelled) onEnd?.invoke() }
             })
         }
+        bedAnimator = anim
         anim.start()
     }
 
@@ -1582,6 +1798,8 @@ class PlaybackService : MediaSessionService() {
                         publish(); advance(); return
                     }
                     phase = target
+                    // 人工接管会把 speech 播放器 stop 成 IDLE；从接管恢复时同一个条目还在，要重新 prepare 才出声（审计 A4）
+                    if (speech.playbackState == Player.STATE_IDLE && speech.mediaItemCount > 0) speech.prepare()
                     speech.play()
                     // 只听音乐/留白段由 speech 播放器自己出声，不能再起底乐播放器（会叠两路音乐）
                     if (currentItem?.kind == SegmentKind.SPEECH) startBed()
@@ -1623,7 +1841,7 @@ class PlaybackService : MediaSessionService() {
             refreshReadyAudio()
             // 当前条目正在按需合成：取消它，playItem 会用新音色重合成
             val resynth = onDemand.get() > 0 && !previewing.get() && currentItem?.kind == SegmentKind.SPEECH
-            if (resynth) { synthGen.incrementAndGet(); engine?.cancel(); zipInst?.cancel(); cloudInst?.cancel() }
+            if (resynth) { synthGen.incrementAndGet(); engine?.cancel(); zipInst?.cancel(); suxinInst?.cancel(); cloudInst?.cancel() }
             log("VOICE", "切换音色", mapOf("voice" to v.id, "name" to v.displayName, "resynth" to resynth))
             publish()
             return "已切换音色「" + v.displayName + "」，" + (if (resynth) "本条马上用新音色" else "下一条生效")
@@ -1657,6 +1875,7 @@ class PlaybackService : MediaSessionService() {
 
         override suspend fun musicOnly(minutes: Int): Boolean {
             if (session == null) return false
+            if (phase == SessionState.TAKEOVER) logEvent(PlayEventType.TAKEOVER_END, currentItem?.materialId, speech.currentPosition)   // 接管中切只听音乐：把「接管中」记成正常结束，否则偏好统计里永远挂着一个没收尾的接管
             if (currentItem != null) finishItem(skipped = true, note = "切到只听音乐", advance = false)
             if (session == null) return false
             bedOnly(minutes, "只听音乐 · " + minutes + " 分钟" + (if (bedFull() <= 0.02f) "（底乐音量是 0%，本段临时 60%）" else ""))
@@ -1666,6 +1885,7 @@ class PlaybackService : MediaSessionService() {
 
         override suspend fun silence(minutes: Int): Boolean {
             if (session == null) return false
+            if (phase == SessionState.TAKEOVER) logEvent(PlayEventType.TAKEOVER_END, currentItem?.materialId, speech.currentPosition)
             if (currentItem != null) finishItem(skipped = true, note = "切到留白", advance = false)
             if (session == null) return false
             phaseBeforePause = SessionState.PLAYING
@@ -1695,12 +1915,20 @@ class PlaybackService : MediaSessionService() {
         }
 
         override suspend fun stop() {
+            // 在途合成（按需，非试听）已无人要：作废这一代结果并通知引擎中止，云端请求不再白跑到底
+            if (onDemand.get() > 0 && !previewing.get()) {
+                synthGen.incrementAndGet(); engine?.cancel(); zipInst?.cancel(); suxinInst?.cancel(); cloudInst?.cancel()
+            }
             stopSpeechOnly()
             stopBed()
+            speech.playWhenReady = false
             speech.clearMediaItems()
-            if (session == null) { phase = SessionState.STOPPED; publish(); return }
+            synchronized(pendingInserts) { pendingInserts.clear() }
+            if (session == null) { phase = SessionState.STOPPED; publish(); retireIfIdle(); return }
             endSession(SessionState.STOPPED)
             log("SESSION", "停止播讲")
+            publish()
+            retireIfIdle()
         }
 
         /** 按栏目挑素材：先看本场素材池；池里没有（都在冷却 / 池未含该栏目）就退回素材库全量，插播和试听不该被冷却挡住 */
@@ -1708,6 +1936,18 @@ class PlaybackService : MediaSessionService() {
             val fromPool = pool.byCategory[categoryId].orEmpty().filter { it.deletedAt == null }
             val src = if (fromPool.isNotEmpty()) fromPool else db.materialDao().byCategory(categoryId)
             src.shuffled().take(n)
+        }
+
+        override suspend fun removeQueueItem(itemId: String): Boolean {
+            val s = session ?: return false
+            // 先看还没落库的插播队列，再查库里的待播条目；正在播的不动
+            synchronized(pendingInserts) { pendingInserts.removeAll { it.id == itemId } }
+            val row = withContext(Dispatchers.IO) { db.queueDao().bySession(s.id).firstOrNull { it.id == itemId } } ?: return true
+            if (row.status != QueueItemStatus.PENDING) return false
+            withContext(Dispatchers.IO) { db.queueDao().setStatus(itemId, QueueItemStatus.SKIPPED.name) }
+            log("PLAY", "队列移除", mapOf("item" to itemId))
+            publish()
+            return true
         }
 
         override suspend fun insertItems(materialIds: List<String>, now: Boolean): Int {
@@ -1719,7 +1959,7 @@ class PlaybackService : MediaSessionService() {
                     audioState = AudioState.PENDING, status = QueueItemStatus.PENDING, position = pos++, enqueuedAt = System.currentTimeMillis())
             }
             pendingInserts.addAll(items)
-            if (now && items.isNotEmpty()) { finishItem(skipped = true, note = "被插播打断", advance = false); advance() }
+            if (now && items.isNotEmpty()) { resumeToPlaying("点播"); finishItem(skipped = true, note = "被插播打断", advance = false); advance() }
             else publish()
             log("PLAY", "插播入队", mapOf("count" to items.size, "now" to now))
             return items.size
@@ -1781,6 +2021,9 @@ class PlaybackService : MediaSessionService() {
         override fun aiRatio(): Float = settings.aiRatio
 
         override fun stageRule(key: String) = com.yousheng.live.core.model.StageRules.resolve(settings.profile, key)
+        override fun currentStageKey(): String = stageNow ?: settings.craftStage
+        override fun currentPlanId(): String? = plan?.id ?: session?.planId
+        override fun currentVoiceId(): String = settings.voiceId
 
         override suspend fun setStage(key: String): Boolean {
             val rule = stageRule(key) ?: return false
@@ -1805,22 +2048,22 @@ class PlaybackService : MediaSessionService() {
     override suspend fun previewVoice(voiceId: String, text: String, force: Boolean): Pair<CommandStatus, String> {
             // 按音色所属引擎合成，不再「静默换成当前引擎的第一个音色」
             val cloud = voiceId.startsWith(CloudTtsEngine.VOICE_ID_PREFIX)
-            val eng = (if (cloud) cloudEngine() else zipEngine())
-                ?: return CommandStatus.FAILED to (if (cloud) "云端音色需要先在「语音 / 浮窗」页填好硅基流动 API Key" else ZipVoiceTtsEngine.modelStatus(applicationContext).let { (d, miss) ->
-                    if (miss.isEmpty()) "本地引擎没就绪（冷却中或内存不足），稍后再试" else "本地模型缺失：" + miss.joinToString(",") + "（" + d.absolutePath + "）"
-                })
+            val profileEngine = withContext(Dispatchers.IO) { db.voiceProfileDao().byId(voiceId)?.engineId }
+            val eng = when { cloud -> cloudEngine(); profileEngine == SuxinLightTtsEngine.ID -> suxinEngine(); else -> zipEngine() }
+                ?: return CommandStatus.FAILED to "所选音色对应的 TTS 引擎未就绪"
             // 先有引擎再查音色：新导入的本地音色靠引擎拉起时同步进 voice_profiles
             if (com.yousheng.live.core.data.isLegacyVoiceId(voiceId)) return CommandStatus.FAILED to "这个音色来自已停用的引擎，用不了了，请换一个音色"
             val v = withContext(Dispatchers.IO) { db.voiceProfileDao().byId(voiceId) } ?: run { Log.e(TAG, "试听失败：音色不存在 " + voiceId); return CommandStatus.FAILED to "音色不存在：" + voiceId }
-            if (!cloud && !ZipVoiceTtsEngine.voiceUsable(applicationContext, v.id)) {
-                Log.e(TAG, "试听失败：参考文本为空或含英文 " + v.id)
-                return CommandStatus.FAILED to "「" + v.displayName + "」的参考文本为空或含英文，本地引擎用不了：到「语音 / 浮窗」页改成中文参考文本"
+            if (eng is ZipVoiceTtsEngine) ZipVoiceTtsEngine.voiceProblem(applicationContext, v.id)?.let { why ->
+                Log.e(TAG, "试听失败：" + why + " " + v.id)
+                return CommandStatus.FAILED to "「" + v.displayName + "」" + why + "，本地引擎用不了：到音色管理点「编辑」改成中文参考文本"
             }
             // 直播进行中：先暂停播讲，试听完自动继续，不再要用户点两次确认
             val resumeAfter = session != null && (phase == SessionState.PLAYING || phase == SessionState.MUSIC_ONLY || phase == SessionState.SILENCE)
             if (resumeAfter) pause()
             val out = File(File(cacheDir, "preview").apply { mkdirs() }, "voice_" + v.id.replace('/', '_') + ".wav")
-            val pv0 = voiceFor(v, eng)
+            // 试听必须忠实于用户点的那个音色：家族不符（如云端音色 + 本地未就绪时退到本地）不换声，直接说明
+            val pv0 = if (sameFamily(v, eng)) voiceFor(v, eng) else v
             val pv = eng.listVoices().firstOrNull { it.id == pv0.id }?.let { fv -> pv0.copy(speakerId = fv.speakerId) } ?: pv0
             val pp = partParams(v)
             var err = "试听合成失败，请看运行诊断日志"
@@ -1848,16 +2091,34 @@ class PlaybackService : MediaSessionService() {
         }
 
         /** 预合成：所选素材排进后台队列逐条合成进缓存（已有当前音色缓存的跳过）；不进队列、不打断播讲，只提前占住前台服务 */
-        override suspend fun preSynthesize(ids: List<String>): Pair<CommandStatus, String> {
+        override suspend fun preSynthesize(ids: List<String>, force: Boolean): Pair<CommandStatus, String> {
             val want = ids.distinct().take(60)
             val targets = want.mapNotNull { withContext(Dispatchers.IO) { db.materialDao().byId(it) } }.filter { it.deletedAt == null }
             if (targets.isEmpty()) return CommandStatus.FAILED to "素材不存在或已删除"
+            // 重新合成：先清掉这些素材的全部音色缓存，预合成循环里 findCached 自然为空（用户 12-22：换音色/修多音字后要能重来）
+            if (force) withContext(Dispatchers.IO) { targets.forEach { db.audioCacheDao().deleteByMaterial(it.id) } }
             preSynthQueue.addAll(targets.map { it.id })
             preSynthTotal = preSynthQueue.size
             if (preSynthJob?.isActive != true) startPreSynth()
             promoteForeground()
             val cap = if (ids.size > 60) "（一次最多 60 条，已取前 60 条）" else ""
-            return CommandStatus.QUEUED to "已加入预合成：" + targets.size + " 条" + cap + "，完成后提示"
+            return CommandStatus.QUEUED to (if (force) "正在重新合成：" + targets.size + " 条" else "已加入预合成：" + targets.size + " 条") + cap + "，完成后提示"
+        }
+
+        /** 点播：没有会话先按当前方案开场（开场会把正常队列排好），再把所选素材插到最前面立即播；有会话直接打断当前条插播 */
+        override suspend fun playMaterials(materialIds: List<String>): Pair<CommandStatus, String> {
+            val want = materialIds.distinct().take(60)
+            val targets = want.mapNotNull { withContext(Dispatchers.IO) { db.materialDao().byId(it) } }.filter { it.deletedAt == null }
+            if (targets.isEmpty()) return CommandStatus.FAILED to "素材不存在或已删除"
+            promoteForeground()
+            if (session == null || phase == SessionState.STOPPED) {
+                restored.await()
+                startSession(null)
+                if (session == null) return CommandStatus.FAILED to "还没有节目方案：先放一个示例方案或到 AI 创作室建一个"
+            }
+            val n = insertItems(targets.map { it.id }, now = true)
+            log("PLAY", "点播", mapOf("count" to n, "ids" to targets.take(5).joinToString(",") { it.title }))
+            return CommandStatus.APPLIED to "正在播放：" + targets.size + " 条"
         }
 
         /** 素材试听：合成（走缓存）后用试听播放器放，不进直播队列、不计播放次数；播讲中先暂停、试完自动继续 */
@@ -1919,7 +2180,8 @@ class PlaybackService : MediaSessionService() {
 
         override suspend fun blockMaterial(id: String): Boolean {
             val mat = withContext(Dispatchers.IO) { db.materialDao().byId(id) } ?: return false
-            withContext(Dispatchers.IO) { db.materialDao().softDelete(id, System.currentTimeMillis()) }
+            // 走仓库：同时写屏蔽表并同步 FTS（审计 D3）
+            withContext(Dispatchers.IO) { AppGraph.materials.block(id, "直播中屏蔽") }
             pool = pool.copy(byCategory = pool.byCategory.mapValues { (_, l) -> l.filter { it.id != id } })
             schedule = schedule.copy(playedThisSession = schedule.playedThisSession + id)
             logEvent(PlayEventType.BLOCK, id, note = "屏蔽 " + mat.title)
@@ -1929,8 +2191,7 @@ class PlaybackService : MediaSessionService() {
         }
 
         override suspend fun unblockMaterial(id: String): Boolean {
-            val mat = withContext(Dispatchers.IO) { db.materialDao().byId(id) } ?: return false
-            withContext(Dispatchers.IO) { db.materialDao().update(mat.copy(deletedAt = null)) }
+            withContext(Dispatchers.IO) { AppGraph.materials.unblock(id) }
             pool = loadPool(segments)
             log("MATERIAL", "解除屏蔽", mapOf("id" to id))
             publish()
@@ -1947,10 +2208,24 @@ class PlaybackService : MediaSessionService() {
             }
         }
 
+        /** 失去音频焦点 / 拔出耳机时 ExoPlayer 自己会暂停，但播放服务的 phase 还是 PLAYING：这里同步成「已暂停」，底乐也要停，恢复走 resume()（审计 A1/A2） */
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            if (playWhenReady) return
+            val why = when (reason) {
+                Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY -> "拔出耳机"
+                Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS -> "失去音频焦点"
+                else -> return
+            }
+            scope.launch { onExternalPause(why) }
+        }
+
         override fun onIsPlayingChanged(isPlaying: Boolean) {
-            if (isPlaying && phase == SessionState.PAUSED) {
-                // 通知栏 / 耳机播放键：恢复到暂停前的阶段
-                phase = phaseBeforePause
+            // 按住说话期间（PTT）不该出声：系统播放键/其他控制器把 speech 拉起来也立刻按停
+            if (isPlaying && pttHold) { speech.pause(); return }
+            if (isPlaying && (phase == SessionState.PAUSED || phase == SessionState.TAKEOVER)) {
+                // 通知栏 / 耳机播放键：走 resume()，底乐压回、RESUME 事件与进度条才会跟上
+                scope.launch { control.resume() }
+                return
             }
             publish()
         }
@@ -1958,7 +2233,9 @@ class PlaybackService : MediaSessionService() {
         override fun onPlayerError(error: PlaybackException) {
             Log.e(TAG, "播放错误 " + error.errorCodeName + ": " + error.message)
             scope.launch {
-                if (currentItem?.kind == SegmentKind.SPEECH) finishItem(skipped = true, note = "播放错误 " + error.errorCodeName)
+                if (currentItem == null || session == null) return@launch
+                // 底乐段 / 留白段的音频文件也可能坏：任何条目出错都结束掉，交给调度器往下走（审计 B5）
+                finishItem(skipped = true, note = "播放错误 " + error.errorCodeName)
             }
         }
     }
@@ -1984,19 +2261,25 @@ class PlaybackService : MediaSessionService() {
         override fun onCustomCommand(session: MediaSession, controller: MediaSession.ControllerInfo, customCommand: SessionCommand, args: Bundle): ListenableFuture<SessionResult> {
             val cmd = when (customCommand.customAction) {
                 NOTIF_NEXT -> Command.of(CommandAction.SKIP_ITEM, CommandSource.NOTIFICATION)
-                NOTIF_FAV -> Command.of(CommandAction.FAVORITE_CURRENT, CommandSource.NOTIFICATION, "value" to "true")
+                NOTIF_FAV -> Command.of(CommandAction.FAVORITE_CURRENT, CommandSource.NOTIFICATION, "value" to (!(materialById(currentItem?.materialId)?.favorite == true)).toString())   // 再点一次 = 取消收藏
                 NOTIF_TAKEOVER -> Command.of(CommandAction.HUMAN_TAKEOVER, CommandSource.NOTIFICATION)
                 NOTIF_MUSIC -> Command.of(CommandAction.MUSIC_ONLY, CommandSource.NOTIFICATION, "minutes" to "5")
                 else -> null
             }
-            cmd?.let { c -> scope.launch { PlaybackLink.emitResult(dispatcher.dispatch(c)) } }
+            // 通知栏/锁屏场景看不到首页与浮窗，失败回执必须就地 Toast（例如待命态点「接管」）
+            cmd?.let { c -> scope.launch {
+                val res = dispatcher.dispatch(c)
+                PlaybackLink.emitResult(res)
+                if (res != null && res.status == CommandStatus.FAILED) withContext(Dispatchers.Main) { Toast.makeText(applicationContext, res.message, Toast.LENGTH_SHORT).show() }
+            } }
             return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
         }
     }
 
-    private fun notificationButtons(): List<CommandButton> = listOf(
+    /** 通知栏收藏按钮随当前条目收藏态切换：已收藏显示「取消收藏」，再点一次 = 取消（走查第三轮） */
+    private fun notificationButtons(fav: Boolean): List<CommandButton> = listOf(
         CommandButton.Builder(CommandButton.ICON_NEXT).setDisplayName("下一条").setSessionCommand(SessionCommand(NOTIF_NEXT, Bundle.EMPTY)).build(),
-        CommandButton.Builder(CommandButton.ICON_HEART_UNFILLED).setDisplayName("收藏").setSessionCommand(SessionCommand(NOTIF_FAV, Bundle.EMPTY)).build(),
+        CommandButton.Builder(if (fav) CommandButton.ICON_HEART_FILLED else CommandButton.ICON_HEART_UNFILLED).setDisplayName(if (fav) "取消收藏" else "收藏").setSessionCommand(SessionCommand(NOTIF_FAV, Bundle.EMPTY)).build(),
         CommandButton.Builder(CommandButton.ICON_STOP).setDisplayName("接管").setSessionCommand(SessionCommand(NOTIF_TAKEOVER, Bundle.EMPTY)).build(),
         CommandButton.Builder(CommandButton.ICON_RADIO).setDisplayName("只听音乐").setSessionCommand(SessionCommand(NOTIF_MUSIC, Bundle.EMPTY)).build(),
     )
@@ -2044,6 +2327,8 @@ class PlaybackService : MediaSessionService() {
         // Media3 只在自身判定需要时刷新媒体通知；在这里主动触发一次，保证通知标题/按钮与实际条目一致。
         // onUpdateNotificationAsync 的失败（例如通知构建异常）会被 Media3 静默吞掉，必须自己记录，否则永远不知道为什么没有通知。
         // publish() 由 500ms 定时器驱动，通知只在真正变化的字段上刷新，否则系统会限流（enqueue rate 过高直接丢弃）。
+        val favNow = mat?.favorite == true
+        if (favNow != lastNotifFavorite) { lastNotifFavorite = favNow; runCatching { mediaSession?.setCustomLayout(notificationButtons(favNow)) } }
         val notifKey = listOf(phase, speech.isPlaying, speech.playbackState, currentItem?.id, statusText, session?.planId).joinToString("|")
         if (notifKey == lastNotifKey) return
         lastNotifKey = notifKey

@@ -16,6 +16,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
@@ -53,6 +54,7 @@ fun KnowledgeScreen(onBack: () -> Unit, vm: KnowledgeViewModel = viewModel(facto
     val editing by vm.editing.collectAsStateWithLifecycle()
     val message by vm.message.collectAsStateWithLifecycle()
     var selected by remember { mutableStateOf(setOf<String>()) }
+    var confirmDelete by remember { mutableStateOf(false) }
     YsScaffold(
         title = "主播知识库",
         onBack = onBack,
@@ -68,6 +70,8 @@ fun KnowledgeScreen(onBack: () -> Unit, vm: KnowledgeViewModel = viewModel(facto
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     YsStatusPill("已确认 " + items.count { it.confirmed } + " / " + items.size, live = true)
                     YsHelpTip("录入手艺经历、制作方法、工艺、商品参数与价格。只有「已确认」的条目会作为事实提供给 AI 原创；未确认的不会进入提示词。")
+                    Spacer(Modifier.weight(1f))
+                    TextAction("AI 快速添加", { vm.new() })
                 }
             }
             if (selected.isNotEmpty()) {
@@ -76,9 +80,14 @@ fun KnowledgeScreen(onBack: () -> Unit, vm: KnowledgeViewModel = viewModel(facto
                         Text("已选 " + selected.size, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
                         TextAction("确认选中", { vm.setConfirmed(selected.toList(), true); selected = emptySet() })
                         TextAction("取消确认", { vm.setConfirmed(selected.toList(), false); selected = emptySet() })
-                        TextAction("删除", { vm.delete(selected.toList()); selected = emptySet() }, danger = true)
+                        TextAction("删除", { confirmDelete = true }, danger = true)
                     }
                 }
+                if (confirmDelete) item { com.yousheng.live.ui.components.YsConfirmDialog(
+                    title = "删除所选 " + selected.size + " 条知识？",
+                    text = "删掉后不再进入生成提示词，无法恢复。",
+                    onConfirm = { confirmDelete = false; vm.delete(selected.toList()); selected = emptySet() }, onDismiss = { confirmDelete = false },
+                ) }
             }
             message?.let { msg -> item { Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) } }
             items(items, key = { it.id }) { item ->
@@ -122,19 +131,30 @@ private fun EditDialog(item: KnowledgeItem, vm: KnowledgeViewModel) {
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (category != "style") {
-                    var line by rememberSaveable { mutableStateOf("") }
+                    val line by vm.draftLine.collectAsStateWithLifecycle()
                     val drafting by vm.draftingKnowledge.collectAsStateWithLifecycle()
-                    InField("一句话口述（你的经历、做法或常被问的问题）") {
-                        YsField(value = line, onValueChange = { line = it }, placeholder = "", singleLine = false, maxLines = 4)
+                    // 提示显示在对话框内：页面顶部的 message 行被对话框遮住，用户看不见
+                    val note by vm.message.collectAsStateWithLifecycle()
+                    val isNew = item.title.isBlank()
+                    InField(if (isNew) "一句话口述你的经历、做法或常被问的问题，AI 帮你写成一条知识" else "补充或纠正一句，AI 融进这条（不会覆盖原有内容）") {
+                        YsField(value = line, onValueChange = { vm.draftLine.value = it }, placeholder = "", singleLine = false, maxLines = 4)
                     }
                     YsSecondaryButton(
-                        if (drafting) "AI 正在整理…" else "AI 帮我写成一条知识",
-                        { vm.draftKnowledge(line) { tt, cc, cat -> title = tt; content = cc; category = cat } },
+                        if (drafting) "AI 正在整理…" else if (isNew) "AI 写成知识并加入" else "AI 融进这条",
+                        {
+                            if (isNew) {
+                                // 新增：AI 回填后直接入库（待确认），少一步「保存」；编辑：只回填，让主播看一眼再保存
+                                vm.draftKnowledge(line) { tt, cc, cat -> vm.save(tt, cc, cat, false) { merged, appended -> vm.message.value = when { appended -> "已有同名条目，新内容已追加到「" + tt + "」原文后，请重新确认"; merged -> "知识库里已有「" + tt + "」，没有重复添加"; else -> "已加入知识库（待确认）：" + tt } } }
+                            } else {
+                                vm.draftKnowledge(line, item) { tt, cc, cat -> title = tt; content = cc; category = cat; vm.message.value = "已把补充融进这条，确认后点保存" }
+                            }
+                        },
                         enabled = line.isNotBlank() && !drafting,
                         icon = Icons.Outlined.AutoAwesome,
                         modifier = Modifier.fillMaxWidth(),
                         fill = true,
                     )
+                    note?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
                 }
                 InField("标题") { YsField(value = title, onValueChange = { title = it }, placeholder = "") }
                 InField(if (category == "style") "风格提示词（写给模型看：口吻、节奏、情绪、适合的时段与素材）" else "内容（事实描述，可含参数与价格）") {
@@ -147,10 +167,10 @@ private fun EditDialog(item: KnowledgeItem, vm: KnowledgeViewModel) {
                     }
                 }
                 if (category == "style") {
-                    var desc by rememberSaveable { mutableStateOf("") }
+                    val desc by vm.styleDesc.collectAsStateWithLifecycle()
                     val generating by vm.generatingStyle.collectAsStateWithLifecycle()
                     InField("一句话描述你想要的风格（如：像深夜电台，慢一点，带点沧桑）") {
-                        YsField(value = desc, onValueChange = { desc = it }, placeholder = "", singleLine = false, maxLines = 6)
+                        YsField(value = desc, onValueChange = { vm.styleDesc.value = it }, placeholder = "", singleLine = false, maxLines = 6)
                     }
                     YsPrimaryButton(if (generating) "生成中…" else "用 AI 生成风格名与提示词", { vm.suggestStyle(desc) { n, p -> title = n; content = p } }, enabled = desc.isNotBlank() && !generating)
                 }
@@ -164,7 +184,7 @@ private fun EditDialog(item: KnowledgeItem, vm: KnowledgeViewModel) {
                 )
             }
         },
-        confirmButton = { TextAction("保存", { vm.save(title, content, category, confirmed) {} }, enabled = title.isNotBlank() && content.isNotBlank() && !(confirmed && vm.isTemplateDraft(content))) },
+        confirmButton = { TextAction("保存", { vm.save(title, content, category, confirmed) { merged, _ -> vm.message.value = if (merged) "已有同名条目，已并进「" + title + "」" else null } }, enabled = title.isNotBlank() && content.isNotBlank() && !(confirmed && vm.isTemplateDraft(content))) },
         dismissButton = { TextAction("取消", { vm.cancel() }, color = MaterialTheme.colorScheme.onSurface) },
     )
 }

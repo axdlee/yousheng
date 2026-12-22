@@ -181,6 +181,15 @@ class SchedulerTest {
     }
 
     @Test
+    fun 随机模式避开最近播过的_池子小也不连着重复() {
+        val a = listOf(mat("a1", "a", 1, lastPlayedAt = now - 1000), mat("a2", "a", 2, lastPlayedAt = now - 2000), mat("a3", "a", 3, lastPlayedAt = now - 3000))
+        val seg = ProgramSegment(id = "a9", categoryId = "a", value = 9, orderMode = OrderMode.RANDOM)
+        val st0 = ScheduleState.of(plan(), listOf(seg), played = setOf("a1", "a2", "a3")).copy(recentIds = listOf("a1", "a2"))
+        val next = scheduler.next(st0, MaterialPool(mapOf("a" to a)), now, "s", 0) as Step.Next
+        assertEquals("a3", next.item.materialId)
+    }
+
+    @Test
     fun 经典栏目放行解读式AI稿() {
         val a = listOf(matX("ai", "poetry", 1, com.yousheng.live.core.model.MaterialOrigin.AI).copy(tags = "ai,解读"), matX("c", "poetry", 2))
         val pool = MaterialPool(mapOf("poetry" to a), classicCategories = setOf("poetry"))

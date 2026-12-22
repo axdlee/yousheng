@@ -30,6 +30,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
@@ -89,13 +90,16 @@ fun PlanEditorScreen(
     val categoryNames by vm.categoryNames.collectAsState()
     val voices by remember { AppGraph.db.voiceProfileDao().observeActive() }.collectAsState(initial = emptyList())
     val snackbar = remember { SnackbarHostState() }
-    var editingIndex by remember { mutableStateOf<Int?>(null) }
-    var confirmBack by remember { mutableStateOf(false) }
-    var showAdvanced by remember { mutableStateOf(false) }
+    var editingIndex by rememberSaveable { mutableStateOf<Int?>(null) }
+    var confirmBack by rememberSaveable { mutableStateOf(false) }
+    var confirmRemove by rememberSaveable { mutableStateOf<Int?>(null) }
+    var showAdvanced by rememberSaveable { mutableStateOf(false) }
     var aiLine by rememberSaveable { mutableStateOf("") }
     val allTags = remember { mutableStateListOf<String>() }
     LaunchedEffect(Unit) { allTags.addAll(AppGraph.db.materialDao().allLive().flatMap { it.tagList }.distinct().sorted()) }
     LaunchedEffect(st.message) { st.message?.let { snackbar.showSnackbar(it) } }
+    // 系统返回键/预测性返回手势也要走「未保存」确认，不能只拦顶栏的箭头（第六轮审计）
+    BackHandler(enabled = st.dirty) { confirmBack = true }
 
     YsScaffold(
         title = if (st.newPlan) "新建方案" else st.name.ifBlank { "方案" },
@@ -147,7 +151,7 @@ fun PlanEditorScreen(
                     Text("高级", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                     YsHelpTip("设置本方案默认的 AI 比例与新鲜度，不填则跟随全局默认")
                     Spacer(Modifier.width(8.dp))
-                    YsIconButton(if (showAdvanced) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, contentDescription = "展开高级", onClick = { showAdvanced = !showAdvanced }, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    YsIconButton(if (showAdvanced) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, contentDescription = if (showAdvanced) "收起高级" else "展开高级", onClick = { showAdvanced = !showAdvanced }, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (showAdvanced) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -178,13 +182,21 @@ fun PlanEditorScreen(
                         if (seg.kind == SegmentKind.SPEECH) YsIconButton(Icons.Outlined.PlayArrow, contentDescription = "试听栏目", onClick = { vm.previewSegment(seg, now = false) }, tint = GoldPrimary)
                         YsIconButton(Icons.Outlined.Edit, contentDescription = "编辑栏目", onClick = { editingIndex = index }, tint = GoldPrimary)
                         YsIconButton(Icons.Outlined.ContentCopy, contentDescription = "复制栏目", onClick = { vm.duplicateSegment(index) }, tint = GoldPrimary)
-                        YsIconButton(Icons.Outlined.Delete, contentDescription = "删除栏目", onClick = { vm.removeSegment(index) }, tint = Danger)
+                        YsIconButton(Icons.Outlined.Delete, contentDescription = "删除栏目", onClick = { confirmRemove = index }, tint = Danger)
                     }
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                YsSecondaryButton("添加栏目", { vm.addSegment(); editingIndex = segments.size }, icon = Icons.Outlined.Add, modifier = Modifier.weight(1f), fill = true)
-                YsSecondaryButton("添加音乐 / 留白段", { vm.addSegment(); editingIndex = segments.size }, modifier = Modifier.weight(1f), fill = true)
+                YsSecondaryButton("添加栏目", { vm.addSegment(); editingIndex = segments.size }, icon = Icons.Outlined.Add, modifier = Modifier.weight(1.2f), fill = true)
+                // 之前两个按钮都是加讲说段，音乐 / 留白段只能进编辑页改类型才能得到
+                YsSecondaryButton("音乐段", { vm.addSegment(com.yousheng.live.core.model.SegmentKind.MUSIC); editingIndex = segments.size }, modifier = Modifier.weight(0.8f), fill = true)
+                YsSecondaryButton("留白段", { vm.addSegment(com.yousheng.live.core.model.SegmentKind.SILENCE); editingIndex = segments.size }, modifier = Modifier.weight(0.8f), fill = true)
+                confirmRemove?.let { i ->
+                    com.yousheng.live.ui.components.YsConfirmDialog(
+                        title = "删除第 " + (i + 1) + " 段？", text = "只从这份方案里拿掉这一段（保存后才生效），栏目与素材本身不动。",
+                        onConfirm = { confirmRemove = null; vm.removeSegment(i) }, onDismiss = { confirmRemove = null },
+                    )
+                }
             }
             if (st.revisions.isNotEmpty()) {
                 YsSectionLabel("历史版本")

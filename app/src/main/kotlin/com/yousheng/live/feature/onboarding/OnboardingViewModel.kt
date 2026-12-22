@@ -47,7 +47,7 @@ data class ProfileForm(val name: String = "", val topics: String = "", val backg
     val filled: Boolean get() = name.isNotBlank() && topics.isNotBlank()
 }
 
-enum class ItemStatus { WAITING, RUNNING, DONE, FAILED }
+enum class ItemStatus { WAITING, RUNNING, DONE, FAILED, SKIPPED }
 
 data class InitItem(val title: String, val detail: String = "", val status: ItemStatus = ItemStatus.WAITING, val note: String = "")
 
@@ -251,9 +251,14 @@ class OnboardingViewModel(private val startStep: String? = null) : ViewModel() {
         val list = items.value.toMutableList()
         if (index !in list.indices) return
         list[index] = list[index].copy(status = ItemStatus.RUNNING, note = ""); items.value = list.toList()
+        // 没配云端 AI：整项标「跳过」而不是失败，引导才能走到下一步（之后在 AI 创作室 / 主播设定页补做）
+        if (!initAiOk) {
+            list[index] = list[index].copy(status = ItemStatus.SKIPPED, note = "没配云端 AI，已跳过；之后可在「主播设定」或「AI 创作室」一键补做")
+            items.value = list.toList()
+            return
+        }
         val (ok, note) = try {
-            if (!initAiOk) false to "未配置云端 AI，稍后在「AI 创作室」补做"
-            else withContext(Dispatchers.IO) { initStep(index) }
+            withContext(Dispatchers.IO) { initStep(index) }
         } catch (e: Exception) { false to (e.message ?: e.javaClass.simpleName) }
         list[index] = list[index].copy(status = if (ok) ItemStatus.DONE else ItemStatus.FAILED, note = note); items.value = list.toList()
     }

@@ -13,6 +13,15 @@ import java.io.File
  * 只能「借声音」：用云端合成一段参考音频再导入本地（见 VoiceClone）。
  */
 object VoiceCatalog {
+    suspend fun syncSuxin(context: Context, dao: VoiceProfileDao) {
+        if (!SuxinLightTtsEngine.isModelReady(context)) return
+        val old = dao.byId(SuxinLightTtsEngine.VOICE_ID)
+        val profile = old ?: VoiceProfile(SuxinLightTtsEngine.VOICE_ID, SuxinLightTtsEngine.ID,
+            SuxinLightTtsEngine.MODEL_VERSION, 0, "苏心·轻量", tags = "zh,en,本地,备用", builtin = true)
+        val current = profile.copy(engineId = SuxinLightTtsEngine.ID, modelVersion = SuxinLightTtsEngine.MODEL_VERSION)
+        if (current != old) dao.upsert(current)
+    }
+
     const val FAMILY_LOCAL = "zipvoice"
     const val FAMILY_CLOUD = "cloud"
 
@@ -84,6 +93,9 @@ object VoiceCatalog {
             return Meta(name, uriName, family, cloudModelLabel(v.modelVersion) + " · 云端克隆", sample = false)
         }
         if (family == FAMILY_LOCAL) {
+            if (v.engineId == SuxinLightTtsEngine.ID) {
+                return Meta(v.displayName.ifBlank { "苏心·轻量" }, null, family, "Suxin-Light · 固定轻量中英音色 · 本地备用", sample = true)
+            }
             localStem(v.id)?.removePrefix("test-")?.takeIf { isLocalSample(v.id) }?.let { stem ->
                 // 参考音频底噪（2026-12-20 实测 5% 分位帧响度）：零样本克隆会把参考的底噪一起复刻，这是「第二音色有电磁音」的来源
                 // 爆裂点 = 相邻样本突变 >0.3 满幅，2026-12-20 18:50 逐样本实测参考 WAV：news-female 84 次/秒，其余 ≤0.2
@@ -105,10 +117,20 @@ object VoiceCatalog {
      * @param cloudReady 云端 Key 已配置
      * @param localUsable 本地参考文本可用（不含英文）；非本地音色忽略
      */
+    /** 本地克隆被自动停用的具体原因（参考文本为空 / 含英文 / 参考音频丢失 / 模型缺失）；不是本地克隆或没问题返回 null */
+    fun localProblem(v: VoiceProfile, localReady: Boolean, localUsable: Boolean): String? {
+        if (v.engineId == SuxinLightTtsEngine.ID || familyOf(v.engineId) != FAMILY_LOCAL || isLocalSample(v.id)) return null
+        if (!localReady) return "本地模型文件缺失"
+        if (!localUsable) return "参考文本为空或含英文，本地引擎用不了"
+        return null
+    }
+
     fun unavailableReason(v: VoiceProfile, ttsEngine: String, localReady: Boolean, cloudReady: Boolean, localUsable: Boolean = true): String? {
-        if (v.disabled) return "已禁用"
+        if (v.disabled) localProblem(v, localReady, localUsable)?.let { return it } ?: return "已禁用"
         val family = familyOf(v.engineId)
         if (family != FAMILY_LOCAL && family != FAMILY_CLOUD) return "来自已停用的引擎，用不了"
+        if (ttsEngine == SuxinLightTtsEngine.ID && v.engineId != ttsEngine) return "当前只用 Suxin-Light"
+        if (ttsEngine == "zipvoice" && v.engineId == SuxinLightTtsEngine.ID) return "当前只用 ZipVoice"
         if (ttsEngine == "zipvoice" && family != FAMILY_LOCAL) return "云端音色 · 当前设置为「只用本地」"
         if (ttsEngine == "cloud" && family != FAMILY_CLOUD) return "本地音色 · 当前设置为「只用云端」"
         if (family == FAMILY_LOCAL && !localReady) return "本地模型文件缺失"
@@ -123,7 +145,10 @@ object VoiceCatalog {
  * 用户导入的克隆音色 builtin=false（可改名/可删），模型包自带的示例 builtin=true；收藏/速度/标签保留；文件已删的行移除。
  */
 object ZipVoiceProfiles {
-    suspend fun sync(context: Context, dao: VoiceProfileDao, voices: List<TtsVoice>) {
+    /** 同步结果：被删（参考音频丢了）与被停用（参考文本为空/含英文）的克隆，调用方据此清掉主音色设置并提示用户 */
+    data class SyncResult(val removed: List<VoiceProfile>, val disabled: List<VoiceProfile>) { val changed get() = removed.isNotEmpty() || disabled.isNotEmpty() }
+
+    suspend fun sync(context: Context, dao: VoiceProfileDao, voices: List<TtsVoice>): SyncResult {
         val existing = dao.all().filter { it.id.startsWith(ZipVoiceTtsEngine.VOICE_ID_PREFIX) }.associateBy { it.id }
         val fresh = voices.map { fv ->
             val old = existing[fv.id]
@@ -136,11 +161,18 @@ object ZipVoiceProfiles {
                 builtin = test, params = "", capabilities = "",
             )
         }
-        // 用户克隆若参考文本为空/含英文（早期导入口径不同）或音频已丢，本地引擎用不了：自动清掉，不让它继续出现在音色列表里
-        val stale = fresh.filter { !it.builtin && !ZipVoiceTtsEngine.voiceUsable(context, it.id) }.map { it.id }.toSet()
-        fresh.filter { it.id !in stale }.forEach { dao.upsert(it) }
-        if (stale.isNotEmpty()) android.util.Log.i("YS/Model", "清理不可用的本地克隆 " + stale.joinToString(","))
-        (existing.keys + stale).filter { k -> fresh.none { it.id == k } || k in stale }.distinct().forEach { k -> dao.deleteById(k) }
+        // 参考音频已丢的克隆：行删掉（没有音频就什么都不是）
+        val lost = fresh.filter { !it.builtin && ZipVoiceTtsEngine.voiceProblem(context, it.id) == "参考音频不存在" }.map { it.id }.toSet()
+        // 参考文本为空/含英文的克隆：录音是用户辛苦录的，行保留并标 disabled（音色管理页显示原因、可编辑修正），只是不参与选音色
+        // 2026-12-21 事故：这里原来直接删行，主音色悄悄变成女声示例（pickVoiceFor 退回列表第一个），界面却没有任何提示
+        val broken = fresh.filter { !it.builtin && it.id !in lost && !ZipVoiceTtsEngine.voiceUsable(context, it.id) }
+        // broken 之外的克隆一律恢复可用：用户修好参考文本后再同步，不该还挂着「已禁用」（12-22 复测发现：disabled 一旦置 true 没人清）
+        val brokenIds = broken.map { it.id }.toSet()
+        fresh.filter { it.id !in lost }.forEach { fv -> dao.upsert(fv.copy(disabled = fv.id in brokenIds)) }
+        if (lost.isNotEmpty()) android.util.Log.i("YS/Model", "清理参考音频已丢的本地克隆 " + lost.joinToString(","))
+        if (broken.isNotEmpty()) android.util.Log.i("YS/Model", "本地克隆参考文本不可用，已停用待修正 " + broken.joinToString(",") { it.id })
+        (existing.keys + lost).filter { k -> fresh.none { it.id == k } || k in lost }.distinct().forEach { k -> dao.deleteById(k) }
+        return SyncResult(removed = fresh.filter { it.id in lost }, disabled = broken)
     }
 }
 

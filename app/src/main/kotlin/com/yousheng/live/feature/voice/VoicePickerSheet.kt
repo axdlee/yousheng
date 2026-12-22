@@ -29,7 +29,10 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -49,20 +52,46 @@ import com.yousheng.live.ui.components.YsPrimaryButton
 /** 一行音色：名字 / 原名与归属 / 可用性 */
 data class VoiceEntry(val profile: VoiceProfile, val meta: VoiceCatalog.Meta, val reason: String?) {
     val usable: Boolean get() = reason == null
+    /** 被自动停用的本地克隆：参考文本具体哪里不对（点「编辑」改） */
+    val fixHint: String? get() = if (profile.disabled && reason != null && meta.family == VoiceCatalog.FAMILY_LOCAL) reason else null
+}
+
+/** 本地模型就绪状态与「哪些克隆的参考文本可用」：都要读盘，统一在 IO 线程算 */
+data class LocalModelReadiness(val zipReady: Boolean = true, val suxinReady: Boolean = true, val usableIds: Set<String> = emptySet()) {
+    companion object { val ALL = LocalModelReadiness(zipReady = true, suxinReady = true, usableIds = emptySet()) }
+}
+
+/**
+ * 模型文件、参考文本都要读盘（StrictMode 抓到首页首帧 500 ms 的主线程 DiskRead），放 IO 线程算，结果跨重组复用；
+ * 首帧按「就绪」显示（缺省不闪一下「模型缺失」），算完再按真实结果更正。key 传内置模型释放进度 / 导入计数等会让磁盘状态变化的量。
+ */
+@Composable
+fun rememberLocalReadiness(voices: List<VoiceProfile>, key: Any?): LocalModelReadiness {
+    val context = LocalContext.current
+    val state by produceState<LocalModelReadiness?>(initialValue = null, voices, key) {
+        value = withContext(Dispatchers.IO) {
+            LocalModelReadiness(
+                zipReady = ZipVoiceTtsEngine.isModelReady(context),
+                suxinReady = com.yousheng.live.engine.tts.SuxinLightTtsEngine.isModelReady(context),
+                usableIds = voices.filter { ZipVoiceTtsEngine.voiceUsable(context, it.id) }.map { it.id }.toSet(),
+            )
+        }
+    }
+    return state ?: LocalModelReadiness(zipReady = true, suxinReady = true, usableIds = voices.map { it.id }.toSet())
 }
 
 /** 按当前设置算出每个音色能不能用；本地与云端分组，组内保持目录顺序 */
 @Composable
 fun rememberVoiceEntries(voices: List<VoiceProfile>, ttsEngine: String): List<VoiceEntry> {
-    val context = LocalContext.current
     val cloud by AppGraph.settings.cloudTts.collectAsState(initial = com.yousheng.live.engine.tts.CloudTtsConfig())
     val bundle by com.yousheng.live.engine.model.BundledModels.progress.collectAsState()
-    val localReady = remember(voices, bundle.running, bundle.finished) { ZipVoiceTtsEngine.isModelReady(context) }
-    return remember(voices, ttsEngine, cloud.isConfigured, localReady) {
+    val readiness = rememberLocalReadiness(voices, bundle.finished)
+    return remember(voices, ttsEngine, cloud.isConfigured, readiness) {
         voices.map { v ->
             val m = VoiceCatalog.meta(v)
-            val localUsable = m.family != VoiceCatalog.FAMILY_LOCAL || VoiceCatalog.isLocalSample(v.id) || ZipVoiceTtsEngine.voiceUsable(context, v.id)
-            VoiceEntry(v, m, VoiceCatalog.unavailableReason(v, ttsEngine, localReady, cloud.isConfigured, localUsable))
+            val suxin = v.engineId == com.yousheng.live.engine.tts.SuxinLightTtsEngine.ID
+            val localUsable = suxin || m.family != VoiceCatalog.FAMILY_LOCAL || VoiceCatalog.isLocalSample(v.id) || v.id in readiness.usableIds
+            VoiceEntry(v, m, VoiceCatalog.unavailableReason(v, ttsEngine, if (suxin) readiness.suxinReady else readiness.zipReady, cloud.isConfigured, localUsable))
         }.sortedWith(compareBy({ it.meta.family != VoiceCatalog.FAMILY_LOCAL }, { it.meta.sample }, { it.meta.name }))
     }
 }

@@ -50,7 +50,7 @@ import java.util.Date
 
 /** F-08 方案库（根页）：品牌页头 + 说明段 + 每方案一张卡（标题行 / 状态胶囊 / 摘要 / 缺库存 / 版本 / 播放与编辑）；无库存栏目给修复入口；使用 = 记住并播放/条目结束后切换。 */
 @Composable
-fun PlanScreen(vm: PlanViewModel = viewModel(factory = PlanViewModel.factory()), onEdit: (String?) -> Unit, onOpenMaterials: () -> Unit, onOpenCategories: () -> Unit = {}, onOpenStudio: () -> Unit = {}, bottomBar: @Composable () -> Unit = {}) {
+fun PlanScreen(vm: PlanViewModel = viewModel(factory = PlanViewModel.factory()), onEdit: (String?) -> Unit, onOpenMaterials: (String?) -> Unit, onOpenCategories: () -> Unit = {}, onOpenStudio: () -> Unit = {}, bottomBar: @Composable () -> Unit = {}) {
     val context = LocalContext.current
     val rows by vm.rows.collectAsState()
     val playback by PlaybackLink.state.collectAsState()
@@ -103,7 +103,7 @@ fun PlanScreen(vm: PlanViewModel = viewModel(factory = PlanViewModel.factory()),
                     row.lowStock.forEach { seg ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("「" + (row.categoryNames[seg.categoryId] ?: seg.categoryId) + "」无可用素材", color = Danger, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                            TextAction("去素材库", onOpenMaterials)
+                            TextAction("去素材库", { onOpenMaterials(seg.categoryId) })
                         }
                     }
                     // 种子方案带的是固定时间戳（2023-11），不是用户改过的：只标「内置方案」，别显示一个假日期
@@ -128,7 +128,7 @@ fun PlanScreen(vm: PlanViewModel = viewModel(factory = PlanViewModel.factory()),
     }
 }
 
-/** PRD 特色功能「一句话创建节目」：一句话 → AI 用现有栏目编排 → 试听 / 保存 / 丢弃。 */
+/** PRD 特色功能「一句话创建节目」：一句话 → AI 用现有栏目编排 → 保存并播放 / 丢弃（按钮说的是什么就做什么，第八轮审计）。 */
 @Composable
 private fun ComposeCard(vm: PlanViewModel, categoryNames: Map<String, String>) {
     var sentence by remember { mutableStateOf("") }
@@ -137,7 +137,7 @@ private fun ComposeCard(vm: PlanViewModel, categoryNames: Map<String, String>) {
     val context = LocalContext.current
     YsCard {
         Text("一句话创建节目", style = YsCardTitleStyle())
-        Text("说一句今天想怎么听，比如「今天想轻松一点，多讲点故事」。模型只用已有栏目排一张方案，先试听再决定存不存。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("说一句今天想怎么听，比如「今天想轻松一点，多讲点故事」。模型只用已有栏目排一张方案；满意就「保存并播放」，不满意直接丢弃。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         YsField(value = sentence, onValueChange = { sentence = it }, placeholder = "今天想轻松一点，多讲点故事", enabled = draft == null && !composing, singleLine = false, maxLines = 2)
         if (draft == null) {
             YsPrimaryButton(if (composing) "编排中…" else "用这句话编排", { vm.compose(sentence) }, enabled = sentence.isNotBlank() && !composing, icon = Icons.Outlined.AutoAwesome, fill = false)
@@ -151,7 +151,7 @@ private fun ComposeCard(vm: PlanViewModel, categoryNames: Map<String, String>) {
                 Text((i + 1).toString() + "  " + cat + amount, style = MaterialTheme.typography.bodyMedium)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                YsSecondaryButton("试听", { vm.saveDraft(context, preview = true) }, icon = Icons.Outlined.PlayArrow, modifier = Modifier.weight(1f), fill = true)
+                YsSecondaryButton("保存并播放", { vm.saveDraft(context, preview = true) }, icon = Icons.Outlined.PlayArrow, modifier = Modifier.weight(1f), fill = true)
                 YsSecondaryButton("保存", { vm.saveDraft(context, preview = false) }, modifier = Modifier.weight(1f), fill = true)
                 TextAction("丢弃", { vm.discardDraft() }, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }

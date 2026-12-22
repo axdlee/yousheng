@@ -38,17 +38,26 @@ class KnowledgeViewModel(private val dao: com.yousheng.live.core.data.db.Knowled
     }
     val draftingKnowledge = MutableStateFlow(false)
 
-    /** 一句话口述（经历 / 做法 / 经验 / 常被问的问题）→ AI 整理成一条知识库条目，回填对话框由主播确认后保存 */
-    fun draftKnowledge(sentence: String, onDone: (title: String, content: String, category: String) -> Unit) = viewModelScope.launch {
+    /**
+     * 一句话口述（经历 / 做法 / 经验 / 常被问的问题）→ AI 整理成一条知识库条目，回填对话框由主播确认后保存。
+     * existing 非空 = 编辑已有条目时的「补充一句」：AI 把新信息融进原条目，而不是覆盖。
+     */
+    fun draftKnowledge(sentence: String, existing: KnowledgeItem? = null, onDone: (title: String, content: String, category: String) -> Unit) = viewModelScope.launch {
         val d = sentence.trim()
-        if (d.isEmpty()) { message.value = "先写一句话：你的经历、做法、经验或常被问的问题"; return@launch }
+        if (d.isEmpty()) { message.value = if (existing == null) "先写一句话：你的经历、做法、经验或常被问的问题" else "先补充一句要融进去的内容"; return@launch }
         val cfg = settings.llmConfig()
         if (!cfg.isConfigured) { AiMissingPrompt.show(); return@launch }
         draftingKnowledge.value = true
         val logs = mutableListOf<com.yousheng.live.core.model.AiCallLog>()
         try {
-            val system = "你是直播主播的知识库助理。用户口述一句自己的经历、做法、经验或常被问到的问题，你把它整理成一条知识库条目，输出一个 JSON 对象：{\"title\":\"标题（6-18 字）\",\"content\":\"内容（40-160 字，第一人称，保留用户给的事实；用户没说的细节不要编，可以用「待补充」标出）\",\"category\":\"story|method|craft|product|faq|persona|forbidden|other 之一\"}。只输出 JSON。"
-            val o = com.yousheng.live.engine.ai.LlmClient().chatJson(cfg, system, d, "knowledge_draft", cfg.model, onCall = { logs += it }) as? kotlinx.serialization.json.JsonObject ?: throw IllegalStateException("不是 JSON 对象")
+            val schema = "{\"title\":\"标题（6-18 字）\",\"content\":\"内容（40-200 字，第一人称，保留用户给的事实；用户没说的细节不要编，可以用「待补充」标出）\",\"category\":\"story|method|craft|product|faq|persona|forbidden|other 之一\"}。只输出 JSON。"
+            val system = if (existing == null) {
+                "你是直播主播的知识库助理。用户口述一句自己的经历、做法、经验或常被问到的问题，你把它整理成一条知识库条目，输出一个 JSON 对象：" + schema
+            } else {
+                "你是直播主播的知识库助理。知识库里已有一条条目，用户补充或纠正了一句话。你把补充的信息融进这条条目：保留原有事实，补上新信息，纠正矛盾处，去掉重复，不要编造。输出融合后的完整条目 JSON 对象：" + schema
+            }
+            val user = if (existing == null) d else "已有条目：\n标题：" + existing.title + "\n内容：" + existing.content + "\n\n用户补充：" + d
+            val o = com.yousheng.live.engine.ai.LlmClient().chatJson(cfg, system, user, "knowledge_draft", cfg.model, onCall = { logs += it }) as? kotlinx.serialization.json.JsonObject ?: throw IllegalStateException("不是 JSON 对象")
             val title = (o["title"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: ""
             val content = (o["content"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: ""
             val rawCat = (o["category"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: ""
@@ -66,18 +75,33 @@ class KnowledgeViewModel(private val dao: com.yousheng.live.core.data.db.Knowled
     val items = dao.observeAll().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val editing = MutableStateFlow<KnowledgeItem?>(null)
     val message = MutableStateFlow<String?>(null)
+    /** 口述框 / 风格描述框的草稿放在 VM 里：对话框开着跳去「AI 设置」再返回，页面重建也不丢输入 */
+    val draftLine = MutableStateFlow("")
+    val styleDesc = MutableStateFlow("")
 
-    fun new() { editing.value = KnowledgeItem(UUID.randomUUID().toString(), "", "", "craft", false, System.currentTimeMillis(), System.currentTimeMillis()) }
-    fun edit(item: KnowledgeItem) { editing.value = item }
-    fun cancel() { editing.value = null }
+    fun new() { message.value = null; editing.value = KnowledgeItem(UUID.randomUUID().toString(), "", "", "craft", false, System.currentTimeMillis(), System.currentTimeMillis()) }
+    fun edit(item: KnowledgeItem) { message.value = null; editing.value = item }
+    fun cancel() { editing.value = null; draftLine.value = ""; styleDesc.value = "" }
 
-    fun save(title: String, content: String, category: String, confirmed: Boolean, onDone: () -> Unit) = viewModelScope.launch {
+    /** 保存；返回是否并进了已有的同标题条目（merged=true 时 appended 表示新内容追加在原文后、需重新确认） */
+    fun save(title: String, content: String, category: String, confirmed: Boolean, onDone: (merged: Boolean, appended: Boolean) -> Unit = { _, _ -> }) = viewModelScope.launch {
         val cur = editing.value ?: return@launch
         val t = title.trim(); val c = content.trim()
         if (t.isEmpty() || c.isEmpty()) { message.value = "标题和内容都不能为空"; return@launch }
-        dao.upsert(cur.copy(title = t, content = c, category = category, confirmed = confirmed, updatedAt = System.currentTimeMillis()))
+        // 同标题去重：并进已有条目而不是再建一条（AI 快速添加最容易撞名）；已确认的旧条目保留原文，新内容追加在后并要求重新确认
+        // 只在新建时去重；编辑已有条目改了名字也不往别的条目上写
+        val dup = dao.byTitle(t)?.takeIf { it.id != cur.id && cur.title.isBlank() }
+        val appended = dup != null && dup.content.trim() != c
+        val mergedContent = if (appended) dup!!.content.trim() + "\n" + c else c
+        dao.upsert((dup ?: cur).copy(
+            title = t, content = mergedContent,
+            category = if (dup != null && dup.category.isNotBlank()) dup.category else category,
+            confirmed = !appended && ((dup?.confirmed ?: false) || confirmed),
+            updatedAt = System.currentTimeMillis(),
+        ))
         editing.value = null
-        onDone()
+        draftLine.value = ""
+        onDone(dup != null, appended)
     }
 
     /** AI 起草的模板初稿特征：含「待补充」或以「示例：」开头，必须由主播填成真实内容后才能确认 */

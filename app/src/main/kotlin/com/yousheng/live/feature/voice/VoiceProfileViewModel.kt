@@ -100,7 +100,12 @@ class VoiceProfileViewModel(private val db: YouShengDatabase, private val settin
         val n = if (current.builtin) current.copy(speed = v.speed.coerceIn(0.7f, 1.3f), params = v.params, tags = v.tags) else v.copy(speed = v.speed.coerceIn(0.7f, 1.3f))
         db.voiceProfileDao().upsert(n)
         // 语速参与合成：改了语速，这个音色已合成的音频全部作废（缓存键只有素材+音色）
-        val cleared = if (current.speed != n.speed) db.audioCacheDao().deleteByVoice(n.id) else 0
+        // 语速变了：先删这个音色的 wav 文件再删表行（只删行会在 files/audio 留孤儿文件）
+        val cleared = if (current.speed != n.speed) withContext(Dispatchers.IO) {
+            val rows = db.audioCacheDao().byVoiceRows(n.id)
+            rows.forEach { r -> runCatching { java.io.File(r.path).delete() } }
+            db.audioCacheDao().deleteByVoice(n.id)
+        } else 0
         message.emit("已保存「" + n.displayName + "」（下一条生效" + (if (cleared > 0) "，语速变了，已作废 " + cleared + " 条旧音频" else "") + "）")
     }
 
@@ -114,6 +119,8 @@ class VoiceProfileViewModel(private val db: YouShengDatabase, private val settin
             if (!ok) return@launch
             PlaybackLink.invalidateCloudVoices()
         }
+        withContext(Dispatchers.IO) { db.audioCacheDao().byVoiceRows(v.id).forEach { r -> runCatching { java.io.File(r.path).delete() } } }
+        db.audioCacheDao().deleteByVoice(v.id)
         db.voiceProfileDao().delete(v)
         if (settings.settings.first().voiceId == v.id) settings.setVoice("")
         if (settings.settings.first().duoVoiceId == v.id) settings.setDuoVoiceId("")
@@ -136,6 +143,7 @@ class VoiceProfileViewModel(private val db: YouShengDatabase, private val settin
 
     /** 导入后立刻把 files/voices 同步进表（服务下次加载也会同步；这里是为了页面马上看到） */
     private suspend fun refreshLocal() = withContext(Dispatchers.IO) {
+        com.yousheng.live.engine.tts.VoiceCatalog.syncSuxin(AppGraph.appCtx, db.voiceProfileDao())
         ZipVoiceProfiles.sync(AppGraph.appCtx, db.voiceProfileDao(), ZipVoiceTtsEngine.scanVoices(AppGraph.appCtx))
     }
 
@@ -156,6 +164,7 @@ class VoiceProfileViewModel(private val db: YouShengDatabase, private val settin
         if (recording.value) { stopRecord(name, text, cloudModel); return }
         recordCloudModel = cloudModel
         if (text.isBlank()) { cloneMsg.value = "先填参考文本：录的时候照着它念"; return }
+        if (text.any { it in 'A'..'Z' || it in 'a'..'z' }) { cloneMsg.value = "参考文本里有英文字母：当前模型对英文参考会失控，换成中文说法再录"; return }
         val rec = PttRecorder(AppGraph.appCtx, ZipVoiceTtsEngine.MAX_REF_SECONDS)
         val err = rec.start()
         if (err != null) { cloneMsg.value = "录音失败：" + err; return }

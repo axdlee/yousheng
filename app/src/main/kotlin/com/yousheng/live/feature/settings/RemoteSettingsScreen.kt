@@ -9,11 +9,9 @@ import androidx.compose.material.icons.outlined.VpnKey
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -24,6 +22,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.yousheng.live.core.data.AppGraph
 import com.yousheng.live.feature.plan.TextAction
 import com.yousheng.live.engine.remote.RemoteControlServer
 import com.yousheng.live.feature.remote.RemoteControl
@@ -46,15 +45,18 @@ fun RemoteSettingsScreen(onBack: () -> Unit) {
     val paired by RemoteControl.pairedCount.collectAsStateWithLifecycle()
     val err by RemoteControl.lastError.collectAsStateWithLifecycle()
     val clipboard = LocalClipboardManager.current
-    var enabled by remember { mutableStateOf(running) }
+    // 开关状态以持久化设置为准（running 只是「此刻有没有服务」）：启动失败时 start() 会把设置落回关，开关与真实状态才一致（12-22 第五轮审计）
+    val persisted by remember { AppGraph.settings.settings }.collectAsState(initial = com.yousheng.live.core.data.Settings())
     val fmt = remember { SimpleDateFormat("HH:mm:ss", Locale.CHINA) }
     val cs = MaterialTheme.colorScheme
 
     YsScaffold(title = "遥控配对", onBack = onBack) { padding ->
         YsScrollColumn(padding) {
             YsCard {
-                YsSwitchRow("副机遥控", help = "同一 Wi-Fi 下，用另一台手机浏览器打开地址即可遥控；打开开关后在本页生成配对码", checked = enabled, onChange = { enabled = it; RemoteControl.setEnabled(it) })
+                YsSwitchRow("副机遥控", help = "同一 Wi-Fi 下，用另一台手机浏览器打开地址即可遥控；打开开关后在本页生成配对码", checked = persisted.remoteEnabled, onChange = { RemoteControl.setEnabled(it) })
                 err?.let { Text("错误：" + it, style = MaterialTheme.typography.bodyMedium, color = cs.error) }
+                if (persisted.remoteEnabled && !running && err == null) Text("正在启动…", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                if (running && RemoteControlServer.localAddress() == null) Text("本机没有连 Wi-Fi：遥控地址将是移动网络或热点地址，副机多半连不上；请先连上与副机相同的 Wi-Fi。", style = MaterialTheme.typography.bodySmall, color = cs.error)
             }
             if (running) {
                 YsCard {
@@ -89,5 +91,4 @@ fun RemoteSettingsScreen(onBack: () -> Unit) {
             }
         }
     }
-    LaunchedEffect(running) { enabled = running }
 }

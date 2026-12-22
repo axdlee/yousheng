@@ -25,6 +25,7 @@ import androidx.core.content.res.ResourcesCompat
 import com.yousheng.live.R
 import com.yousheng.live.core.data.AppGraph
 import com.yousheng.live.core.model.CommandAction
+import com.yousheng.live.engine.command.Command
 import com.yousheng.live.core.model.SessionState
 import com.yousheng.live.feature.playback.PlaybackLink
 import com.yousheng.live.feature.playback.PlaybackSnapshot
@@ -69,6 +70,9 @@ object FloatingWindow {
     private val jobs = mutableListOf<Job>()
     private var expanded = false
     private var planIndex = 0
+/** 占麦态下短按 = 去 App 打字，按住超过 600 ms 才真的重试录音 */
+private var pttRetry: Runnable? = null
+private var pttPressed = false
     private var planIds: List<Pair<String, String>> = emptyList()
     private var snap: PlaybackSnapshot = PlaybackSnapshot()
     private var lastResult = ""
@@ -165,6 +169,9 @@ object FloatingWindow {
             layoutParams = ViewGroup.LayoutParams(size, size)
             addView(inner)
         }
+        // 无障碍：浮球要有可读的名字与 clickable 语义（TalkBack/自动化都能点到）
+        b.contentDescription = "有声小筑浮窗：点一下展开面板，拖到屏幕底部隐藏"
+        b.isClickable = true; b.isFocusable = true
         ballCore = inner
         val metrics = context.resources.displayMetrics
         val params = overlayParams(metrics.widthPixels - size - dp(2), metrics.heightPixels / 3, size, size)
@@ -202,7 +209,7 @@ object FloatingWindow {
                         params.x = if (mid < metrics2.widthPixels / 2) dp(4) else metrics2.widthPixels - size - dp(4)
                         params.y = params.y.coerceIn(dp(4), metrics2.heightPixels - size - dp(64))
                         wm?.updateViewLayout(v, params)
-                    } else toggleExpand()
+                    } else { v.performClick(); toggleExpand() }
                 }
             }
             true
@@ -213,7 +220,12 @@ object FloatingWindow {
 
     private fun toggleExpand() { if (expanded) collapse() else ballParams?.let { expand(ball!!.context, it.x, it.y) } }
 
-    private fun text(context: Context, sizeSp: Float, color: Int, serif: Boolean = false, maxLines: Int = 2) = TextView(context).apply {
+    /** 回到 App（首页指令框就在首屏）：浮窗做不了的事（打字、选音色、看方案）都从这里走 */
+private fun openApp(context: Context) {
+    runCatching { context.packageManager.getLaunchIntentForPackage(context.packageName)?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)?.let { context.startActivity(it) } }
+}
+
+private fun text(context: Context, sizeSp: Float, color: Int, serif: Boolean = false, maxLines: Int = 2) = TextView(context).apply {
         setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp); setTextColor(color); this.maxLines = maxLines
         if (serif) typeface = ResourcesCompat.getFont(context, R.font.ys_serif) ?: Typeface.SERIF
     }
@@ -254,7 +266,7 @@ object FloatingWindow {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
-        titleText = text(context, 16f, TEXT, serif = true).apply { setPadding(0, 0, 0, dp(4)) }
+        titleText = text(context, 16f, TEXT, serif = true).apply { setPadding(0, 0, 0, dp(4)); setOnClickListener { openApp(it.context) } }
         subText = text(context, 12f, MUTED)
         headCol.addView(titleText); headCol.addView(subText)
         head.addView(headCol)
@@ -295,10 +307,13 @@ object FloatingWindow {
         // 次行：风格 / 纯音乐 / 音乐 / 焕新
         val row2 = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
         row2.addView(pillBtn(context, "风格", R.drawable.ys_ic_palette, small = true) {
-            if (planIds.isEmpty()) return@pillBtn
-            planIndex = (planIndex + 1) % planIds.size
-            PlaybackLink.dispatchBlocking(CommandAction.SET_PRESET, mapOf("id" to planIds[planIndex].first))
-            msgText?.text = "切换方案：" + planIds[planIndex].second
+            if (planIds.isEmpty()) { msgText?.text = "还没有第二个方案，去「方案」页新建"; return@pillBtn }
+            // 轮到下一个方案；只有服务确认切成功才前进游标，失败时回执由 results 统一显示，不先报成功
+            val next = (planIndex + 1) % planIds.size
+            scope.launch {
+                val res = PlaybackLink.send(context, Command(CommandAction.SET_PRESET, com.yousheng.live.core.model.CommandSource.UI, args = mapOf("id" to planIds[next].first)))
+                if (res.status == com.yousheng.live.core.model.CommandStatus.APPLIED) planIndex = next
+            }
         })
         row2.addView(pillBtn(context, "纯音乐", R.drawable.ys_ic_music_note, small = true) { PlaybackLink.dispatchBlocking(CommandAction.MUSIC_ONLY, mapOf("minutes" to "5")) })
         row2.addView(pillBtn(context, "底乐", R.drawable.ys_ic_volume, small = true) {
@@ -333,10 +348,20 @@ object FloatingWindow {
         var pttDownY = 0f
         pttBox!!.setOnTouchListener { v, ev ->
             when (ev.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { pttDownY = ev.rawY; v.alpha = 0.7f; PttController.press(context); true }
+                MotionEvent.ACTION_DOWN -> {
+                    pttDownY = ev.rawY; v.alpha = 0.7f; pttPressed = false
+                    if (PttController.silenced.value) pttRetry = Runnable { pttPressed = true; PttController.press(context) }.also { v.postDelayed(it, 600) }
+                    else { pttPressed = true; PttController.press(context) }
+                    true
+                }
                 MotionEvent.ACTION_MOVE -> { if (ev.rawY < pttDownY - dp(120)) PttController.requestCancel(context); true }
-                MotionEvent.ACTION_UP -> { v.alpha = 1f; v.performClick(); PttController.release(context); true }
-                MotionEvent.ACTION_CANCEL -> { v.alpha = 1f; PttController.requestCancel(context); true }
+                MotionEvent.ACTION_UP -> {
+                    v.alpha = 1f; v.performClick()
+                    pttRetry?.let { v.removeCallbacks(it) }; pttRetry = null
+                    if (pttPressed) PttController.release(context) else openApp(context)
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> { v.alpha = 1f; pttRetry?.let { v.removeCallbacks(it) }; pttRetry = null; if (pttPressed) PttController.requestCancel(context); true }
                 else -> false
             }
         }
@@ -408,7 +433,7 @@ object FloatingWindow {
             pttIcon?.alpha = if (phase == PttPhase.RECOGNIZING) 0.5f else 1f
             pttText?.text = when {
                 phase == PttPhase.RECOGNIZING -> "识别中…"
-                silenced -> "直播占麦中 · 按住重试"
+                silenced -> "直播占麦中 · 点我去 App 打字，按住重试"
                 else -> "按住说话 · 上滑取消"
             }
             val fg = when { rec -> TEXT; silenced -> MUTED; else -> GOLD }

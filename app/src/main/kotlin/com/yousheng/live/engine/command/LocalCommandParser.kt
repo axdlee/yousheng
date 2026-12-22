@@ -155,9 +155,10 @@ class LocalCommandParser(val lexicon: Lexicon = Lexicon.builtin()) {
         if (Regex("(不要|别|不用|不需要|无需)(再)?(换|改|调|插播|讲|来|收藏|关闭|停止|打开|开启).*").matches(s)) return confirm("没有做任何更改", 0.6f)
 
         // —— 播放控制 ——
-        if (Regex("(我|让我)(来说|讲|说)(2句|几句|一下|话)?").containsMatchIn(s) || Regex("(我来说|让我说|我讲两句|我说)").containsMatchIn(s)) return ok(CommandAction.HUMAN_TAKEOVER, "好，你来说，我先把音乐压低")
+        // 首页快捷胶囊叫「我要说话」、媒体卡片叫「接管」：文字/语音说法要和按钮文案对得上（第五轮审计实测「我要说话」「接管」都听不懂）
+        if (Regex("(我|让我)(来说|讲|说)(2句|几句|一下|话)?").containsMatchIn(s) || Regex("(我来说|让我说|我讲两句|我说|我要说话|我来接管|人工接管|接管|换我说)").containsMatchIn(s)) return ok(CommandAction.HUMAN_TAKEOVER, "好，你来说，我先把音乐压低")
         if (Regex("^(暂停|停1下|停会儿|停下|停下来|停$|歇1下|歇会儿|暂停1下|休息1下|休息会儿)").containsMatchIn(s) || Regex("^(听1下|听会儿|听下)(吧|呢|啊|呀)?$").matches(s)) return ok(CommandAction.PAUSE, "已暂停", conf = if (s.startsWith("听")) 0.7f else 0.95f)
-        if (Regex("(停止陪伴|别播了|不播了|停止播放|关闭陪伴|今天到这|关掉陪伴)").containsMatchIn(s)) return ok(CommandAction.STOP, "好的，今天就到这里")
+        if (Regex("(停止陪伴|别播了|不播了|停止播放|关闭陪伴|今天到这|关掉陪伴|停止播讲|停止(?![捕补自])|停播|结束播讲|关闭播讲)").containsMatchIn(s)) return ok(CommandAction.STOP, "好的，今天就到这里")
         // 「接着讲」只在后面没有别的内容时才算继续播放；「接着讲三条冷笑话」是「然后再讲三条」
         if (s.replace(Regex("(下去|吧|呢|啊|呀|哈)+$"), "") in RESUME_PHRASES) return ok(CommandAction.RESUME, "继续播放")
         if (listOf("声音", "音色").none { s.contains(it) } && Regex("(下1条|下1个|下1首|换1条|换1个|换1首|换1个话题|换话题|换个话题|跳过)").containsMatchIn(s)) return ok(CommandAction.SKIP_ITEM, "好的，换下一条")

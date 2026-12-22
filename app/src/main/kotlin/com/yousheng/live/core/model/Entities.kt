@@ -50,7 +50,7 @@ data class Category(
  */
 @Entity(
     tableName = "materials",
-    indices = [Index("categoryId"), Index(value = ["normalizedHash"], unique = true), Index("deletedAt")],
+    indices = [Index("categoryId"), Index(value = ["normalizedHash"], unique = true), Index("deletedAt"), Index(value = ["reviewStatus", "deletedAt"])], // 第八轮审计：可播池按 审核状态+未删 取
 )
 data class Material(
     @PrimaryKey val id: String,
@@ -146,7 +146,7 @@ data class ProgramPlan(
 )
 
 /** 一场直播陪伴会话。 */
-@Entity(tableName = "sessions")
+@Entity(tableName = "sessions", indices = [Index("startedAt")]) // 第八轮审计：按开始时间清理/排序
 data class Session(
     @PrimaryKey val id: String,
     val planId: String,
@@ -178,7 +178,7 @@ data class QueueItem(
     val enqueuedAt: Long,
 )
 
-@Entity(tableName = "play_events", indices = [Index("sessionId"), Index("materialId")])
+@Entity(tableName = "play_events", indices = [Index("sessionId"), Index("materialId"), Index("type")]) // 第八轮审计：按类型统计跳过率
 data class PlayEvent(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val sessionId: String,

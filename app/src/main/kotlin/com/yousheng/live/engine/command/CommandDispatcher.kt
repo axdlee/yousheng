@@ -22,7 +22,7 @@ class CommandDispatcher(private val control: PlaybackControl) {
     /** 尚未实现的动作（按 PRD 属于后续阶段）返回 FAILED 并说明，而不是假装成功。 */
     private val laterStage: Map<CommandAction, String> = mapOf(
     )
-    private val internal = setOf(CommandAction.SET_FAVORITE, CommandAction.UNBLOCK, CommandAction.PREVIEW, CommandAction.PRE_SYNTH)
+    private val internal = setOf(CommandAction.SET_FAVORITE, CommandAction.UNBLOCK, CommandAction.PREVIEW, CommandAction.PRE_SYNTH, CommandAction.PLAY_MATERIALS, CommandAction.REMOVE_QUEUE)
     val supported: Set<CommandAction> = CommandAction.entries.toSet() - laterStage.keys - internal
     private val afterItemAllowed = setOf(
         CommandAction.SET_PRESET, CommandAction.INSERT_SEGMENT, CommandAction.ADJUST_PLAN, CommandAction.PLAN_PATCH,
@@ -76,7 +76,9 @@ class CommandDispatcher(private val control: PlaybackControl) {
             CommandAction.SET_PRESET -> {
                 val q = c.args["id"] ?: c.args["planId"] ?: c.args["query"] ?: c.args["name"] ?: ""
                 val plan = control.findPlan(q) ?: return fail(c, "找不到方案「$q」")
-                control.setPlan(plan.id); ok(c, "已切换方案「${plan.name}」")
+                val prev = control.currentPlanId()
+                control.setPlan(plan.id)
+                ok(c, "已切换方案「${plan.name}」", if (prev != null && prev != plan.id) c.inverse(CommandAction.SET_PRESET, "id" to prev) else null)
             }
             CommandAction.SET_VOICE -> {
                 val gender = c.args["gender"]?.takeIf { it.isNotBlank() }
@@ -91,7 +93,10 @@ class CommandDispatcher(private val control: PlaybackControl) {
                 if (c.args["role"] == "duo") {
                     if (voice.id.isBlank()) return ok(c, control.setDuoVoice(""))
                     try { ok(c, control.setDuoVoice(voice.id)) } catch (e: VoiceRejectedException) { fail(c, e.message ?: "音色不可用") }
-                } else try { ok(c, control.setVoice(voice.id)) } catch (e: VoiceRejectedException) { fail(c, e.message ?: "音色不可用") }
+                } else try {
+                    val prevVoice = control.currentVoiceId()
+                    ok(c, control.setVoice(voice.id), if (!prevVoice.isNullOrBlank() && prevVoice != voice.id) c.inverse(CommandAction.SET_VOICE, "id" to prevVoice) else null)
+                } catch (e: VoiceRejectedException) { fail(c, e.message ?: "音色不可用") }
             }
             CommandAction.SET_VOLUME -> {
                 val channel = c.args["channel"]?.let { k -> VolumeChannel.entries.firstOrNull { it.key == k } }
@@ -168,15 +173,28 @@ class CommandDispatcher(private val control: PlaybackControl) {
             val key = c.args["stage"] ?: com.yousheng.live.core.model.StageRules.DEFAULT_KEY
             val rule = control.stageRule(key)
             if (rule == null) fail(c, "没有「" + key + "」这个直播阶段") else {
+                val prev = control.currentStageKey()
                 val applied = control.setStage(key)
-                if (applied) ok(c, "已切到「" + rule.label + "」阶段：" + rule.note) else ok(c, "已记住「" + rule.label + "」阶段，开始播放后生效：" + rule.note)
+                val back = if (prev != null && prev != key) c.inverse(CommandAction.SET_STAGE, "stage" to prev) else null
+                if (applied) ok(c, "已切到「" + rule.label + "」阶段：" + rule.note, back) else ok(c, "已记住「" + rule.label + "」阶段，开始播放后生效：" + rule.note, back)
             }
         }
         CommandAction.PRE_SYNTH -> {
             val ids = (c.args["ids"] ?: "").split(',').map { it.trim() }.filter { it.isNotEmpty() }
             if (ids.isEmpty()) return fail(c, "预合成需要素材 ids")
-            val (status, msg) = control.preSynthesize(ids)
+            val (status, msg) = control.preSynthesize(ids, c.args["force"] == "true")
             CommandResult(c.id, status, msg)
+        }
+        CommandAction.PLAY_MATERIALS -> {
+            val ids = (c.args["ids"] ?: "").split(',').map { it.trim() }.filter { it.isNotEmpty() }.take(60)
+            if (ids.isEmpty()) return fail(c, "点播需要素材 ids")
+            val (status, msg) = control.playMaterials(ids)
+            CommandResult(c.id, status, msg)
+        }
+        CommandAction.REMOVE_QUEUE -> {
+            val itemId = c.args["itemId"]?.takeIf { it.isNotBlank() } ?: return fail(c, "移除队列需要 itemId")
+            if (control.removeQueueItem(itemId)) CommandResult(c.id, CommandStatus.APPLIED, "已从队列移除")
+            else CommandResult(c.id, CommandStatus.FAILED, "这条已经开播或不在队列里了")
         }
         CommandAction.PREVIEW -> {
             c.args["materialId"]?.takeIf { it.isNotBlank() }?.let { id ->
@@ -193,20 +211,27 @@ class CommandDispatcher(private val control: PlaybackControl) {
             val ok = control.cancelRefresh()
             if (ok) ok(c, "已取消准备新内容，继续按原内容播放") else fail(c, "当前没有正在准备的内容")
         }
-        CommandAction.SET_AUTOGEN -> {                val enabled = parseBoolean(c.args["enabled"]) ?: return fail(c, "自动补货开关需要 true/false")
+        CommandAction.SET_AUTOGEN -> {                // 参数名兼容 enabled / value：首页开关、遥控网页、本地指令三处历史写法不一（闭环审计第三轮）
+                val enabled = parseBoolean(c.args["enabled"] ?: c.args["value"]) ?: return fail(c, "自动补货开关需要 true/false")
                 if (control.setAutogen(enabled)) ok(c, if (enabled) "已开启自动补货" else "已关闭自动补货") else fail(c, "自动补货当前不可用：TTS 引擎未就绪")
             }
             CommandAction.FAVORITE_CURRENT, CommandAction.BLOCK_CURRENT -> {
-                val id = control.currentMaterialId() ?: return fail(c, "现在没有正在播讲的条目（可能在放音乐或留白），等讲到内容时再说一次")
+                // 带 materialId 时针对指定素材（播放历史时间轴的收藏/屏蔽），否则作用于当前条目
+                val explicitId = c.args["materialId"]?.takeIf { it.isNotBlank() }
+                val id = explicitId ?: control.currentMaterialId() ?: return fail(c, "现在没有正在播讲的条目（可能在放音乐或留白），等讲到内容时再说一次")
+                val scope = if (explicitId == null) "当前内容" else "这条内容"
                 if (c.action == CommandAction.FAVORITE_CURRENT) {
-                    control.setFavorite(id, true)
-                    ok(c, "已收藏当前内容", c.inverse(CommandAction.SET_FAVORITE, "materialId" to id, "value" to "false"))
+                    // 「收藏当前」按 value 决定加还是撤（首页胶囊「取消收藏」、媒体通知、遥控都靠它；没传 value 视为收藏）
+                    val want = c.args["value"]?.let { parseBoolean(it) } ?: true
+                    control.setFavorite(id, want)
+                    ok(c, if (want) "已收藏" + scope else "已取消收藏" + scope,
+                        c.inverse(CommandAction.SET_FAVORITE, "materialId" to id, "value" to (!want).toString()))
                 } else {
                     control.blockMaterial(id)
-                    ok(c, "已屏蔽当前内容，本场不再出现", c.inverse(CommandAction.UNBLOCK, "materialId" to id))
+                    ok(c, "已屏蔽" + scope + "，本场不再出现", c.inverse(CommandAction.UNBLOCK, "materialId" to id))
                 }
             }
-            CommandAction.SET_FAVORITE -> { control.setFavorite(c.args["materialId"]!!, c.args["value"] == "true"); ok(c, "已取消收藏") }
+            CommandAction.SET_FAVORITE -> { val on = c.args["value"] == "true"; control.setFavorite(c.args["materialId"]!!, on); ok(c, if (on) "已收藏" else "已取消收藏") }
             CommandAction.UNBLOCK -> { control.unblockMaterial(c.args["materialId"]!!); ok(c, "已取消屏蔽") }
             // F-13 焕新：轻量焕新（当前栏目补几条）/ 今日全新（整个方案）/ 换个主题（指定栏目或主题词）
             CommandAction.REFRESH -> {
@@ -240,7 +265,8 @@ class CommandDispatcher(private val control: PlaybackControl) {
 
     private fun ok(c: Command, message: String, inverse: Command? = null): CommandResult {
         if (inverse != null) undoable[c.id] = inverse
-        return CommandResult(c.id, CommandStatus.APPLIED, message, undoToken = c.id)
+        // 没有逆命令就别给 undoToken，否则首页/遥控会亮出「撤销」，点了却提示「不能撤销了」（闭环审计 B⑨）
+        return CommandResult(c.id, CommandStatus.APPLIED, message, undoToken = if (inverse != null) c.id else null)
     }
     private fun fail(c: Command, message: String) = CommandResult(c.id, CommandStatus.FAILED, message)
     /** 给用户看的命令说明（排队 / 去重 / 未实现提示用），不暴露枚举名 */

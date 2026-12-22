@@ -5,10 +5,13 @@ import android.util.Log
 import com.k2fsa.sherpa.onnx.GenerationConfig
 import com.k2fsa.sherpa.onnx.OfflineTts
 import com.yousheng.live.probe.audio.WavIo
+import com.yousheng.live.engine.tts.SuxinLightTtsEngine
+import com.yousheng.live.engine.tts.TtsParams
 import com.yousheng.live.probe.device.SystemMonitor
 import com.yousheng.live.probe.model.ModelStore
 import com.yousheng.live.probe.report.ProbeLog
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -35,9 +38,10 @@ class Poc09TtsEngine(private val context: Context) {
     )
 
     private var tts: OfflineTts? = null
+    private var suxinEngine: SuxinLightTtsEngine? = null
     /** sherpa-onnx 2.0.4 的 OfflineTts 没有 stop()，只能让 generate 的回调返回 1 来中断。 */
     @Volatile private var cancelRequested = false
-    val isLoaded: Boolean get() = tts != null
+    val isLoaded: Boolean get() = if (model == ModelStore.Poc09Model.SUXIN) suxinEngine != null else tts != null
     var numThreads = 2
     var model: ModelStore.Poc09Model = ModelStore.Poc09Model.MATCHA
     /** ZipVoice 的 num_steps（流匹配步数）：越少越快，默认 4。 */
@@ -55,12 +59,23 @@ class Poc09TtsEngine(private val context: Context) {
 
     @Synchronized
     fun load(monitor: SystemMonitor): LoadResult {
-        if (tts != null) return LoadResult(true, 0, monitor.sample().pssTotalKb, tts!!.sampleRate(), tts!!.numSpeakers(), tts!!.lang(), null)
+        if (model == ModelStore.Poc09Model.SUXIN && suxinEngine != null) return LoadResult(true, 0, monitor.sample().pssTotalKb, SuxinLightTtsEngine.SAMPLE_RATE, 1, "zh/en", null)
+        if (model != ModelStore.Poc09Model.SUXIN && tts != null) return LoadResult(true, 0, monitor.sample().pssTotalKb, tts!!.sampleRate(), tts!!.numSpeakers(), tts!!.lang(), null)
+        if (model == ModelStore.Poc09Model.SUXIN && !SuxinLightTtsEngine.isModelReady(context)) return LoadResult(false, 0, 0, 0, 0, "", "模型文件缺失: " + ModelStore.poc09Status(context, model).missing)
         val config = ModelStore.poc09Config(context, model, numThreads)
             ?: return LoadResult(false, 0, 0, 0, 0, "", "模型文件缺失: " + model.label + " " + ModelStore.poc09Status(context, model).missing)
         val before = monitor.sample()
         val t0 = System.nanoTime()
         return try {
+            if (model == ModelStore.Poc09Model.SUXIN) {
+                val engine = SuxinLightTtsEngine(context, numThreads)
+                runBlocking { engine.prepare() }
+                suxinEngine = engine
+                val loadMs = (System.nanoTime() - t0) / 1_000_000
+                val r = LoadResult(true, loadMs, monitor.sample().pssTotalKb, SuxinLightTtsEngine.SAMPLE_RATE, 1, "zh/en", null)
+                ProbeLog.add("TTS", "模型加载成功", mapOf("model" to model.label, "loadMs" to loadMs, "pssKb" to r.pssKb, "sampleRate" to r.sampleRate, "numSpeakers" to 1, "lang" to r.lang, "threads" to numThreads, "pssBeforeKb" to before.pssTotalKb))
+                return r
+            }
             val obj = OfflineTts(null, config)
             tts = obj
             val loadMs = (System.nanoTime() - t0) / 1_000_000
@@ -77,6 +92,25 @@ class Poc09TtsEngine(private val context: Context) {
     /** 合成并保存 WAV 到 cacheDir/probe/tts；返回测量结果。sid 对 Matcha 为说话人（仅 0），对 ZipVoice 为参考音色下标。 */
     @Synchronized
     fun synthesize(text: String, sid: Int, speed: Float, monitor: SystemMonitor): TtsResult {
+        if (model == ModelStore.Poc09Model.SUXIN) {
+            val engine = suxinEngine ?: return TtsResult(false, null, 0, 0, 0f, 0, 0f, 0, 0, null, null, "模型未加载")
+            cancelRequested = false
+            val before = monitor.sample()
+            val t0 = System.nanoTime()
+            return try {
+                val dir = File(context.cacheDir, "probe/tts").apply { mkdirs() }
+                val file = File(dir, "tts_suxin_sid0_" + System.currentTimeMillis() + ".wav")
+                val result = runBlocking { engine.synthesize(text, TtsParams(0, speed, "zh/en"), file) }
+                val wav = WavIo.read(file)
+                val after = monitor.sample()
+                val r = TtsResult(true, file, wav.sampleRate, wav.samples.size, wav.durationSec, result.wallMs, result.rtf, before.pssTotalKb, after.pssTotalKb, before.headroomC, after.headroomC, null)
+                ProbeLog.add("TTS", "合成完成", mapOf("model" to model.label, "sid" to 0, "speed" to speed, "chars" to text.length, "audioSec" to "%.2f".format(wav.durationSec), "wallMs" to result.wallMs, "rtf" to "%.3f".format(result.rtf), "sampleRate" to wav.sampleRate, "peak" to WavIo.peak(wav.samples), "rmsDb" to "%.1f".format(WavIo.rmsDb(wav.samples))))
+                r
+            } catch (e: Throwable) {
+                Log.e("YS/TTS", "Suxin 合成失败", e)
+                TtsResult(false, null, 0, 0, 0f, (System.nanoTime() - t0) / 1_000_000, 0f, before.pssTotalKb, 0, before.headroomC, null, e.message ?: e.toString())
+            }
+        }
         val obj = tts ?: return TtsResult(false, null, 0, 0, 0f, 0, 0f, 0, 0, null, null, "模型未加载")
         cancelRequested = false
         val before = monitor.sample()
@@ -119,10 +153,12 @@ class Poc09TtsEngine(private val context: Context) {
     }
 
     /** 请求中断当前合成：回调在下一段句子边界检查，立即生效于下一句。 */
-    fun stop() { cancelRequested = true }
+    fun stop() { cancelRequested = true; suxinEngine?.cancel() }
 
     @Synchronized
     fun release() {
+        suxinEngine?.release()
+        suxinEngine = null
         tts?.free()
         tts = null
         ProbeLog.add("TTS", "模型已释放")

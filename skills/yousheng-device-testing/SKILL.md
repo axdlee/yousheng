@@ -83,3 +83,14 @@ description: 一加 Ace 3 真机调试流程（无线 adb、亮屏保活、探�
 - 审计结果：pages.walk 22 页在清理任务栈后 `fails=0 fatal=0`；冷启动 1769/776/779 ms，空闲 PSS 约 140 MB。
 - 证据目录：`docs/testing/evidence/2026-12-21/audit2/`；报告：`docs/testing/全方位审计-2026-12-21.md`。
 - 真机结论不能由模拟器替代：POC-06 四小时、POC-01b 录屏内录及阶段 02–05 最终听感仍需用户方便时交回设备。
+
+## StrictMode 与媒体键验证（2026-12-22）
+- debug 包 `YouShengApp` 开 StrictMode（penaltyLog）。统计：`adb logcat -d | grep -E 'StrictMode.*(policy violation)' | sort | uniq -c`；定位我方栈帧：`grep -A14 'StrictMode' | grep com.yousheng`。基线：冷启动 6 s 内 0 条。
+- 首帧主线程 IO 的两个常见来源：Keystore 解密写在 `SettingsRepository` 的 Flow `map` 里（已 `flowOn(IO)`）、模型目录 stat 写在 `remember {}` 里（已改 `produceState` / `rememberLocalReadiness` + `withContext(IO)`）。新页面别再在 composition 里同步读盘。
+- 媒体卡片/耳机键：`adb shell cmd media_session dispatch pause` / `play`；状态用 `dumpsys media_session | grep -oE 'state=[A-Z]+\([0-9]\)'`（PAUSED(2)/PLAYING(3)）。
+- `android.media.AUDIO_BECOMING_NOISY` 是受保护广播，shell 发会 `Permission Denial … uid=2000`。
+- `logcat -s YS/PLAY:` 这类带空优先级的 tag 过滤会报 Invalid filter expression；用 `logcat -d | grep -F 'YS/'`。
+
+## 备份恢复的只读陷阱（2026-12-22 第七轮审计）
+- 对备份快照跑 `PRAGMA integrity_check` 必须用 `OPEN_READWRITE` 打开：库里有 FTS4 表，integrity_check 校验倒排索引要写 shadow 表，只读打开会报「unable to validate the inverted index for FTS4 table … attempt to write a readonly database」。第五轮 D2 用只读打开，导致 12-22 12:30 起所有恢复都失败 —— 当时只做了代码审阅没在模拟器跑往返。教训：恢复/重置这类破坏性路径每次改动都要在模拟器做一次「备份 → 恢复 → 计数核对」。
+- 恢复往返脚本（模拟器）：数据管理 → 备份到文件（SAF 保存页 SAVE 在 (927,2274)，重名先改名）→ 从文件恢复 → 确定 → 选 Downloads 里刚生成的 zip → 看页面「已恢复（schema N）」+ 素材库计数；`run-as … ls databases/` 不应残留 .bak/.tmp。

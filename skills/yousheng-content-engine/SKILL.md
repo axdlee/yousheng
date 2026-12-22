@@ -14,7 +14,7 @@ description: 有声小筑的素材生成与内容引擎：Mac 端 chinese-poetry
 ```
 - id 不随包走：导入时 `draft()` 重新生成；去重靠 `normalizedHash = sha256(normalize(title+body))`，近似重复靠 SimHash（汉明 ≤ 3）。
 - origin：CURATED / AI / USER / AI_COMMENTARY。导入时 CURATED、USER 直接 APPROVED，AI 保持 UNREVIEWED（DAO 只查 APPROVED）。
-- CSV 列头：title,displayText,speechText,categoryId,tags,author,sourceUrl,emotion,tone（也认中文列名 标题/正文/标签）。TXT：空行分块，首行「标题：」或「# 」作标题。
+- CSV 列头：title,displayText,speechText,categoryId,tags,author,sourceUrl,emotion,tone（也认中文列名 标题/正文/标签）。TXT：空行分块，首行「标题：」或「# 」作标题。- CSV 自 2026-12-22 起多 3 列：`origin`（USER / AI / IMPORT…，忽略大小写）、`voiceHint`、`musicHint`；导入时栏目 id 在本机不存在的素材归「未分类」（必要时自动建该栏目），不再挂着悬空 id。
 
 ## 诗词包筛选口径（build-poetry-pack.py）
 2026-12-19 口径（用户：不限唐宋、不限短、不讲妇孺皆知的名篇）：三百首优先但入门必背名篇（`TOO_FAMOUS`：静夜思/春晓/悯农/水调歌头…）降权到只剩热度分，当前一条不进包；名家 > 热度对数；绝句/律诗 20–200 字、宋词 ≤ 160 字（含长调）；另收元曲小令、花间集、南唐、纳兰词、曹操诗、诗经（合计 ≤ `--extra` 600，单来源 ≤ `--extra-per-source` 150）。单作者 ≤ 50（诗经按章节）；剔除残句与作者不详；OpenCC t2s 繁转简。当前 3769 条 / 148 位作者（唐诗 2200、宋词 1000、花间集 150、南唐 45、纳兰词 50、曹操诗 24、诗经 150、元曲 150），10 个包 poetry-001..010。数据集在 `.cache/chinese-poetry`（git 稀疏克隆，需含 全唐诗/宋词/rank/唐诗三百首 + 元曲/五代诗词/纳兰性德/曹操诗集/诗经，文件在仓库根目录而非 json/ 下）。
@@ -109,3 +109,20 @@ description: 有声小筑的素材生成与内容引擎：Mac 端 chinese-poetry
 - `PlaybackService.loadPool` 过滤简注后，**过滤后为空但原本有素材的栏目会把简注放回来**：示例包全是「原文 + 一句话」简注（craft 38–57 字 < 250、诗词 < 300），全挡会让点灯直接掉进「只听音乐」，用户以为播放坏了。
 - 写了讲解稿后正式稿优先（调度器 `readyAudio` / 篇幅优先），简注自然被挤出；日志 `YS/POOL 简注不播 count=N 放行为空栏目兜底=M`。
 - 空库点灯不再静默：`startSession` 找不到方案时向 `PlaybackLink.results` 发 `FAILED` 回执「还没有节目方案：先在首页放入示例内容，或到 AI 创作室建一个节目」，浮窗消息区与首页 snackbar 都显示。
+
+## 素材库与知识库的操作口径（2026-12-22，用户 m22774 反馈后补齐）
+
+- **点播**：卡片「播放」/ 批量栏「播放所选」→ `CommandAction.PLAY_MATERIALS`（仅 UI）→ `PlaybackService.playMaterials`：无会话先 `startSession(null)`，有会话 `insertItems(ids, now=true)` 立即结束当前条后播，一次 ≤60 条。
+- **合成 / 重新合成**：卡片「合成语音」有缓存时走 `preSynthesize(ids, force=true)`（先删该素材音频缓存）；批量「合成语音」弹对话框「全部重新合成 N 条」/「只补缺的 N 条」；回执「正在重新合成：N 条」/「已加入预合成：N 条」，结果看 `YS/PRESYNTH: 预合成结束 总计/新合成/已有跳过/失败`。
+- **筛选**：栏目胶囊多选（`MaterialFilter.categoryIds`，「全部」= 集合为空），标签墙默认 12 个 + 展开/收起（选中标签始终可见），筛选面板默认收起（按钮「筛选 · N」）。「AI 写成节目稿 / AI 写新内容」的范围跟随多选栏目。
+- **回执只弹一次**：页面不要再自己 `PlaybackLink.results.collect` 弹 snackbar，MainActivity 根级已统一显示。
+- **知识库 AI**：页首「AI 快速添加」= 新增对话框；新增时口述 →「AI 写成知识并加入」直接入库（待确认，不进提示词）；编辑时口述 →「AI 融进这条」= `draftKnowledge(sentence, existing=item)` 融进原条目只回填不保存。口述/风格描述草稿存 VM（`draftLine/styleDesc`），跳去 AI 设置再回来不丢；提示显示在对话框内（页面顶部的 message 行被对话框遮住）。
+- **同标题去重**：新建时 `dao.byTitle` 命中已有条目 → 并进该条：内容相同不重复建；已确认旧条目内容不同 → 新内容追加在原文后并取消确认（需重新确认）；编辑已有条目不去重（避免改名写到别的条目上）。
+
+## 数据层口径（2026-12-22 第五轮审计）
+- 导出 JSON 带库内状态：reviewStatus / favorite / pinned / playCount / lastPlayedAt / createdAt；旧文件没有这些字段按缺省。
+- `parseJson` 不再吞异常：坏文件由外层 VM 给「导入失败：…」具体原因。
+- `normalizedHash` 唯一索引覆盖回收站行：保存/导入前 `byHashAny`，撞回收站行先 hardDelete，撞活着的行丢弃。
+- `hardDelete` 先删 `audio_cache` 对应 wav 与缓存行，再删库行/FTS。
+- 备份恢复前真打开备份库跑 `PRAGMA integrity_check`；旧库先改名 `.bak`，拷贝失败回滚。
+- 保留策略：command_log / ai_call_log / play_events 留 90 天；plan_revisions 每方案 20 个；90 天前已结束的会话连同 queue_items 一起删。

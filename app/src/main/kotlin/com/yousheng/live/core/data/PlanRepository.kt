@@ -8,6 +8,9 @@ import com.yousheng.live.core.model.ProgramSegment
 import kotlinx.coroutines.flow.Flow
 import java.util.UUID
 
+/** 每个方案最多保留的撤销版本数 */
+private const val REVISIONS_KEEP = 20
+
 /** F-08 方案库：版本化保存（每次保存先存快照再原子切换）、撤销、复制、库存统计。 */
 class PlanRepository(private val db: YouShengDatabase) {
 
@@ -42,6 +45,7 @@ class PlanRepository(private val db: YouShengDatabase) {
         val updated = plan.copy(segmentsJson = segments?.let { encode(it) } ?: plan.segmentsJson, revision = plan.revision + 1, updatedAt = now)
         db.withTransaction {
             db.planRevisionDao().insert(PlanRevision(planId = plan.id, revision = plan.revision, name = plan.name, segmentsJson = plan.segmentsJson, savedAt = now, reason = reason))
+            db.planRevisionDao().pruneBeyond(plan.id, REVISIONS_KEEP)   // 只留最近 20 个版本
             db.planDao().upsert(updated)
         }
         return updated
@@ -64,6 +68,7 @@ class PlanRepository(private val db: YouShengDatabase) {
     suspend fun delete(plan: ProgramPlan) {
         require(!plan.builtin) { "内置方案不能删除" }
         db.planDao().delete(plan.id)
+        db.planRevisionDao().deleteByPlan(plan.id)
     }
 
     /** 每个栏目的可用素材数，用于编辑页的「无库存」修复入口。 */

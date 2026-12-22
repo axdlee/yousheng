@@ -35,7 +35,7 @@ import com.yousheng.live.core.model.VoiceProfile
         BlockedMaterial::class, CommandLog::class, PlanRevision::class, MaterialFts::class,
         AiCallLog::class, GenerationJob::class, KnowledgeItem::class, com.yousheng.live.core.model.PlatformMetric::class,
     ],
-    version = 8, // 与 companion VERSION 同步（注解参数不能用伴生常量）
+    version = 9, // 与 companion VERSION 同步（注解参数不能用伴生常量）
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -85,12 +85,21 @@ abstract class YouShengDatabase : RoomDatabase() {
             }
         }
         const val NAME = "yousheng.db"
-        const val VERSION = 8
+        const val VERSION = 9
 
         /** v7→v8：音色禁用态（用户要求「不想用但不想删」），旧行默认启用。 */
         val MIGRATION_7_8 = object : Migration(7, 8) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE voice_profiles ADD COLUMN `disabled` INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        /** v8→v9（第八轮审计）：只补索引不改表——play_events 按类型算跳过率、materials 按 审核状态+未删 取可播池、sessions 按开始时间清理。备份恢复进来的旧库会走这条迁移。 */
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_play_events_type` ON `play_events` (`type`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_materials_reviewStatus_deletedAt` ON `materials` (`reviewStatus`, `deletedAt`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_sessions_startedAt` ON `sessions` (`startedAt`)")
             }
         }
 
@@ -131,6 +140,6 @@ abstract class YouShengDatabase : RoomDatabase() {
 
         fun build(context: Context): YouShengDatabase =
             Room.databaseBuilder(context.applicationContext, YouShengDatabase::class.java, NAME)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8).build()
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9).build()
     }
 }

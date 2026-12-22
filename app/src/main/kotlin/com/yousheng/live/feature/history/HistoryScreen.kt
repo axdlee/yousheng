@@ -15,20 +15,29 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.outlined.Block
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.HistoryEdu
+import androidx.compose.material.icons.outlined.Replay
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -39,11 +48,19 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.ui.unit.sp
+import com.yousheng.live.core.model.ApplyMode
+import com.yousheng.live.core.model.CommandAction
+import com.yousheng.live.core.model.CommandSource
+import com.yousheng.live.engine.command.Command
+import com.yousheng.live.feature.playback.PlaybackLink
+import kotlinx.coroutines.launch
 import com.yousheng.live.feature.plan.TextAction
 import com.yousheng.live.core.model.PlayEvent
 import com.yousheng.live.core.model.PlayEventType
 import com.yousheng.live.core.model.SessionState
 import com.yousheng.live.ui.components.LineSubtle
+import com.yousheng.live.ui.components.YsRow
+import com.yousheng.live.ui.components.clickableNoRipple
 import com.yousheng.live.ui.components.YsCard
 import com.yousheng.live.ui.components.YsCardTitleStyle
 import com.yousheng.live.ui.components.YsEmpty
@@ -55,7 +72,6 @@ import com.yousheng.live.ui.components.YsScaffold
 import com.yousheng.live.ui.components.YsSectionLabel
 import com.yousheng.live.ui.components.YsShape
 import com.yousheng.live.ui.components.YsStatusPill
-import com.yousheng.live.ui.components.clickableNoRipple
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -64,7 +80,8 @@ private val ListPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 10.dp,
 
 /** 播放历史 / 复盘：会话列表卡片，点开看统计、手工录入的平台数据与时间轴。 */
 @Composable
-fun HistoryScreen(onBack: () -> Unit, onOpenHome: () -> Unit = {}, vm: HistoryViewModel = viewModel(factory = HistoryViewModel.factory())) {
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+fun HistoryScreen(onBack: () -> Unit, onOpenHome: () -> Unit = {}, onEditMaterial: (String) -> Unit = {}, vm: HistoryViewModel = viewModel(factory = HistoryViewModel.factory())) {
     val sessions by vm.sessions.collectAsStateWithLifecycle()
     val sessionTotal by vm.sessionTotal.collectAsStateWithLifecycle()
     val planNames by vm.planNames.collectAsStateWithLifecycle()
@@ -110,6 +127,8 @@ fun HistoryScreen(onBack: () -> Unit, onOpenHome: () -> Unit = {}, vm: HistoryVi
             val d = detail
             // 时间轴一次最多画 40 条，长会话点「显示更多」再续；统计仍按整场事件算
             var shownEvents by remember(selected) { mutableStateOf(40) }
+    var metricToDelete by remember { mutableStateOf<Long?>(null) }
+    var eventTarget by remember { mutableStateOf<PlayEvent?>(null) }
             LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = ListPadding, verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 item {
                     val s = d?.summary
@@ -133,6 +152,35 @@ fun HistoryScreen(onBack: () -> Unit, onOpenHome: () -> Unit = {}, vm: HistoryVi
                         }
                     }
                     if (show) MetricDialog(onDismiss = { show = false }) { v, l, c, n -> vm.addMetric(selected!!, v, l, c, n); show = false }
+                    metricToDelete?.let { id ->
+                        com.yousheng.live.ui.components.YsConfirmDialog(
+                            title = "删除这条平台数据？", text = "手工录入的在线 / 点赞 / 评论记录删掉就没了。",
+                            onConfirm = { metricToDelete = null; vm.deleteMetric(id) }, onDismiss = { metricToDelete = null },
+                        )
+                    }
+                    // 时间轴行点开：对这条素材 重播 / 收藏 / 本场不再播 / 去编辑（闭环审计 A③）
+                    val target = eventTarget?.materialId?.let { id -> id to (d?.titles?.get(id) ?: "这条内容") }
+                    if (target != null) {
+                        val (mid, title) = target
+                        val fav = mid in d?.favorites.orEmpty()
+                        val ctx = LocalContext.current
+                        val scope = rememberCoroutineScope()
+                        val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+                        val run: (CommandAction, Map<String, String>) -> Unit = { a, args ->
+                            scope.launch { PlaybackLink.send(ctx, Command(a, CommandSource.UI, ApplyMode.NOW, args)); eventTarget = null }
+                        }
+                        ModalBottomSheet(onDismissRequest = { eventTarget = null }, sheetState = sheet) {
+                            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(title, style = MaterialTheme.typography.titleMedium)
+                                Text("这条记录对应的素材可以马上重播、收藏，或让它本场不再出现", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Spacer(Modifier.height(10.dp))
+                                YsRow("重播这条", icon = Icons.Outlined.Replay, subtitle = "插到当前条之后立即播", showChevron = false, onClick = { run(CommandAction.PLAY_MATERIALS, mapOf("ids" to mid)) })
+                                YsRow(if (fav) "取消收藏" else "收藏", icon = if (fav) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder, subtitle = if (fav) "收藏的素材优先排进节目" else null, showChevron = false, onClick = { run(CommandAction.FAVORITE_CURRENT, mapOf("materialId" to mid, "value" to (!fav).toString())) })
+                                YsRow("本场不再播放", icon = Icons.Outlined.Block, subtitle = "跳过它，下一场恢复", showChevron = false, onClick = { run(CommandAction.BLOCK_CURRENT, mapOf("materialId" to mid)) })
+                                YsRow("编辑素材", icon = Icons.Outlined.Edit, showChevron = false, onClick = { eventTarget = null; onEditMaterial(mid) })
+                            }
+                        }
+                    }
                 }
                 items(d?.metrics.orEmpty(), key = { "m" + it.id }) { m ->
                     YsCard {
@@ -151,7 +199,7 @@ fun HistoryScreen(onBack: () -> Unit, onOpenHome: () -> Unit = {}, vm: HistoryVi
                                 },
                                 style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f),
                             )
-                            TextAction("删除", { vm.deleteMetric(m.id) }, danger = true)
+                            TextAction("删除", { metricToDelete = m.id }, danger = true)
                         }
                     }
                 }
@@ -161,7 +209,7 @@ fun HistoryScreen(onBack: () -> Unit, onOpenHome: () -> Unit = {}, vm: HistoryVi
                     YsRows {
                         events.take(shownEvents).forEachIndexed { i, ev ->
                             if (i > 0) Hairline()
-                            EventRow(ev, d?.titles.orEmpty(), fmt)
+                            EventRow(ev, d?.titles.orEmpty(), fmt, onClick = if (ev.materialId != null) ({ eventTarget = ev }) else null)
                         }
                     }
                 }
@@ -186,10 +234,15 @@ private fun Stat(label: String, value: Int, modifier: Modifier) {
 
 /** 时间轴行：时间 | 事件类型胶囊（开始/收藏/接管 高亮）| 内容 */
 @Composable
-private fun EventRow(ev: PlayEvent, titles: Map<String, String>, fmt: SimpleDateFormat) {
+private fun EventRow(ev: PlayEvent, titles: Map<String, String>, fmt: SimpleDateFormat, onClick: (() -> Unit)? = null) {
     val what = titles[ev.materialId] ?: ev.note ?: ""
     val live = ev.type == PlayEventType.START || ev.type == PlayEventType.FAVORITE || ev.type == PlayEventType.TAKEOVER_BEGIN
-    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 56.dp)
+            .then(if (onClick != null) Modifier.clip(YsShape.Tile).clickableNoRipple(onClick = onClick) else Modifier)
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Text(fmt.format(Date(ev.at)), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(84.dp))
         Spacer(Modifier.width(10.dp))
         YsStatusPill(typeLabel(ev.type), live = live)

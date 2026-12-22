@@ -59,6 +59,7 @@ import java.io.File
 @Composable
 fun DiagnosticsScreen(onBack: () -> Unit) {
     val ctx = LocalContext.current
+    val cs = MaterialTheme.colorScheme
     val snap by PlaybackLink.state.collectAsStateWithLifecycle()
     var lines by remember { mutableStateOf(listOf<String>()) }
     var refresh by remember { mutableStateOf(0) }
@@ -76,8 +77,16 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
     val cpuFreq = runCatching { (0 until 8).mapNotNull { File("/sys/devices/system/cpu/cpu" + it + "/cpufreq/scaling_cur_freq").takeIf { f -> f.exists() }?.readText()?.trim()?.toIntOrNull() } }.getOrDefault(emptyList()).filter { it >= 10_000 }
     val pss = Debug.getPss() / 1024
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { refresh++ }
+    var exportMsg by remember { mutableStateOf<String?>(null) }
+    var confirmClear by remember { mutableStateOf(false) }
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
-        uri?.let { u -> ctx.contentResolver.openOutputStream(u)?.use { os -> os.write(lines.asReversed().joinToString("\n").toByteArray()) } }
+        // 导出失败（用户取消不算）要在页面上说出来，不能静默
+        if (uri == null) return@rememberLauncherForActivityResult
+        exportMsg = runCatching {
+            ctx.contentResolver.openOutputStream(uri)?.use { os -> os.write(lines.asReversed().joinToString("\n").toByteArray()) }
+                ?: throw IllegalStateException("打不开文件")
+            "已导出 " + lines.size + " 行诊断日志"
+        }.getOrElse { "导出失败：" + (it.message ?: it.javaClass.simpleName) }
     }
     val jobs by AppGraph.director.recentJobs(5).collectAsStateWithLifecycle(initialValue = emptyList())
     val active = jobs.count { it.status in setOf(ProductionStatus.GENERATING, ProductionStatus.REVIEWING, ProductionStatus.SYNTHESIZING) }
@@ -100,14 +109,27 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     YsSecondaryButton("刷新", onClick = { refresh++ }, modifier = Modifier.weight(1f), fill = true)
-                    YsSecondaryButton("清空日志", onClick = { RunLog.clear(); refresh++ }, modifier = Modifier.weight(1f), fill = true)
-                    YsSecondaryButton("导出诊断", onClick = { exportLauncher.launch("yousheng-diag.txt") }, modifier = Modifier.weight(1f), fill = true)
+                    YsSecondaryButton("清空日志", onClick = { confirmClear = true }, modifier = Modifier.weight(1f), fill = true)
+                    YsSecondaryButton("导出诊断", onClick = { exportMsg = null; exportLauncher.launch("yousheng-diag.txt") }, modifier = Modifier.weight(1f), fill = true)
                 }
+                exportMsg?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = if (exportMsg!!.startsWith("导出失败")) cs.error else cs.onSurfaceVariant) }
+            }
+            if (confirmClear) {
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { confirmClear = false },
+                    title = { Text("清空运行日志？") },
+                    text = { Text("只清本机的运行日志（最近 200 行），不影响素材、方案与设置；排问题时建议先「导出诊断」再清。") },
+                    confirmButton = { androidx.compose.material3.TextButton(onClick = { confirmClear = false; RunLog.clear(); refresh++ }) { Text("清空") } },
+                    dismissButton = { androidx.compose.material3.TextButton(onClick = { confirmClear = false }) { Text("取消") } },
+                )
             }
             YsSectionLabel("运行日志", help = "最近 200 行；导出诊断已脱敏，不含 Key")
             YsCard {
                 // 设计稿 .logs：行距 6
-                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) { lines.forEach { LogLine(it) } }
+                // 日志可长按选中复制（排问题时把一行贴给 AI 看）
+                androidx.compose.foundation.text.selection.SelectionContainer(Modifier.fillMaxWidth()) {
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) { lines.forEach { LogLine(it) } }
+                }
             }
         }
     }

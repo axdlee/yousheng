@@ -25,6 +25,8 @@ import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.Dispatchers
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "settings")
 
@@ -68,6 +70,8 @@ data class Settings(
     val polyphoneFix: Boolean = true,
     /** 用户自定义多音字规则，JSON [{from,to}]，见 PolyphoneFixer */
     val polyphoneRules: String = "[]",
+    /** 文字指令栏最近用过的指令（新→旧、去重、最多 8 条） */
+    val cmdHistory: List<String> = emptyList(),
     /** 上次作废音频缓存时的读法签名（内置开关 + 自定义规则）；变了缓存就作废重合成（ADR 0019） */
     val polySig: String = "",
 )
@@ -77,6 +81,9 @@ data class PttSettings(val enabled: Boolean = true, val maxSeconds: Int = 30, va
 
 /** AI 编导偏好（F-12）：自动入库开启时 AI 生成的内容直接入库可播（默认开，用户 12-20），否则进「未审核」等人工确认。 */
 data class AiSettings(val autoReview: Boolean = true)
+
+private const val CMD_SEP = '\u001F'
+private const val CMD_HISTORY_MAX = 8
 
 class SettingsRepository(private val context: Context, private val secrets: SecretStore = KeystoreSecretStore()) {
     private object K {
@@ -106,6 +113,7 @@ class SettingsRepository(private val context: Context, private val secrets: Secr
         val onboarded = booleanPreferencesKey("onboarded")
         val polyphoneFix = booleanPreferencesKey("polyphone_fix")
         val polyphoneRules = stringPreferencesKey("polyphone_rules")
+        val cmdHistory = stringPreferencesKey("cmd_history")
     val polySig = stringPreferencesKey("poly_sig")
         val llmBaseUrl = stringPreferencesKey("llm_base_url")
         val llmPath = stringPreferencesKey("llm_path")
@@ -155,6 +163,7 @@ class SettingsRepository(private val context: Context, private val secrets: Secr
             onboarded = p[K.onboarded] ?: false,
             polyphoneFix = p[K.polyphoneFix] ?: true,
             polyphoneRules = p[K.polyphoneRules] ?: "[]",
+            cmdHistory = (p[K.cmdHistory] ?: "").split(CMD_SEP).filter { it.isNotBlank() },
         polySig = p[K.polySig] ?: "",
             sampleUpgradeDone = p[K.sampleUpgradeDone] ?: false,
         )
@@ -179,7 +188,7 @@ class SettingsRepository(private val context: Context, private val secrets: Secr
             voice = p[K.cloudVoice] ?: "",
             speed = p[K.cloudSpeed]?.toFloatOrNull() ?: 1f,
         )
-    }
+    }.flowOn(Dispatchers.IO)   // Keystore 解密是 binder 调用 + 文件 IO：别在收集方（主线程）里做
     suspend fun saveCloudTts(c: CloudTtsConfig) = context.dataStore.edit { p ->
         p[K.cloudBaseUrl] = c.baseUrl.trim()
         p[K.cloudModel] = c.model.trim()
@@ -204,6 +213,7 @@ class SettingsRepository(private val context: Context, private val secrets: Secr
     suspend fun setRemoteEnabled(on: Boolean) = context.dataStore.edit { it[K.remoteEnabled] = on }
     suspend fun addRemoteToken(sha: String) = context.dataStore.edit { it[K.remoteTokens] = (it[K.remoteTokens] ?: emptySet()) + sha }
     suspend fun clearRemoteTokens() = context.dataStore.edit { it[K.remoteTokens] = emptySet() }
+    suspend fun removeRemoteToken(sha: String) = context.dataStore.edit { p -> p[K.remoteTokens] = (p[K.remoteTokens] ?: emptySet()) - sha }
     suspend fun setCraftStage(key: String) = context.dataStore.edit { it[K.craftStage] = key }
 
     // ---------------------------------------------------------------- AI 编导（F-12）
@@ -218,6 +228,16 @@ suspend fun setPttKeepAsr(on: Boolean) = context.dataStore.edit { it[K.pttKeepAs
 
 suspend fun setPolyphoneFix(on: Boolean) = context.dataStore.edit { it[K.polyphoneFix] = on }
 suspend fun setPolyphoneRules(json: String) = context.dataStore.edit { it[K.polyphoneRules] = json }
+
+    /** 记一条用过的文字指令（首页指令栏「最近」胶囊）：去重、新→旧、最多 8 条 */
+    suspend fun rememberCommand(text: String) {
+        val t = text.trim()
+        if (t.isEmpty()) return
+        context.dataStore.edit { p ->
+            val prev = (p[K.cmdHistory] ?: "").split(CMD_SEP).filter { it.isNotBlank() && it != t }
+            p[K.cmdHistory] = (listOf(t) + prev).take(CMD_HISTORY_MAX).joinToString(CMD_SEP.toString())
+        }
+    }
 suspend fun setPolySig(sig: String) = context.dataStore.edit { it[K.polySig] = sig }
 
     private val headersJson = Json { ignoreUnknownKeys = true }
@@ -243,7 +263,7 @@ suspend fun setPolySig(sig: String) = context.dataStore.edit { it[K.polySig] = s
             concurrency = (p[K.llmConcurrency]?.toIntOrNull() ?: 1).coerceIn(1, 4),
             dailyTokenLimit = p[K.llmDailyLimit]?.toLongOrNull() ?: 200_000L,
         )
-    }
+    }.flowOn(Dispatchers.IO)
     suspend fun llmConfig(): LlmConfig = llm.first()
 
     /** 最近一次拉取到的服务商模型列表（换服务商后重新拉取会覆盖），供模型选择面板离线回显 */
@@ -285,4 +305,4 @@ suspend fun setPolySig(sig: String) = context.dataStore.edit { it[K.polySig] = s
 }
 
 /** 已停用引擎（Kokoro / CosyVoice3）留下的音色 id：任何地方都不该再选到 */
-fun isLegacyVoiceId(id: String): Boolean = id.isNotEmpty() && !(id.startsWith("zv:") || id.startsWith("cloud-"))
+fun isLegacyVoiceId(id: String): Boolean = id.isNotEmpty() && id != com.yousheng.live.engine.tts.SuxinLightTtsEngine.VOICE_ID && !(id.startsWith("zv:") || id.startsWith("cloud-"))

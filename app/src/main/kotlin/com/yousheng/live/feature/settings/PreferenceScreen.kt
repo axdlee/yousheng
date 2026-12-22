@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -64,8 +66,28 @@ fun PreferenceScreen(onBack: () -> Unit) {
         }
     }
     val cs = MaterialTheme.colorScheme
+    val snackbar = remember { SnackbarHostState() }
+    var confirmReset by remember { mutableStateOf<String?>(null) }
+    val doReset: (String) -> Unit = { which ->
+        confirmReset = null
+        scope.launch {
+            withContext(Dispatchers.IO) { if (which == "all") AppGraph.db.playEventDao().deleteAll() else AppGraph.db.playEventDao().deleteSkips() }
+            version++
+            snackbar.showSnackbar(if (which == "all") "已清除全部播放记录，栏目跳过率与「连续被跳过」会重新累计" else "已清除跳过记录，被让位的栏目恢复原来的位置")
+        }
+    }
+    if (confirmReset != null) {
+        val all = confirmReset == "all"
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirmReset = null },
+            title = { Text(if (all) "清除全部播放记录？" else "清除跳过记录？") },
+            text = { Text(if (all) "播放历史、会话复盘与平台数据一起清掉，无法恢复；素材、方案与设置不动。" else "只清跳过事件：栏目跳过率归零，「连续被跳过」的素材重新出现；收藏与播放历史保留。") },
+            confirmButton = { androidx.compose.material3.TextButton(onClick = { doReset(if (all) "all" else "skips") }) { Text("清除") } },
+            dismissButton = { androidx.compose.material3.TextButton(onClick = { confirmReset = null }) { Text("取消") } },
+        )
+    }
 
-    YsScaffold(title = "智能偏好", onBack = onBack) { padding ->
+    YsScaffold(title = "智能偏好", onBack = onBack, snackbarHost = { SnackbarHost(snackbar) }) { padding ->
         YsScrollColumn(padding) {
             YsSectionLabel("栏目跳过率", help = "跳过率 ≥" + (DEPRIORITIZE_SKIP_RATE * 100).toInt() + "% 的栏目让位，样本 ≥3 条才计。只记录收藏、屏蔽、跳过与最近主题，不建立观众画像")
             val stats = st?.stats?.sortedByDescending { PreferenceMath.skipRate(it.skips, it.total) }
@@ -105,8 +127,8 @@ fun PreferenceScreen(onBack: () -> Unit) {
                 Text("重置", style = YsCardTitleStyle())
                 // 两钮并排会把「清除全部播放记录」截成省略号，改为上下堆叠各占满行
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    YsSecondaryButton("清除跳过记录", onClick = { scope.launch { withContext(Dispatchers.IO) { AppGraph.db.playEventDao().deleteSkips() }; version++ } }, fill = true)
-                    YsSecondaryButton("清除全部播放记录", onClick = { scope.launch { withContext(Dispatchers.IO) { AppGraph.db.playEventDao().deleteAll() }; version++ } }, fill = true)
+                    YsSecondaryButton("清除跳过记录", onClick = { confirmReset = "skips" }, fill = true)
+                    YsSecondaryButton("清除全部播放记录", onClick = { confirmReset = "all" }, fill = true)
                 }
             }
         }

@@ -17,6 +17,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -34,6 +35,8 @@ import com.yousheng.live.feature.plan.DropdownField
 import com.yousheng.live.feature.plan.InField
 import com.yousheng.live.feature.plan.TextAction
 import com.yousheng.live.ui.components.YsCard
+import com.yousheng.live.ui.components.YsSectionLabel
+import com.yousheng.live.ui.components.YsSecondaryButton
 import com.yousheng.live.ui.components.YsField
 import com.yousheng.live.ui.components.YsPill
 import com.yousheng.live.ui.components.YsRow
@@ -58,7 +61,9 @@ fun MaterialEditorScreen(materialId: String?, onBack: () -> Unit, vm: MaterialVi
     val aiBusy by vm.aiBusy.collectAsState()
     val styles by vm.styles.collectAsState()
     val m = st.material
-    val dirty = m != null && (m.title.isNotBlank() || m.speechText.isNotBlank() || m.tags.isNotBlank())
+    val dirty = m != null && (if (materialId == null) (m.title.isNotBlank() || m.speechText.isNotBlank() || m.tags.isNotBlank()) else m != st.original)
+    // 系统返回键/预测性返回手势也要走「未保存」确认，不能只拦顶栏的箭头（第六轮审计）
+    BackHandler(enabled = dirty) { confirmBack = true }
 
     YsScaffold(
         title = if (materialId == null) "新建素材" else "编辑素材",
@@ -76,8 +81,8 @@ fun MaterialEditorScreen(materialId: String?, onBack: () -> Unit, vm: MaterialVi
                 InField("播讲正文（TTS 朗读内容，空则同显示原文）") {
                     YsField(value = m.speechText, onValueChange = { vm.patch(m.copy(speechText = it)) }, placeholder = "", singleLine = false, maxLines = 14)
                 }
-                // 就地 AI：种子诗词/简注只有原文，一键写成节目稿，回填到上面两个框再由用户改
-                if (m.categoryId in ContentSpec.interpretive) {
+                // 就地 AI：任何栏目都能以当前正文为底稿起草 / 重写（之前只放开诗词类栏目，其他栏目找不到入口）
+                run {
                     val sketch = ContentSpec.isSketch(m)
                     YsRow(
                         title = if (sketch) "AI 写成节目稿" else "AI 按这段重写", icon = Icons.Outlined.AutoAwesome,
@@ -108,6 +113,15 @@ fun MaterialEditorScreen(materialId: String?, onBack: () -> Unit, vm: MaterialVi
                     "预计时长约 " + (m.speechText.length / 4) + " 秒（按每秒 4 字估算）",
                     style = MaterialTheme.typography.bodySmall, color = GoldPrimary, textAlign = TextAlign.End, modifier = Modifier.fillMaxWidth(),
                 )
+            }
+            // 语音动作：不用退出编辑页再去列表找这条
+            YsSectionLabel("试听与合成", help = "三个动作都先保存；试听走试听播放器不打断播讲，合成只进缓存，立即播放会插到直播队列最前面")
+            YsCard {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    YsSecondaryButton("试听", onClick = { vm.saveThen(m, "开始试听", { vm.previewId(m.id) }) }, modifier = Modifier.weight(1f), fill = true, enabled = !st.saving)
+                    YsSecondaryButton("合成语音", onClick = { vm.saveThen(m, "正在合成", { vm.preSynth(listOf(m.id)) }) }, modifier = Modifier.weight(1f), fill = true, enabled = !st.saving)
+                    YsSecondaryButton("立即播放", onClick = { vm.saveThen(m, "马上播这条", { vm.play(listOf(m.id)) }) }, modifier = Modifier.weight(1f), fill = true, enabled = !st.saving)
+                }
             }
         }
     }

@@ -6,6 +6,13 @@ plugins {
 }
 
 android {
+  ndkVersion = "27.0.12077973"
+  externalNativeBuild {
+    cmake {
+      path = file("src/main/cpp/CMakeLists.txt")
+      version = "3.22.1"
+    }
+  }
   namespace = "com.yousheng.live"
   compileSdk = 36
 
@@ -29,7 +36,7 @@ android {
       versionNameSuffix = "-probe"
       isDebuggable = true
       // 模型打包开关（见下方 ysBundleModels）：debug 默认不带，装机与迭代快
-      buildConfigField("boolean", "BUNDLE_MODELS", "false")
+      buildConfigField("boolean", "BUNDLE_MODELS", ((findProperty("ysBundleModels") as String?)?.toBoolean() ?: false).toString())
     }
     release {
       // 家庭自用：正式包先用本机 debug keystore 签名，保证可直接安装；日后换正式 keystore 只需在此替换。
@@ -47,7 +54,8 @@ android {
   val bundleModelsProp = (findProperty("ysBundleModels") as String?)?.toBoolean()
   val bundleDir = File(projectDir, "bundled-models")
   fun requireBundleDir() {
-    if (!File(bundleDir, "models/zipvoice-distill-int8/decoder.int8.onnx").isFile ||
+    if (!listOf("model.int8.onnx", "tokens.txt", "lexicon.txt").all { File(bundleDir, "models/suxin-light/$it").isFile } ||
+      !File(bundleDir, "models/zipvoice-distill-int8/decoder.int8.onnx").isFile ||
       !File(bundleDir, "models/sherpa-onnx-paraformer-zh-small-2024-03-09/model.int8.onnx").isFile
     ) throw GradleException("app/bundled-models 缺少模型文件：先运行 scripts/bundle-models.sh（见 ADR 0016）")
   }
@@ -111,6 +119,7 @@ dependencies {
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.serialization.json)
   implementation(libs.androidx.documentfile)
+  implementation(libs.commons.compress) // 解 sherpa-onnx 官方 tar.bz2 模型归档
 
   implementation(libs.androidx.compose.ui)
   implementation(libs.androidx.compose.ui.tooling.preview)

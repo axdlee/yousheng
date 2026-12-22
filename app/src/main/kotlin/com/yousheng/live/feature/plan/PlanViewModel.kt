@@ -17,6 +17,7 @@ import com.yousheng.live.core.model.PlanRevision
 import com.yousheng.live.core.model.ProgramPlan
 import com.yousheng.live.core.model.ProgramSegment
 import com.yousheng.live.core.model.SegmentKind
+import com.yousheng.live.core.model.SegmentUnit
 import com.yousheng.live.engine.command.Command
 import com.yousheng.live.engine.ai.LlmClient
 import com.yousheng.live.engine.ai.AiMissingPrompt
@@ -88,6 +89,9 @@ class PlanViewModel(private val repo: PlanRepository, private val settings: Sett
 
     fun open(id: String?) {
         viewModelScope.launch {
+            // 旋转重建页面会再调一次：同一方案（或正在新建）已加载就不重载，未保存的修改不丢（第六轮审计）
+            val cur = _editor.value
+            if (!cur.loading && (if (id == null) cur.newPlan else cur.planId == id)) return@launch
             if (id == null) {
                 _editor.value = PlanEditorState(loading = false, newPlan = true, name = "新方案", dirty = true)
                 return@launch
@@ -116,8 +120,11 @@ class PlanViewModel(private val repo: PlanRepository, private val settings: Sett
     fun duplicateSegment(i: Int) = edit { st ->
         st.segments.getOrNull(i)?.let { s -> st.copy(segments = st.segments.toMutableList().apply { add(i + 1, s.copy(id = "seg-" + System.nanoTime())) }) } ?: st
     }
-    fun addSegment() = edit { st ->
-        st.copy(segments = st.segments + ProgramSegment(id = "seg-" + System.nanoTime(), categoryId = categoryNames.value.keys.firstOrNull() ?: ""))
+    /** 加段：讲说段挂第一个栏目；音乐 / 留白段按分钟计（默认 5 / 2 分钟），不挂栏目 */
+    fun addSegment(kind: SegmentKind = SegmentKind.SPEECH) = edit { st ->
+        val seg = if (kind == SegmentKind.SPEECH) ProgramSegment(id = "seg-" + System.nanoTime(), categoryId = categoryNames.value.keys.firstOrNull() ?: "")
+        else ProgramSegment(id = "seg-" + System.nanoTime(), kind = kind, unit = SegmentUnit.MINUTES, value = if (kind == SegmentKind.MUSIC) 5 else 2)
+        st.copy(segments = st.segments + seg)
     }
     fun updateSegment(i: Int, seg: ProgramSegment) = edit { st -> st.copy(segments = st.segments.mapIndexed { idx, s -> if (idx == i) seg else s }) }
 
@@ -247,7 +254,7 @@ class PlanViewModel(private val repo: PlanRepository, private val settings: Sett
 
     fun discardDraft() { planDraft.value = null }
 
-    /** 保存草案为新方案；preview=true 时顺便用它开始播讲（空闲）或在当前条结束后切换。 */
+    /** 保存草案为新方案；preview=true 时顺便用它开始播讲（空闲）或在当前条结束后切换（按钮「保存并播放」）。 */
     fun saveDraft(context: Context, preview: Boolean) = viewModelScope.launch {
         val d = planDraft.value ?: return@launch
         val id = "plan-" + java.util.UUID.randomUUID().toString().take(6)

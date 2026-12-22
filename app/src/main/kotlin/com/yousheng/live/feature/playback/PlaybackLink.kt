@@ -16,7 +16,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import androidx.compose.runtime.Immutable
 
+/** 播放快照全是不可变值：标 @Immutable 让首页卡片在无关重组时可以跳过（第五轮审计 P3） */
+@Immutable
 data class PlaybackSnapshot(
     val phase: SessionState = SessionState.IDLE,
     val planId: String = "",
@@ -55,13 +58,28 @@ object PlaybackLink {
     private val dispatcher = MutableStateFlow<CommandDispatcher?>(null)
 
     internal fun publish(s: PlaybackSnapshot) { _state.value = s }
-    internal fun emitResult(r: CommandResult) { _results.tryEmit(r) }
+    internal fun emitResult(r: CommandResult) {
+        _results.tryEmit(r)
+        // 失败类结果粘住：服务在后台发现的问题（如主音色参考文本坏了被清空）要等用户回到首页也看得到
+        if (r.status == com.yousheng.live.core.model.CommandStatus.FAILED) _notice.value = r.message
+    }
+    /** 最近一条需要用户处理的失败提示；首页显示，用户看到后 clearNotice() */
+    val notice: StateFlow<String?> get() = _notice
+    private val _notice = MutableStateFlow<String?>(null)
+    fun clearNotice() { _notice.value = null }
+    /** 需要用户看到但不是错误的回执（如恢复备份完成）：首页金色提示条，用户看到后 clearInfo() */
+    private val _info = MutableStateFlow<String?>(null)
+    val info: StateFlow<String?> get() = _info
+    fun info(text: String) { _info.value = text }
+    fun clearInfo() { _info.value = null }
     internal fun attach(d: CommandDispatcher) { dispatcher.value = d }
     internal fun detach(d: CommandDispatcher) { dispatcher.compareAndSet(d, null) }
 
     // 控制动作会直接碰 ExoPlayer（必须在主线程）：副机遥控在 socket 线程、探针在 IO 线程调用，统一切到主线程再分发
     // （真机 12-20：遥控 STOP 报 Player is accessed on the wrong thread）
     suspend fun dispatch(c: Command): CommandResult? = withContext(Dispatchers.Main) { dispatcher.value?.dispatch(c) }?.also { emitResult(it) }
+/** 撤销上一条可撤销命令（回执里的 undoToken）；首页 snackbar「撤销」与遥控网页共用 */
+suspend fun undo(token: String): CommandResult? = withContext(Dispatchers.Main) { dispatcher.value?.undo(token) }?.also { emitResult(it) }
     /** 云端音色表变了：让播放服务下次用云端引擎时重新拉取克隆音色（服务没在跑就不用管，它启动时本来就会拉） */
     suspend fun invalidateCloudVoices() = withContext(Dispatchers.Main) { dispatcher.value?.invalidateCloudVoices() }
 

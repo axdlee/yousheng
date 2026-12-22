@@ -17,6 +17,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertNull
 import org.junit.Assert.fail
 import org.junit.Test
 
@@ -67,6 +68,26 @@ class LlmClientTest {
         assertTrue(t.calls[0].second.contains("\"model\":\"main\""))
         assertTrue(t.calls[3].second.contains("\"model\":\"backup\""))
         assertTrue(t.calls[0].first.endsWith("/v1/chat/completions"))
+    }
+
+    // 第八轮审计：429 带 Retry-After 时按服务端说的等，而不是死板的指数退避（这里 base 故意设 5 s，Retry-After 0 → 1 s 内就该重试成功）
+    @Test fun honorsRetryAfterHeaderInsteadOfExponentialBackoff() = runBlocking {
+        val t = Scripted(mutableListOf({ HttpTransport.Response(429, "slow", mapOf("Retry-After" to "0")) }, ok("ok")))
+        val t0 = System.currentTimeMillis()
+        val r = LlmClient(t, backoffBaseMs = 5000).chat(cfg, listOf("user" to "hi"), "test")
+        assertEquals("ok", r.content)
+        assertEquals(2, t.calls.size)
+        assertTrue("should not wait for the 5 s backoff", System.currentTimeMillis() - t0 < 4000)
+    }
+
+    @Test fun retryAfterHeaderParsing() {
+        assertEquals(120_000L, LlmClient.retryAfterMs(HttpTransport.Response(429, "", mapOf("retry-after" to "120"))))
+        assertEquals(3000L, LlmClient.retryAfterMs(HttpTransport.Response(429, "", mapOf("Retry-After" to " 3 "))))
+        val httpDate = java.time.ZonedDateTime.now(java.time.ZoneOffset.UTC).plusSeconds(90).format(java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME)
+        val parsed = LlmClient.retryAfterMs(HttpTransport.Response(429, "", mapOf("retry-after" to httpDate)))!!
+        assertTrue(parsed in 80_000L..90_000L)
+        assertNull(LlmClient.retryAfterMs(HttpTransport.Response(429, "", mapOf("retry-after" to "soon"))))
+        assertNull(LlmClient.retryAfterMs(HttpTransport.Response(429, "")))
     }
 
     @Test fun chatJsonRepairsFencedOutput() = runBlocking {

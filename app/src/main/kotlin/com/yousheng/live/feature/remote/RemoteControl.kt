@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /** 副机遥控（F-19）：进程级单例，令牌存 DataStore（sha256），命令经 PlaybackLink 交给播放服务。 */
@@ -23,6 +24,8 @@ object RemoteControl {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val parser get() = LocalCommandParser()
     private var server: RemoteControlServer? = null
+    /** 订阅协程：stop() 必须一并取消，否则反复开关会越积越多（12-22 第五轮审计） */
+    private val jobs = mutableListOf<Job>()
 
     private val _running = MutableStateFlow(false)
     val running: StateFlow<Boolean> = _running
@@ -40,6 +43,7 @@ object RemoteControl {
         override suspend fun add(sha: String) { settings.addRemoteToken(sha) }
         override suspend fun count() = all().size
         override suspend fun clear() { settings.clearRemoteTokens() }
+        override suspend fun remove(sha: String) { settings.removeRemoteToken(sha) }
     }
 
     /** 启动服务（已在运行则无操作）。返回是否成功。 */
@@ -49,6 +53,16 @@ object RemoteControl {
             tokens = DataStoreTokens(AppGraph.settings),
             dispatch = { c -> PlaybackLink.send(AppGraph.appCtx, c) },
             parseText = { t, src -> parser.parse(t, src) },
+            undo = { token -> PlaybackLink.undo(token) },
+            options = {
+                val db = AppGraph.db
+                val profile = AppGraph.settings.settings.first().profile
+                RemoteControlServer.Options(
+                    stages = com.yousheng.live.core.model.StageRules.of(profile).map { it.key to it.label },
+                    plans = db.planDao().all().map { it.id to it.name },
+                    voices = db.voiceProfileDao().allActive().map { it.id to it.displayName },
+                )
+            },
         )
         return try {
             val port = s.start()
@@ -56,18 +70,22 @@ object RemoteControl {
             _running.value = true
             _url.value = "http://" + (RemoteControlServer.localAddress() ?: "<本机IP>") + ":" + port + "/"
             lastError.value = null
-            scope.launch { s.pairing.collect { _pairing.value = it } }
-            scope.launch { _pairedCount.value = AppGraph.settings.settings.first().remoteTokens.size }
+            jobs += scope.launch { s.pairing.collect { _pairing.value = it } }
+            jobs += scope.launch { AppGraph.settings.settings.collect { _pairedCount.value = it.remoteTokens.size } }
             Log.i("YS/REMOTE", "遥控服务已启动 " + _url.value)
             true
         } catch (e: Exception) {
             lastError.value = e.message
             Log.i("YS/REMOTE", "遥控服务启动失败: " + e.message)
+            // 启动失败就把开关落下（端口被占 / 无网络），否则每次进程启动都重试一遍再写一条失败日志
+            scope.launch { AppGraph.settings.setRemoteEnabled(false) }
             false
         }
     }
 
     fun stop() {
+        jobs.forEach { it.cancel() }
+        jobs.clear()
         server?.stop()
         server = null
         _running.value = false
@@ -93,7 +111,7 @@ object RemoteControl {
         }
     }
 
-    /** 进程启动时按设置自动恢复。 */
+    /** 进程启动时按设置自动恢复（启动失败由 start() 自己把开关落下）。 */
     fun autoStart() {
         scope.launch { if (AppGraph.settings.settings.first().remoteEnabled) start() }
     }

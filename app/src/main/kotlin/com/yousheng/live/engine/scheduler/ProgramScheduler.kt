@@ -164,7 +164,7 @@ class ProgramScheduler(
                             events += ScheduleEvent.QuotaRelaxed(st.segmentIndex, seg.categoryId, "等「" + (pool.find(st.wanted!!)?.title ?: st.wanted!!) + "」合成两轮未成，放弃等待")
                             st = st.copy(wanted = null, wantedTries = 0)
                         }
-                        val pick = pickMaterial(seg, pool, st.playedThisSession, st.loopCursor, now, st.recentWindow, hour)
+                        val pick = pickMaterial(seg, pool, st.playedThisSession, st.loopCursor, now, st.recentWindow, hour, st.recentIds.takeLast(ScheduleState.RECENT_AVOID))
                         if (pick != null) {
                             var (material, cursor, relaxed, quotaReason, newRound) = pick
                             var wanted: String? = st.wanted
@@ -255,6 +255,7 @@ class ProgramScheduler(
     /** 返回 (素材, 新游标, 是否放宽了冷却, 配额放宽原因)；无可用素材返回 null。 */
     private fun pickMaterial(
         seg: ProgramSegment, pool: MaterialPool, played: Set<String>, cursor: Map<String, Int>, now: Long, window: List<QuotaSlot>, hourOfDay: Int,
+        recent: List<String> = emptyList(),
     ): Quad? {
         val all = pool.byCategory[seg.categoryId].orEmpty().filter { it.id !in seg.excludedMaterialIds && it.deletedAt == null }
         val fresh0 = all.filter { it.id !in played }
@@ -301,6 +302,8 @@ class ProgramScheduler(
         }
         // 5.5 时段相符的稿子优先（写了「下午三点多」的稿子晚上别先挑）；全都不符就照常播，不会因此停播，缓存也不动
         candidates.filter { !TimeMention.mismatches(it.speechText, hourOfDay) }.takeIf { it.isNotEmpty() }?.let { candidates = it }
+        // 5.8 池子耗尽（新一轮）时也别连着播同一条：尽量避开最近播过的几条，只剩它们才重复（第八轮审计，走查 §3 已知问题）
+        candidates.filter { it.id !in recent }.takeIf { it.isNotEmpty() }?.let { candidates = it }
         // 6. 顺序
         return when (seg.orderMode) {
             OrderMode.LOOP -> {

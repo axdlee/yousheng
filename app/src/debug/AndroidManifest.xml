@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  阶段 00 探针播放服务只在 debug 包注册：exported + DUMP 权限，仅 adb shell 能驱动，第三方应用无法启动。
+  release 包不暴露任何探针入口（更多页的「阶段 00 探针」也只在 BuildConfig.DEBUG 显示），所以 main 不注册；
+  类本身仍在 main 源集编译，ProbeRoute 等引用不受影响（第五轮审计 P9）。
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <service
+            android:name=".probe.audio.ProbePlaybackService"
+            android:exported="true"
+            android:permission="android.permission.DUMP"
+            android:foregroundServiceType="mediaPlayback">
+            <intent-filter>
+                <action android:name="androidx.media3.session.MediaSessionService" />
+            </intent-filter>
+        </service>
+    </application>
+</manifest>

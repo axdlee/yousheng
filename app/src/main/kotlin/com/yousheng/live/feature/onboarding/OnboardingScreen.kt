@@ -332,6 +332,7 @@ private fun InitStep(vm: OnboardingViewModel) {
                             ItemStatus.RUNNING -> "进行中"
                             ItemStatus.DONE -> "完成"
                             ItemStatus.FAILED -> "未完成"
+                            ItemStatus.SKIPPED -> "已跳过"
                         },
                         fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -340,10 +341,11 @@ private fun InitStep(vm: OnboardingViewModel) {
             }
         }
         Spacer(Modifier.height(18.dp))
-        val canContinue = items.isNotEmpty() && items.all { it.status == ItemStatus.DONE }
+        // 跑完就能下一步：失败/跳过项不卡人（失败项可单独重试，也能稍后在创作室补做）
+        val canContinue = items.isNotEmpty() && items.none { it.status == ItemStatus.WAITING || it.status == ItemStatus.RUNNING }
         YsPrimaryButton(if (running) "正在生成…" else "下一步", onClick = { if (canContinue) vm.toDone() }, enabled = !running && canContinue)
         Text(
-            "可以随时离开，进度会保留；某项失败时点那一行的「重试」",
+            "可以随时离开，进度会保留；失败项点那一行的「重试」，或先下一步、之后在「AI 创作室」补做",
             fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 12.dp),
         )
@@ -358,6 +360,7 @@ private fun StatusDot(status: ItemStatus) {
             ItemStatus.RUNNING -> CircularProgressIndicator(Modifier.size(18.dp), color = GoldPrimary, strokeWidth = 2.dp)
             ItemStatus.DONE -> Box(Modifier.size(18.dp).background(GoldPrimary, CircleShape), contentAlignment = Alignment.Center) { Text("✓", fontSize = 11.sp, color = Color(0xFF17140E)) }
             ItemStatus.FAILED -> Box(Modifier.size(18.dp).background(Danger.copy(alpha = 0.18f), CircleShape), contentAlignment = Alignment.Center) { Text("–", fontSize = 11.sp, color = Danger) }
+            ItemStatus.SKIPPED -> Box(Modifier.size(18.dp).border(1.5.dp, MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f), CircleShape), contentAlignment = Alignment.Center) { Text("–", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
     }
 }

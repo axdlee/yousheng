@@ -38,16 +38,7 @@
             </intent-filter>
         </activity>
 
-        <!-- 阶段 00 探针播放服务：exported + DUMP 权限，仅 adb shell 能驱动；第三方应用无法启动 -->
-        <service
-            android:name=".probe.audio.ProbePlaybackService"
-            android:exported="true"
-            android:permission="android.permission.DUMP"
-            android:foregroundServiceType="mediaPlayback">
-            <intent-filter>
-                <action android:name="androidx.media3.session.MediaSessionService" />
-            </intent-filter>
-        </service>
+        <!-- 阶段 00 探针播放服务只在 debug 包注册（app/src/debug/AndroidManifest.xml），release 不暴露 -->
         <!-- POC-02 麦克风前台服务：只能由本应用前台 Activity 启动（后台启动会被系统拒绝），与播放服务分离 -->
         <service
             android:name=".probe.audio.ProbeMicService"

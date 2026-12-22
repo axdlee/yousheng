@@ -143,13 +143,34 @@ class BackupManager(private val context: Context, private val settings: Settings
             require(dbFile.length() > 0) { "备份缺少数据库" }
             // 校验是 SQLite 文件
             require(dbFile.inputStream().use { s -> val h = ByteArray(16); s.read(h); String(h, Charsets.US_ASCII).startsWith("SQLite format 3") }) { "数据库文件损坏" }
+            // 文件头对不等于能用：截断/半写的备份头是对的，恢复进去会让 App 一起打不开。换库前先真的打开跑一遍完整性检查（第五轮审计 D2）
+            runCatching {
+                // 必须以读写方式打开：integrity_check 校验 FTS 倒排索引时要写 shadow 表，只读打开会报「attempt to write a readonly database」，
+                // 第五轮 D2 加这道检查时用的就是只读，导致 12-22 中午以后所有恢复都被判「完整性未通过」（第七轮审计模拟器复现）
+                android.database.sqlite.SQLiteDatabase.openDatabase(dbFile.path, null, android.database.sqlite.SQLiteDatabase.OPEN_READWRITE).use { d ->
+                    // 把前几行结果带进错误信息：只说「未通过」在真机上没法判断是文件坏了还是打开方式的问题
+                    d.rawQuery("PRAGMA integrity_check", null).use { c ->
+                        val rows = ArrayList<String>()
+                        while (c.moveToNext() && rows.size < 5) rows += c.getString(0)
+                        require(rows.size == 1 && rows[0] == "ok") { "完整性检查未通过：" + (if (rows.isEmpty()) "没有返回结果" else rows.joinToString(" | ")) }
+                    }
+                    d.rawQuery("SELECT name FROM sqlite_master WHERE type='table' AND name='materials'", null).use { require(it.moveToFirst()) { "备份里没有素材表" } }
+                }
+            }.onFailure { error("备份库打不开：" + it.message) }
             val target = context.getDatabasePath(YouShengDatabase.NAME)
+            val bak = File(target.absolutePath + ".bak")
             AppGraph.rebuildDb { close ->
                 close()
                 File(target.absolutePath + "-wal").delete(); File(target.absolutePath + "-shm").delete()
                 target.parentFile?.mkdirs()
-                dbFile.copyTo(target, overwrite = true)
+                // 旧库先挪到 .bak：复制失败就原样挪回去，不能把用户留在「新库没进来、旧库也没了」的状态
+                bak.delete()
+                if (target.exists()) target.renameTo(bak)
+                // 先拷到 .tmp 再改名：复制中途进程被杀时主库最多缺一个 .tmp，旧库还完整躺在 .bak（YouShengApp 启动时检测还原）
+                val tmp = File(target.absolutePath + ".tmp")
+                try { dbFile.copyTo(tmp, overwrite = true); tmp.renameTo(target) } catch (e: Exception) { tmp.delete(); bak.renameTo(target); throw e }
             }
+            bak.delete()
             prefs?.let { p ->
                 settings.setPlan(p.planId); settings.setVoice(p.voiceId); settings.setDuoVoiceId(p.duoVoiceId)
                 settings.setVoiceVolume(p.voiceVolume); settings.setMusicVolume(p.musicVolume); settings.setAutogen(p.autogen)
@@ -185,9 +206,13 @@ class BackupManager(private val context: Context, private val settings: Settings
 
     /** 用备份解出的目录内容整体替换目标目录（先删旧内容，避免恢复后残留旧参考音频）。 */
     private fun replaceDir(from: File, to: File) {
+        // 先拷到同级 .tmp 再整目录交换：拷贝中途失败/被杀时旧参考音频、旧音乐还在，不会留下半个空目录
+        val tmp = File(to.parentFile, to.name + ".tmp")
+        tmp.deleteRecursively()
+        to.parentFile?.mkdirs()
+        from.copyRecursively(tmp, overwrite = true)
         to.deleteRecursively()
-        to.mkdirs()
-        from.copyRecursively(to, overwrite = true)
+        if (!tmp.renameTo(to)) { tmp.copyRecursively(to, overwrite = true); tmp.deleteRecursively() }
         from.deleteRecursively()
     }
 
@@ -197,7 +222,8 @@ class BackupManager(private val context: Context, private val settings: Settings
     /** 清理已合成音频与临时文件，保留模型；返回释放的字节数。audio_cache 表里指向已删文件的记录一并清掉。 */
     suspend fun clearCache(): Long {
         var freed = 0L
-        for (dir in listOf(File(context.filesDir, "audio"), File(context.cacheDir, "tts"), File(context.cacheDir, "probe"), File(context.cacheDir, "backup"))) {
+        // cacheDir 整个清（试听 voice_*.wav / preview_*.mp3 / cloud-preview.wav / 模型导入临时目录都在里面，cacheBytes 本来就统计整个 cacheDir）；ai-failures 只在排查模型问题时有用，也一并清
+        for (dir in listOf(File(context.filesDir, "audio"), File(context.filesDir, "ai-failures"), context.cacheDir)) {
             dir.walkTopDown().filter { it.isFile }.forEach { f -> freed += f.length(); f.delete() }
         }
         AppGraph.db.audioCacheDao().clear()

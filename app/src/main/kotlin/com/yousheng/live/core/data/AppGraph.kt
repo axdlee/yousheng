@@ -58,7 +58,8 @@ val asr: AsrEngine by lazy { if (ModelStore.paraformerStatus(appCtx).ready) Para
             val dayStart = java.time.LocalDate.now().atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
             db.aiCallLogDao().tokensSince(dayStart)
         }
-        scope.launch { ensureSeeded() }
+        // 启动对账失败（磁盘满、库异常）只记日志：不能让 App 一启动就崩，也不能每次都重跑（审计 L4）
+        scope.launch { runCatching { ensureSeeded() }.onFailure { android.util.Log.e("YS/DB", "启动对账失败", it) } }
     }
 
     /** 恢复备份后重建数据库单例：先关闭旧实例（调用方在 lambda 里完成文件替换），再按迁移重新打开。 */
@@ -70,7 +71,7 @@ val asr: AsrEngine by lazy { if (ModelStore.paraformerStatus(appCtx).ready) Para
         materials = MaterialRepository(db)
         _director = null
         seeded = false
-        scope.launch { ensureSeeded() }
+        scope.launch { runCatching { ensureSeeded() }.onFailure { android.util.Log.e("YS/DB", "恢复后对账失败", it) } }
     }
 
     /** 启动对账（幂等）：示例内容升级清理（只做一次）、底乐库同步、旧音色清理、风格预设、FTS 校正；不再自动种入示例内容。 */
@@ -78,6 +79,7 @@ val asr: AsrEngine by lazy { if (ModelStore.paraformerStatus(appCtx).ready) Para
         if (seeded) return
         seedMutex.withLock {
             if (seeded) return
+            try {
             // ADR 0019：示例内容包不再随包自动种入——新用户由首次引导按档案生成；无 AI / 空库时由引导或空态按钮按需导入
             // 2026-12-20：旧默认 max_tokens 2048 / 超时 60 s 一次性抬到 20480 / 120 s（用户改过的不动）
             runCatching { settings.migrateLlmDefaults() }.onFailure { android.util.Log.w("YS/AI", "默认参数迁移失败", it) }
@@ -93,19 +95,30 @@ val asr: AsrEngine by lazy { if (ModelStore.paraformerStatus(appCtx).ready) Para
             }
             // FTS 与主表行数不一致（首次建库/迁移）时重建索引
             if (db.materialFtsDao().count() != db.materialDao().count()) MaterialRepository(db).rebuildFts()
-            // 运行日志只留 90 天：command_log / ai_call_log 长期只增不减，家庭自用跑几个月就会涨到几万行
+            // 运行日志只留 90 天：command_log / ai_call_log / play_events 长期只增不减，家庭自用跑几个月就会涨到几万行；90 天前已结束的会话连同其队列一起清掉（D7）
             runCatching {
                 val before = System.currentTimeMillis() - 90L * 24 * 3600 * 1000
                 db.commandLogDao().prune(before)
                 db.aiCallLogDao().prune(before)
+                db.playEventDao().prune(before)
+                db.sessionDao().endedBefore(before).forEach { s ->
+                    db.queueDao().deleteBySession(s.id)
+                    db.sessionDao().delete(s.id)
+                }
             }.onFailure { android.util.Log.w("YS/DB", "清理旧运行日志失败", it) }
             com.yousheng.live.engine.command.LocalCommandParser.loadLexicon(db)
             // 本地克隆音色与磁盘对账：重置数据后 DB 清空了、files/voices 里的参考音频还在，立刻同步回来（首页音色列表不会空）
             runCatching {
                 com.yousheng.live.engine.tts.ZipVoiceProfiles.sync(appCtx, db.voiceProfileDao(), com.yousheng.live.engine.tts.ZipVoiceTtsEngine.scanVoices(appCtx))
+                com.yousheng.live.engine.tts.VoiceCatalog.syncSuxin(appCtx, db.voiceProfileDao())
                 ensureDefaultVoice()
             }.onFailure { android.util.Log.w("YS/Model", "启动音色同步失败", it) }
-        seeded = true
+            } catch (e: Exception) {
+                // 中途抛异常（内置底乐复制失败、FTS 重建失败…）以前会让启动/点灯崩溃且 seeded 永不置位、每次重跑：记日志并放行，失败步骤下次启动再补
+                android.util.Log.e("YS/DB", "启动对账中途失败（下次启动再补）", e)
+            } finally {
+                seeded = true
+            }
         }
     }
 

@@ -19,13 +19,16 @@ object TimeMention {
     private val clock = Regex(
         "(^|[。！？!?；;\\n])\\s*(现在|现在是|已经|已经是|都快?|都快?到?|到了?|到了?)?\\s*(今天|今晚|今早|今儿|昨天|昨晚|昨儿|明天)?\\s*" +
             "(清晨|早晨|早上|上午|中午|午后|下午|傍晚|黄昏|晚上|夜里|夜晚|深夜|半夜|凌晨|晚间)?\\s*" +
-            "([零〇一二两三四五六七八九十百\\d]{1,3})\\s*点\\s*(多|钟|左右|半|[零一二三四五六七八九十\\d]{1,2}\\s*分|一刻)?\\s*[，,、]\\s*",
+            "([零〇一二两三四五六七八九十百\\d]{1,3})\\s*点\\s*(多|钟|左右|半|[零一二三四五六七八九十\\d]{1,2}\\s*分|一刻)?\\s*[，,、]?\\s*",
     )
-    /** 必须有时段词才成立（防止「现在三点建议」被当成时间） */
+    /** 必须有时段词才成立（防止「现在三点建议」被当成时间）；不成立时整段原样保留，不能只留句首标点 */
     private val clockPeriod = Regex("清晨|早晨|早上|上午|中午|午后|下午|傍晚|黄昏|晚上|夜里|夜晚|深夜|半夜|凌晨|晚间")
 
     /** 稿子提到的时段集合；没提返回空集 */
-    fun parts(text: String): Set<Part> = words.filter { it.first.containsMatchIn(text) }.map { it.second }.toSet()
+    /** 「晚上好」「早上好呀」是问候语不是时段：一句「晚上好」不能让白天播的稿子全部排到最后 */
+    private val greeting = Regex("(清晨|早晨|早上|上午|中午|午后|下午|傍晚|黄昏|晚上|夜里|夜晚|深夜|半夜|凌晨|晚间)(好|好啊|好呀)")
+
+    fun parts(text: String): Set<Part> = words.filter { it.first.containsMatchIn(greeting.replace(text, "$1")) }.map { it.second }.toSet()
 
     /** 稿子的时段与当前钟点是否不符（没提时段 = 不符为假） */
     fun mismatches(text: String, hourOfDay: Int): Boolean {
@@ -45,7 +48,7 @@ object TimeMention {
         var n = 0
         val out = clock.replace(text) { m ->
             val body = m.groupValues[0]
-            if (!clockPeriod.containsMatchIn(body)) m.groupValues[1] else { n++; m.groupValues[1] }
+            if (!clockPeriod.containsMatchIn(body)) body else { n++; m.groupValues[1] }
         }
         return out to n
     }

@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.22.1)
+project(ys_ort C)
+add_library(ys_ort SHARED suxin.c)
+target_link_libraries(ys_ort PRIVATE dl)
+target_link_options(ys_ort PRIVATE -Wl,-z,max-page-size=16384)

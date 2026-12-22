@@ -25,7 +25,7 @@ class DispatcherTest {
         var paused = false
         var volume = mapOf(VolumeChannel.VOICE to 0.75f, VolumeChannel.MUSIC to 0.2f)
         override suspend fun findPlan(query: String): ProgramPlan? =
-            if (query == "p1" || query == "静享手作") ProgramPlan("p1", "静享手作", segmentsJson = "", createdAt = 0, updatedAt = 0) else null
+            if (query == "p1" || query == "静享手作") ProgramPlan("p1", "静享手作", segmentsJson = "", createdAt = 0, updatedAt = 0) else if (query == "p0") ProgramPlan("p0", "旧方案", segmentsJson = "", createdAt = 0, updatedAt = 0) else null
         override suspend fun findVoice(query: String): VoiceProfile? =
             if (query == "v1") VoiceProfile("v1", "kokoro", "1", 3, "小葫芦", "zh", 1f, true) else null
         override fun currentMaterialId(): String? = null
@@ -49,7 +49,10 @@ class DispatcherTest {
     var lastStage: String? = null
     override fun stageRule(key: String) = com.yousheng.live.core.model.StageRules.resolve(com.yousheng.live.core.model.BroadcasterProfile.DEFAULT, key)
     override suspend fun previewVoice(voiceId: String, text: String, force: Boolean) = com.yousheng.live.core.model.CommandStatus.APPLIED to "ok"
-    override suspend fun setStage(key: String): Boolean { lastStage = key; return true }
+    var stage = "open"
+    override suspend fun setStage(key: String): Boolean { lastStage = key; stage = key; return true }
+    override fun currentStageKey(): String = stage
+    override fun currentPlanId(): String = "p0"
     override fun aiRatio(): Float = ratio
     var pttHeld = false
     override fun pttBegin(): Boolean { pttHeld = true; return playing }
@@ -62,9 +65,43 @@ class DispatcherTest {
         override suspend fun pickMaterials(categoryId: String, n: Int): List<Material> =
             (1..n).map { Material("m$it", "素材$it", "素材$it", "正文", categoryId, normalizedHash = "h$it", createdAt = 0) }
         override suspend fun insertItems(materialIds: List<String>, now: Boolean): Int { if (!playing) return 0; calls += "insert:" + materialIds.joinToString("+") + (if (now) ":now" else ""); return materialIds.size }
+        override suspend fun preSynthesize(ids: List<String>, force: Boolean): Pair<CommandStatus, String> { calls += "synth:" + ids.joinToString("+") + (if (force) ":force" else ""); return CommandStatus.QUEUED to "ok" }
+        override suspend fun playMaterials(materialIds: List<String>): Pair<CommandStatus, String> { calls += "play:" + materialIds.joinToString("+"); return if (materialIds.isEmpty()) CommandStatus.FAILED to "no ids" else CommandStatus.APPLIED to "ok" }
         override suspend fun adjustPlan(action: String, minutes: Int, categoryId: String, delta: Int): Boolean { if (!playing) return false; calls += "adjust:" + action + ":" + minutes + (if (categoryId.isNotBlank()) ":" + categoryId + ":" + delta else ""); return categoryId != "nope" }
         override suspend fun findVoiceByTags(gender: String?, tag: String?): VoiceProfile? =
             if (gender == "female") VoiceProfile("vf", "kokoro", "1", 3, "温柔女声", "zh,female", 1f, true) else null
+    }
+
+    /** 闭环审计 B⑨：只有带逆命令的结果才给 undoToken；切阶段/切方案可撤销回原值。 */
+    @Test
+    fun 撤销令牌只给有逆命令的结果且切阶段切方案可撤销() = runBlocking {
+        val ctl = FakeControl()
+        val d = CommandDispatcher(ctl)
+        val stage = d.dispatch(Command(CommandAction.SET_STAGE, CommandSource.UI, args = mapOf("stage" to "chat")))
+        assertEquals(CommandStatus.APPLIED, stage.status); assertEquals("chat", ctl.lastStage)
+        assertTrue(stage.undoToken != null)
+        val back = d.undo(stage.undoToken!!)
+        assertEquals(CommandStatus.APPLIED, back?.status); assertEquals("open", ctl.lastStage)
+        val plan = d.dispatch(Command(CommandAction.SET_PRESET, CommandSource.UI, args = mapOf("id" to "p1")))
+        assertEquals("plan:p1", ctl.calls.last()); assertTrue(plan.undoToken != null)
+        d.undo(plan.undoToken!!); assertEquals("plan:p0", ctl.calls.last())
+        val ratio = d.dispatch(Command(CommandAction.SET_AI_RATIO, CommandSource.UI, args = mapOf("value" to "60")))
+        assertEquals(CommandStatus.APPLIED, ratio.status); assertEquals(null, ratio.undoToken)
+        assertEquals(null, d.undo("never-existed"))
+    }
+
+    @Test
+    fun 预合成可强制重合成且点播走素材ids() = runBlocking {
+        val ctl = FakeControl()
+        val d = CommandDispatcher(ctl)
+        val a = d.dispatch(Command(CommandAction.PRE_SYNTH, CommandSource.UI, args = mapOf("ids" to "m1,m2")))
+        assertEquals(CommandStatus.QUEUED, a.status); assertEquals("synth:m1+m2", ctl.calls.last())
+        val b = d.dispatch(Command(CommandAction.PRE_SYNTH, CommandSource.UI, args = mapOf("ids" to "m3", "force" to "true")))
+        assertEquals(CommandStatus.QUEUED, b.status); assertEquals("synth:m3:force", ctl.calls.last())
+        val c = d.dispatch(Command(CommandAction.PLAY_MATERIALS, CommandSource.UI, args = mapOf("ids" to "m4,m5")))
+        assertEquals(CommandStatus.APPLIED, c.status); assertEquals("play:m4+m5", ctl.calls.last())
+        val e = d.dispatch(Command(CommandAction.PLAY_MATERIALS, CommandSource.UI, args = emptyMap()))
+        assertEquals(CommandStatus.FAILED, e.status)
     }
 
     @Test

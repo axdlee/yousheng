@@ -47,6 +47,7 @@ object ModelStore {
 
     /** POC-09 候选模型：Matcha-Baker 中文固定女声（非商用数据集）；ZipVoice distill int8 零样本克隆（需参考音频）。 */
     enum class Poc09Model(val key: String, val label: String, val dir: String, val vocoder: String, val files: List<String>) {
+        SUXIN("suxin", "Suxin-Light 苏心（固定音色）", "../suxin-light", "", listOf("model.int8.onnx", "tokens.txt", "lexicon.txt")),
         MATCHA("matcha", "Matcha-Baker 中文女声", "matcha-icefall-zh-baker", "vocos-22khz-univ.onnx",
             listOf("model-steps-3.onnx", "lexicon.txt", "tokens.txt", "dict", "date.fst", "number.fst", "phone.fst")),
         ZIPVOICE("zipvoice", "ZipVoice distill int8 克隆", "sherpa-onnx-zipvoice-distill-int8-zh-en-emilia", "vocos_24khz.onnx",
@@ -54,7 +55,7 @@ object ModelStore {
     }
 
     fun poc09Root(context: Context): File = resolve(context, POC09_DIR)
-    fun poc09Dir(context: Context, model: Poc09Model): File = File(poc09Root(context), model.dir)
+    fun poc09Dir(context: Context, model: Poc09Model): File = if (model == Poc09Model.SUXIN) File(context.filesDir, "models/suxin-light") else File(poc09Root(context), model.dir)
     fun senseVoiceDir(context: Context) = resolve(context, SENSEVOICE_DIR)
 
     private fun statusOf(name: String, dir: File, required: List<String>): ModelStatus {
@@ -68,7 +69,7 @@ object ModelStore {
     fun poc09Status(context: Context, model: Poc09Model): ModelStatus {
         val d = poc09Dir(context, model)
         val missing = model.files.filter { !File(d, it).exists() } +
-            listOfNotNull(model.vocoder.takeIf { !File(poc09Root(context), it).exists() })
+            listOfNotNull(model.vocoder.takeIf { it.isNotBlank() && !File(poc09Root(context), it).exists() })
         return ModelStatus(model.key, d, missing, if (d.isDirectory) d.walkTopDown().filter { it.isFile }.sumOf { it.length() } else 0L)
     }
 
@@ -90,6 +91,7 @@ object ModelStore {
         fun p(name: String) = File(d, name).absolutePath
         val vocoder = File(poc09Root(context), model.vocoder).absolutePath
         val m = when (model) {
+            Poc09Model.SUXIN -> error("Suxin 必须使用专用驱动")
             Poc09Model.MATCHA -> com.k2fsa.sherpa.onnx.OfflineTtsModelConfig(
                 matcha = com.k2fsa.sherpa.onnx.OfflineTtsMatchaModelConfig(
                     acousticModel = p("model-steps-3.onnx"), vocoder = vocoder, lexicon = p("lexicon.txt"),

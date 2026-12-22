@@ -56,10 +56,16 @@ fun DataScreen(onBack: () -> Unit) {
     var confirm by remember { mutableStateOf("") }
     LaunchedEffect(Unit) { cache = withContext(Dispatchers.IO) { mgr.cacheBytes() } }
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
-        uri?.let { u -> scope.launch { runCatching { ctx.contentResolver.openOutputStream(u)?.use { mgr.exportTo(it) } }.onSuccess { msg = "已备份到 " + u.lastPathSegment }.onFailure { msg = "备份失败：" + it.message } } }
+        uri?.let { u -> scope.launch { runCatching { ctx.contentResolver.openOutputStream(u)?.use { mgr.exportTo(it) } }.onSuccess { msg = "已备份到 " + displayName(ctx, u) }.onFailure { msg = "备份失败：" + it.message } } }
     }
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        uri?.let { u -> scope.launch { ctx.contentResolver.openInputStream(u)?.use { ins -> val r = mgr.restoreFrom(ins); msg = r.fold({ "已恢复（schema " + it.schemaVersion + "，导出于 " + java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.CHINA).format(java.util.Date(it.exportedAt)) + "）；备份不含 Key 与遥控配对，本机已有的保持不变" }, { "恢复失败：" + it.message }) } } }
+        uri?.let { u -> scope.launch { ctx.contentResolver.openInputStream(u)?.use { ins -> val r = mgr.restoreFrom(ins); msg = r.fold({
+                    val ok = "已恢复（schema " + it.schemaVersion + "，导出于 " + java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.CHINA).format(java.util.Date(it.exportedAt)) + "）；备份不含 Key 与遥控配对，本机已有的保持不变"
+                    PlaybackLink.info(ok)
+                    // 库已整体换掉：各页面 ViewModel 不能再拿着旧库，交给 MainActivity 按次数重建导航并退回首页（提示走首页金色条）
+                    AppGraph.resetEpoch.value += 1
+                    msg = ok
+                    ok }, { "恢复失败：" + it.message }) } } }
     }
     val cs = MaterialTheme.colorScheme
 
@@ -123,6 +129,8 @@ fun DataScreen(onBack: () -> Unit) {
                                 val target = ctx.getDatabasePath(com.yousheng.live.core.data.db.YouShengDatabase.NAME)
                                 AppGraph.rebuildDb { close -> close(); target.delete(); java.io.File(target.absolutePath + "-wal").delete(); java.io.File(target.absolutePath + "-shm").delete() }
                                 ctx.cacheDir.deleteRecursively(); java.io.File(ctx.filesDir, "audio").deleteRecursively()
+                                // 用户导入的音乐文件、克隆参考音频也是用户数据，重置一并清；内置底乐随后从 APK 补回
+                                java.io.File(ctx.filesDir, "music").deleteRecursively(); java.io.File(ctx.filesDir, "voices").deleteRecursively()
                                 // 内置模型属于安装包、不是用户数据：重置不动 filesDir/models；万一有缺失按 APK 清单补回（debug 包没有内置模型）
                                 if (com.yousheng.live.BuildConfig.BUNDLE_MODELS) com.yousheng.live.engine.model.BundledModels.ensure(ctx)
                                 // 通知界面：引导页回到欢迎、返回栈回首页（否则会复用上一次引导的「已完成」进度）
@@ -143,3 +151,10 @@ private suspend fun haltPlaybackIfRunning(): Boolean {
     val r = runCatching { PlaybackLink.dispatch(Command(CommandAction.STOP, CommandSource.UI)) }.getOrNull()
     return r?.status == CommandStatus.APPLIED
 }
+
+/** SAF 地址的 lastPathSegment 是 "msf:17" 这种内部编号，给人看的要用显示名。 */
+private fun displayName(ctx: android.content.Context, u: android.net.Uri): String = runCatching {
+    ctx.contentResolver.query(u, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+        if (c.moveToFirst()) c.getString(0) else null
+    }
+}.getOrNull() ?: u.lastPathSegment.orEmpty()

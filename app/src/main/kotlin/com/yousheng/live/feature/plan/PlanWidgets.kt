@@ -77,6 +77,23 @@ internal fun InField(label: String, modifier: Modifier = Modifier, content: @Com
     }
 }
 
+/** 批量合成：只补缺的，还是全部重新合成（换了音色 / 改了多音字规则后用得上）。素材页批量栏与栏目页「合成语音」共用。 */
+@Composable
+internal fun SynthDialog(count: Int, cached: Int, scope: String = "已选", onDismiss: () -> Unit, onSynth: (force: Boolean) -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("合成语音 · " + count + " 条") },
+        text = { Text(scope + " " + count + " 条，其中 " + cached + " 条已有语音。合成在后台进行，完成后提示。", style = MaterialTheme.typography.bodyMedium) },
+        confirmButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (cached > 0) TextAction("全部重新合成 " + count + " 条", { onSynth(true) }, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                TextAction(if (cached > 0) "只补缺的 " + (count - cached) + " 条" else "开始合成 " + count + " 条", { onSynth(false) }, enabled = cached < count)
+            }
+        },
+        dismissButton = { TextAction("取消", onDismiss, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+    )
+}
+
 /** 设计稿 .textbtn：44dp 高文字钮，默认金色，danger 红，对话框次要按钮传 onSurface。 */
 @Composable
 internal fun TextAction(text: String, onClick: () -> Unit, enabled: Boolean = true, danger: Boolean = false, color: Color = GoldPrimary, modifier: Modifier = Modifier) {
