@@ -1,11 +1,14 @@
 package com.yousheng.live.feature.material
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.FlowRowScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -15,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -37,6 +41,7 @@ import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.StarBorder
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
@@ -65,6 +70,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -88,6 +100,7 @@ import com.yousheng.live.ui.components.YsRow
 import com.yousheng.live.ui.components.YsCard
 import com.yousheng.live.ui.components.YsEmpty
 import com.yousheng.live.ui.components.YsEmptyGuide
+import com.yousheng.live.ui.components.YsFab
 import com.yousheng.live.ui.components.YsField
 import com.yousheng.live.ui.components.YsIconButton
 import com.yousheng.live.ui.components.YsPill
@@ -111,6 +124,8 @@ fun MaterialScreen(vm: MaterialViewModel = viewModel(factory = MaterialViewModel
     val state by vm.list.collectAsState()
     val f by vm.filterState.collectAsState()
     val sel by vm.selection.collectAsState()
+    // 多选态下系统返回先退出多选，不直接离开素材库（第二十轮）
+    BackHandler(enabled = sel.isNotEmpty()) { vm.selection.value = emptySet() }
     val importRows by vm.importRows.collectAsState()
     val all by vm.allLive.collectAsState(initial = emptyList())
     val scope = rememberCoroutineScope()
@@ -176,10 +191,13 @@ fun MaterialScreen(vm: MaterialViewModel = viewModel(factory = MaterialViewModel
 
     // 筛选生效时标题报「筛选出 N 条 / 共 M 条」，否则用户看不出筛选有没有起作用（第九轮验证发现）
     val filtered = state.items.size
-    val heading = (if (f.trash) "回收站 " + state.trashTotal + " 条" else if (activeFilters > 0) "筛选出 " + filtered + " 条 / 共 " + state.liveTotal + " 条" else "素材库 " + state.liveTotal + " 条") + (if (sel.isNotEmpty()) " · 已选 " + sel.size else "")
+    // 小窗 / 分屏（< 320dp）时标题不带条数，条数并进问候语，否则「素材库 105 条」被省略成「素材库 …」（第二十一轮）
+    val narrow = LocalConfiguration.current.screenWidthDp < 320
+    val total = if (f.trash) state.trashTotal else state.liveTotal
+    val heading = (if (f.trash) "回收站" + (if (narrow) "" else " " + state.trashTotal + " 条") else if (activeFilters > 0) "筛选出 " + filtered + " 条" + (if (narrow) "" else " / 共 " + state.liveTotal + " 条") else "素材库" + (if (narrow) "" else " " + state.liveTotal + " 条")) + (if (sel.isNotEmpty()) " · 已选 " + sel.size else "")
     // 页头问候：各来源的在线条数
     val byOrigin = remember(all) { all.filter { it.deletedAt == null }.groupBy { it.origin } }
-    val greet = ORIGIN_LABELS.mapNotNull { (o, label) -> byOrigin[o]?.size?.takeIf { it > 0 }?.let { label + " " + it } }.joinToString(" · ")
+    val greet = (if (narrow) "共 " + total + " 条 · " else "") + ORIGIN_LABELS.mapNotNull { (o, label) -> byOrigin[o]?.size?.takeIf { it > 0 }?.let { label + " " + it } }.joinToString(" · ")
 
     YsScaffold(
         title = heading,
@@ -201,7 +219,7 @@ fun MaterialScreen(vm: MaterialViewModel = viewModel(factory = MaterialViewModel
         },
         showTopBar = false,
         snackbarHost = { SnackbarHost(snackbar) },
-        floatingActionButton = { if (!f.trash) YsPrimaryButton("新建素材", onClick = { onEdit(null) }, icon = Icons.Outlined.Add, fill = false) },
+        floatingActionButton = { if (!f.trash) YsFab("新建素材", Icons.Outlined.Add) { onEdit(null) } },
     ) { padding ->
         LazyColumn(
             Modifier.fillMaxSize(),
@@ -209,14 +227,13 @@ fun MaterialScreen(vm: MaterialViewModel = viewModel(factory = MaterialViewModel
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             item {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    YsBrandHeader(heading, greet, modifier = Modifier.weight(1f))
+                YsBrandHeader(heading, greet, actions = {
                     if (sel.isNotEmpty()) TextAction("全选", { vm.selectAllVisible() })
                     TextAction("栏目", onClick = onOpenCategories)
-                }
+                })
             }
             item {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ToolGrid {
                     ToolTile("导入", Icons.Outlined.FileDownload, Modifier.weight(1f)) { importLauncher.launch(arrayOf("application/json", "text/*", "application/csv", "application/octet-stream")) }
                     Box(Modifier.weight(1f)) {
                         ToolTile("导出", Icons.Outlined.FileUpload) { menuOpen = true }
@@ -248,7 +265,7 @@ fun MaterialScreen(vm: MaterialViewModel = viewModel(factory = MaterialViewModel
                             subtitle = if (aiBusy) "正在写，每条约一分钟…" else scope,
                             value = if (aiBusy) "…" else null,
                             onClick = { vm.loadStyles(); showAi = true }, enabled = !aiBusy,
-                            help = "诗词、历史这类条目库里的种子只有原文和一句话，直接播太单薄。AI 按主播档案写成一段讲得透的节目稿，原条目标「已讲解」。",
+                            help = "诗词、历史这类素材库里的种子只有原文和一句话，直接播太单薄。AI 按主播档案写成一段讲得透的节目稿，原素材标「已讲解」。",
                         )
                         if (aiMsg != null) Text(aiMsg!!, style = MaterialTheme.typography.bodySmall, color = if (aiMsg!!.startsWith("已写成")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -263,7 +280,7 @@ fun MaterialScreen(vm: MaterialViewModel = viewModel(factory = MaterialViewModel
                         subtitle = if (aiBusy) "正在写，每条约一分钟…" else "给「" + catName + "」写几条新节目稿（按栏目规则与主播档案）",
                         value = if (aiBusy) "…" else null,
                         onClick = { vm.loadStyles(); showWrite = true }, enabled = !aiBusy,
-                        help = "这是让 AI 直接写新素材，不是改写已有条目；写好的按「自动入库」设置直接入库或先进「未审核」。",
+                        help = "这是让 AI 直接写新素材，不是改写已有素材；写好的按「自动入库」设置直接入库或先进「未审核」。",
                     )
                     if (showWrite && catName != null) AiTalkSheet(
                         title = "AI 写新内容", scope = "「" + catName + "」· " + (if (autoReview) "写好的直接入库" else "写好的先进「未审核」，确认后才播"), countLabel = "写几条",
@@ -415,6 +432,14 @@ fun MaterialScreen(vm: MaterialViewModel = viewModel(factory = MaterialViewModel
     importRows?.let { rows -> ImportDialog(rows, onCancel = { vm.cancelImport() }, onCommit = { skip -> vm.commitImport(skip) }) }
 }
 
+/** 四格工具：小窗 / 分屏（< 360dp）自动换成 2×2，不让文字挤成两行（第二十一轮） */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ToolGrid(content: @Composable FlowRowScope.() -> Unit) {
+    val cols = if (LocalConfiguration.current.screenWidthDp < 360) 2 else 4
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp), maxItemsInEachRow = cols, content = content)
+}
+
 /** 设计稿 .tools 四格：金图标 + 12sp 文字的小卡。 */
 @Composable
 private fun ToolTile(label: String, icon: ImageVector, modifier: Modifier = Modifier, onClick: () -> Unit) {
@@ -507,10 +532,13 @@ private fun MaterialRow(
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     Row(
         // 卡内边距 14 + 4 = 横向 18（设计稿 .mat）
-        Modifier.fillMaxWidth().padding(horizontal = 4.dp).pointerInput(m.id) { detectTapGestures(onTap = { onClick() }, onLongPress = { onToggleSelect() }) },
+        // 手势点击对无障碍不可见（TalkBack 没有可点的「编辑」，uiautomator 也不把它算成可点节点）：补上语义动作并把标题/元信息并进同一个节点（第十六轮）
+        Modifier.fillMaxWidth().padding(horizontal = 4.dp)
+            .semantics(mergeDescendants = true) { role = Role.Button; onClick(label = "编辑素材") { onClick(); true }; onLongClick(label = "多选") { onToggleSelect(); true } }
+            .pointerInput(m.id) { detectTapGestures(onTap = { onClick() }, onLongPress = { onToggleSelect() }) },
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (selectionMode) Checkbox(checked = selected, onCheckedChange = { onToggleSelect() })
+        if (selectionMode) Checkbox(checked = selected, onCheckedChange = { onToggleSelect() }, modifier = Modifier.semantics { contentDescription = "选中：" + m.title })
         Column(Modifier.weight(1f)) {
             Text(m.title, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
             // 元信息：「已驳回」「已屏蔽」标红
@@ -613,7 +641,7 @@ private fun ImportDialog(rows: List<ImportRow>, onCancel: () -> Unit, onCommit: 
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("精确重复 " + dup + " 条，近似重复 " + near + " 条", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(checked = skipDup, onCheckedChange = { skipDup = it }); Text("跳过与库内完全相同的条目") }
+                Row(Modifier.heightIn(min = 44.dp).toggleable(value = skipDup, role = Role.Checkbox, onValueChange = { skipDup = it }), verticalAlignment = Alignment.CenterVertically) { Checkbox(checked = skipDup, onCheckedChange = null); Text("跳过与库内完全相同的素材") }
                 LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false)) {
                     items(rows.take(200)) { r ->
                         Column(Modifier.padding(vertical = 4.dp)) {
@@ -639,6 +667,8 @@ internal fun AiTalkSheet(
 ) {
     var style by remember { mutableStateOf<String?>(null) }
     var count by remember { mutableStateOf(2) }
+    // 连点保护（第十六轮）：面板收起动画期间还能再点一下「开始」，同 tag 作业会被顶掉重排、白发一次请求
+    var fired by remember { mutableStateOf(false) }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Text(title, style = YsCardTitleStyle())
@@ -655,7 +685,7 @@ internal fun AiTalkSheet(
             Text(if (autoReview) "写好的直接入库" else "写好的先进「未审核」，确认后才播", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 YsSecondaryButton("取消", onDismiss, modifier = Modifier.weight(1f), fill = true)
-                YsPrimaryButton(if (busy) "正在写…" else "开始", { onStart(if (showCount) count else 1, style) }, enabled = !busy, modifier = Modifier.weight(1f))
+                YsPrimaryButton(if (busy) "正在写…" else "开始", { if (!fired) { fired = true; onStart(if (showCount) count else 1, style) } }, enabled = !busy, modifier = Modifier.weight(1f))
             }
         }
     }

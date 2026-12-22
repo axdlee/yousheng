@@ -2,6 +2,12 @@ package com.yousheng.live.engine.ai
 
 import com.yousheng.live.core.model.AiCallLog
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
@@ -110,6 +116,8 @@ class UrlHttpTransport : HttpTransport {
  * - 每次调用回传 AiCallLog（只含 tokens 与脱敏错误），由调用方落库做每日预算。
  */
 class LlmClient(private val transport: HttpTransport = UrlHttpTransport(), private val backoffBaseMs: Long = 1000L) {
+    /** 还在飞的请求放这里：不随调用方协程取消而等待，调用方可以先收尾（第十九轮） */
+    private val orphanScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val json = Json { ignoreUnknownKeys = true }
 
     /** 今日已用 token 查询：AppGraph 启动时接到 AiCallLogDao.tokensSince；JVM 单测不设置 = 不设预算闸门。 */
@@ -165,6 +173,8 @@ class LlmClient(private val transport: HttpTransport = UrlHttpTransport(), priva
         maxOutputTokens: Int? = null,
         onCall: (AiCallLog) -> Unit = {},
     ): LlmReply = withContext(Dispatchers.IO) {
+        // 调用方被取消（通知栏「全部取消」）时 await 立刻返回，还在飞的请求在后台等它自己结束、结果丢弃
+        val caller = coroutineContext[Job]
         // 轻量模型（AI 设置可选）：只接短任务（选题/栏目规则/档案整理等）；节目稿生成、改写等重任务始终用主模型
         var useModel = model?.takeIf { it.isNotBlank() }
             ?: if (purpose in LIGHT_PURPOSES && config.lightModel.isNotBlank()) config.lightModel else config.model
@@ -174,15 +184,17 @@ class LlmClient(private val transport: HttpTransport = UrlHttpTransport(), priva
         var failure: LlmException? = null
         while (reply == null && failure == null) {
             attempt++
+            ensureActive()
             val t0 = System.currentTimeMillis()
             try {
-                val r = request(config, messages, useModel, t0, maxTokens)
+                val r = requestAwait(config, messages, useModel, t0, maxTokens, caller)
                 onCall(AiCallLog(at = System.currentTimeMillis(), model = useModel, purpose = purpose, promptTokens = r.promptTokens, completionTokens = r.completionTokens, latencyMs = r.latencyMs, ok = true))
                 AiLog.log("$purpose ok model=$useModel ${r.latencyMs}ms in=${r.promptTokens} out=${r.completionTokens} attempt=$attempt")
                 reply = r
             } catch (e: LlmException) {
                 onCall(AiCallLog(at = System.currentTimeMillis(), model = useModel, purpose = purpose, promptTokens = 0, completionTokens = 0, latencyMs = System.currentTimeMillis() - t0, ok = false, error = redact(e.message)))
                 AiLog.log("$purpose fail model=$useModel ${redact(e.message)} attempt=$attempt retryable=${e.retryable}")
+                ensureActive() // 取消造成的中断不是网络故障，不要再退避重试
                 if (!e.retryable) { failure = e; break }
                 // 被 max_tokens 截断（GLM 思考把额度用完、正文为空）：放大上限再试，而不是原样重跑三次
                 if (e.truncated && maxTokens < 32_000) maxTokens = (maxTokens * 2).coerceAtMost(32_000)
@@ -252,7 +264,13 @@ class LlmClient(private val transport: HttpTransport = UrlHttpTransport(), priva
         return h
     }
 
-    private fun request(config: LlmConfig, messages: List<Pair<String, String>>, model: String, t0: Long, maxTokens: Int): LlmReply {
+    /** 阻塞请求放进无结构作用的协程：调用方被取消时这里立刻抛 CancellationException，请求线程自己跑完就退出 */
+    private suspend fun requestAwait(config: LlmConfig, messages: List<Pair<String, String>>, model: String, t0: Long, maxTokens: Int, caller: Job?): LlmReply {
+        val orphan = orphanScope.async { runCatching { request(config, messages, model, t0, maxTokens) { caller?.isCancelled == true } } }
+        return try { orphan.await().getOrThrow() } catch (e: CancellationException) { orphan.cancel(); throw e }
+    }
+
+    private fun request(config: LlmConfig, messages: List<Pair<String, String>>, model: String, t0: Long, maxTokens: Int, cancelled: () -> Boolean = { false }): LlmReply {
         val headers = authHeaders(config)
         headers.putAll(config.headers)
         val body = when (config.protocol) {
@@ -265,7 +283,11 @@ class LlmClient(private val transport: HttpTransport = UrlHttpTransport(), priva
         val acc = StreamAccumulator(config.protocol, model, t0, maxTokens)
         val resp = try {
             // 第八轮审计：AI 设置的「超时」现在是两段数据之间的最长等待（30–300 s）；连接超时取它和 20 s 的较小值
-            transport.postStream(config.endpoint(), headers, body, minOf(CONNECT_TIMEOUT_MS, config.timeoutSec * 1000), stallMsFor(config)) { line -> acc.onLine(line) }
+            transport.postStream(config.endpoint(), headers, body, minOf(CONNECT_TIMEOUT_MS, config.timeoutSec * 1000), stallMsFor(config)) { line ->
+                // 流式读到一半调用方取消了：主动断开，不用等服务端把剩下的字发完
+                if (cancelled()) throw IOException("已取消")
+                acc.onLine(line)
+            }
         } catch (e: IOException) {
             if (isCleartextBlocked(e)) throw LlmException(CLEARTEXT_HINT, retryable = false)
             throw LlmException("网络错误：" + redact(e.message) + (if (acc.started) "（已收到 " + acc.chars + " 字后中断）" else ""), retryable = true)

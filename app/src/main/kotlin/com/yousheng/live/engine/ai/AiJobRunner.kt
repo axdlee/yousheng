@@ -3,6 +3,7 @@ package com.yousheng.live.engine.ai
 import com.yousheng.live.core.data.AppGraph
 import com.yousheng.live.feature.ai.AiJobService
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -52,8 +53,11 @@ object AiJobRunner {
                     jobs.remove(tag, current)
                     _tasks.value = _tasks.value.filterNot { it.tag == tag }
                     val tasksNow = _tasks.value
+                    // 用户取消有两种收尾：块抛 CancellationException，或 job 已被 cancel 但在飞的请求跑完后导演按「已取消」正常返回。
+                    // 两种都不能弹「AI 任务完成」（第十九轮实测：取消 3 秒后请求返回，通知栏反而多了「完成」）
+                    val wasCancelled = cancelledByUser || !isActive
                     if (tasksNow.isEmpty()) {
-                        if (cancelledByUser) AiJobService.stop(AppGraph.appCtx) else AiJobService.finish(AppGraph.appCtx)
+                        if (wasCancelled) AiJobService.stop(AppGraph.appCtx) else AiJobService.finish(AppGraph.appCtx)
                     } else AiJobService.refresh(AppGraph.appCtx)
                 } else {
                     AiJobService.refresh(AppGraph.appCtx)
@@ -69,12 +73,15 @@ object AiJobRunner {
         scope.launch { cancelAllAndWait() }
     }
 
-    /** 数据清理/恢复前使用：等待正在运行的协程退出，再停止前台服务，避免旧结果写回新数据。 */
+    /**
+     * 等正在运行的协程退出前，先把作业行标成已取消、撤掉通知、停掉前台服务：在飞的 HTTP 要跑到返回才退出（可能几十秒），
+     * 通知不能陪它等（第十九轮实测「全部取消」后通知一直挂着）。数据清理/恢复前也用它，旧结果不会写回新数据。
+     */
     suspend fun cancelAllAndWait() {
         val snapshot = jobs.values.toList()
         snapshot.forEach { it.job.cancel() }
-        snapshot.forEach { runCatching { it.job.join() } }
         runCatching { AppGraph.director.cancelAllActive("已取消") }
         AiJobService.stop(AppGraph.appCtx)
+        snapshot.forEach { runCatching { it.job.join() } }
     }
 }

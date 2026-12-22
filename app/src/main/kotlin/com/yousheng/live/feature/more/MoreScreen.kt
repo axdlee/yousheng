@@ -19,6 +19,8 @@ import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Face
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
@@ -77,7 +79,7 @@ fun MoreScreen(
                 Entry(Icons.Outlined.RecordVoiceOver, "音色管理", onOpenVoices),
                 Entry(Icons.Outlined.SettingsVoice, "语音控制", onOpenVoiceSettings),
                 Entry(Icons.Outlined.Tune, "智能偏好", onOpenPreference),
-                Entry(Icons.Outlined.SmartToy, "遥控", onOpenRemote),
+                Entry(Icons.Outlined.SmartToy, "遥控配对", onOpenRemote),
             ))
             YsSectionLabel("设置")
             TileGrid(listOfNotNull(
@@ -95,8 +97,10 @@ fun MoreScreen(
 /** 两列格子：每行两格等宽，奇数时最后一格独占半行 */
 @Composable
 private fun TileGrid(entries: List<Entry>) {
+    // 窄屏或大字号（等效宽度 < 380dp）改单列：两列时每格文字只有 90dp，「主播知识库」会折成「主播知识/库」
+    val cols = if (LocalConfiguration.current.screenWidthDp / LocalDensity.current.fontScale < 380f) 1 else 2
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        entries.chunked(2).forEach { pair ->
+        entries.chunked(cols).forEach { pair ->
             Row(Modifier, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 // 落单的最后一格占满整行，比留半行空位更整齐
                 pair.forEach { e -> YsEntryTile(e.icon, e.label, e.open, Modifier.weight(1f)) }

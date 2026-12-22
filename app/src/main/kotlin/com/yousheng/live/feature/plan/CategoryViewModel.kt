@@ -1,8 +1,11 @@
 package com.yousheng.live.feature.plan
 
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
+import com.yousheng.live.core.data.EditorDraft
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.yousheng.live.core.data.AppGraph
 import com.yousheng.live.core.model.Category
@@ -21,7 +24,23 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 /** 栏目管理（PRD「用户可自定义栏目」+「每个分类可定义…」）：列表 / 编辑 / AI 补全规则。 */
-class CategoryViewModel : ViewModel() {
+/** 编辑页草稿（第二十轮）：13 个输入框 + 是否内置，按 Form 的字段顺序存 */
+@kotlinx.serialization.Serializable
+internal data class FormDraft(val id: String?, val fields: List<String>, val builtin: Boolean) {
+    fun form(): CategoryViewModel.Form {
+        val f = fields + List((13 - fields.size).coerceAtLeast(0)) { "" }
+        return CategoryViewModel.Form(id, f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7], f[8], f[9], f[10], f[11], f[12], builtin)
+    }
+
+    companion object {
+        fun of(id: String?, f: CategoryViewModel.Form) = FormDraft(
+            id, listOf(f.name, f.description, f.cooldownDays, f.purpose, f.defaultLength, f.tone, f.pace, f.voiceHint, f.musicHint, f.originalRatio, f.factRule, f.forbidden, f.example), f.builtin,
+        )
+    }
+}
+
+class CategoryViewModel(private val savedState: SavedStateHandle? = null) : ViewModel() {
+
     private val dao = AppGraph.db.categoryDao()
     val categories: StateFlow<List<Category>> = dao.observeAll().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val aiConfigured = MutableStateFlow(false)
@@ -64,15 +83,23 @@ class CategoryViewModel : ViewModel() {
     /** 编辑页的表单缓存：旋转/重建页面时从 VM 取回，13 个字段不丢（第六轮审计） */
     private var formCache: Pair<String?, Form>? = null
     fun cachedForm(id: String?): Form? = formCache?.takeIf { it.first == id }?.second
-    fun rememberForm(id: String?, f: Form) { formCache = id to f }
+        ?: EditorDraft.decode<FormDraft>(savedState?.get<String>(EditorDraft.KEY))?.takeIf { it.id == id }?.form()
+    fun rememberForm(id: String?, f: Form) { formCache = id to f; savedState?.set(EditorDraft.KEY, EditorDraft.encode(FormDraft.of(id, f))) }
     /** 打开时从库里读到的那份：页面用它判断「有没有改过」，旋转后仍以它为准 */
     private var initialCache: Pair<String?, Form>? = null
     fun initialForm(id: String?): Form? = initialCache?.takeIf { it.first == id }?.second
 
     suspend fun load(id: String?): Form {
+        // 库里那一份总是要读：页面靠 initialForm 判断「改没改过」，进程重建后命中草稿时也不能漏（第二十轮审查）
+        val db = id?.let { dao.byId(it) }?.let { c ->
+            Form(c.id, c.name, c.description, c.cooldownDays.toString(), c.purpose, c.defaultLength, c.tone, c.pace, c.voiceHint, c.musicHint, c.originalRatio, c.factRule, c.forbidden, c.example, c.builtin)
+        }
+        if (db != null) initialCache = id to db
         cachedForm(id)?.let { return it }
-        val c = id?.let { dao.byId(it) } ?: run { Form(id, "", "", "7", "", "", "", "", "", "", "", "", "", "", false).also { rememberForm(id, it); initialCache = id to it }; return cachedForm(id)!! }
-        return Form(c.id, c.name, c.description, c.cooldownDays.toString(), c.purpose, c.defaultLength, c.tone, c.pace, c.voiceHint, c.musicHint, c.originalRatio, c.factRule, c.forbidden, c.example, c.builtin).also { rememberForm(id, it); initialCache = id to it }
+        val c = db ?: Form(id, "", "", "7", "", "", "", "", "", "", "", "", "", "", false)
+        rememberForm(id, c)
+        if (db == null) initialCache = id to c
+        return c
     }
 
     /** 返回 true 表示哪些字段已有值（编辑页用「AI 补全规则」时只填空着的） */
@@ -92,6 +119,7 @@ class CategoryViewModel : ViewModel() {
         )
         _message.emit("已保存栏目「" + name + "」")
         com.yousheng.live.engine.command.LocalCommandParser.loadLexicon(AppGraph.db)
+        savedState?.remove<String>(EditorDraft.KEY)
         onDone()
     }
 
@@ -119,11 +147,11 @@ class CategoryViewModel : ViewModel() {
     fun preSynth(c: Category, force: Boolean = false) = viewModelScope.launch {
         val ids = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { AppGraph.db.materialDao().byCategory(c.id).map { it.id } }
         if (ids.isEmpty()) { _message.emit("「" + c.name + "」还没有可播的素材：先让 AI 写几条或导入"); return@launch }
-        val r = com.yousheng.live.feature.playback.PlaybackLink.send(
+        com.yousheng.live.feature.playback.PlaybackLink.send(
             AppGraph.appCtx,
             com.yousheng.live.engine.command.Command(com.yousheng.live.core.model.CommandAction.PRE_SYNTH, com.yousheng.live.core.model.CommandSource.UI, com.yousheng.live.core.model.ApplyMode.NOW, mapOf("ids" to ids.joinToString(","), "force" to force.toString())),
         )
-        _message.emit("「" + c.name + "」" + r.message)
+        // 回执由根级 snackbar 统一提示，页面不再重复一次
     }
 
     /**
@@ -154,6 +182,7 @@ class CategoryViewModel : ViewModel() {
 
     /** AI 补全：只覆盖当前为空的规则字段，用户确认后仍需点保存 */
     fun aiFill(form: Form, onFilled: (Form) -> Unit) = viewModelScope.launch {
+        if (busy.value) return@launch   // 连点保护：第十六轮审查
         val cfg = AppGraph.settings.llmConfig()
         android.util.Log.i("YS/AI", "category_rule start name=" + form.name + " configured=" + cfg.isConfigured)
         if (!cfg.isConfigured) { AiMissingPrompt.show(); return@launch }
@@ -202,6 +231,6 @@ class CategoryViewModel : ViewModel() {
     fun dismissSuggestions() { suggestions.value = emptyList() }
 
     companion object {
-        fun factory() = viewModelFactory { initializer { CategoryViewModel() } }
+        fun factory() = viewModelFactory { initializer { CategoryViewModel(createSavedStateHandle()) } }
     }
 }

@@ -30,6 +30,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -39,6 +41,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -144,7 +147,7 @@ fun StudioScreen(
                     InField("主题（如：选材的经验）") { YsField(value = theme, onValueChange = { theme = it }, placeholder = "") }
                     InField("目标 / 想表达什么（可选）") { YsField(value = goal, onValueChange = { goal = it }, placeholder = "") }
                     InField("风格（如：聊天感、温暖）") { YsField(value = style, onValueChange = { style = it }, placeholder = "") }
-                    InField("条数", Modifier.width(140.dp)) { YsField(value = count, onValueChange = { count = it.filter(Char::isDigit).take(2) }, placeholder = "") }
+                    InField("条数", Modifier.width(140.dp)) { YsField(value = count, onValueChange = { count = it.filter(Char::isDigit).take(2) }, placeholder = "", keyboardType = KeyboardType.Number) }
                     YsSwitchRow("生成后自动入库", help = "默认开：写好的直接入库可播；关掉则进「待审核」，确认后才播", checked = autoReview, onChange = { on -> vm.setAutoReview(on) })
                     YsPrimaryButton(if (busy) "生成中…" else "开始生成", {
                         vm.generate(StudioViewModel.Form(GenerationMode.valueOf(mode), categoryId, theme, goal, count.toIntOrNull()?.coerceIn(1, 20) ?: 3, style))
@@ -312,7 +315,7 @@ private fun JobRow(j: GenerationJob, onCancel: () -> Unit, onRetry: () -> Unit, 
 @Composable
 private fun UnreviewedRow(m: Material, categoryName: String, checked: Boolean, onCheck: (Boolean) -> Unit, onPlay: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Checkbox(checked = checked, onCheckedChange = onCheck)
+        Checkbox(checked = checked, onCheckedChange = onCheck, modifier = Modifier.semantics { contentDescription = "选中：" + m.title })
         Column(Modifier.weight(1f).clickableNoRipple(onPlay).padding(start = 4.dp)) {
             Text(m.title, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(categoryName + " · 文本 " + (m.speechText ?: m.displayText ?: "").length + " 字", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp))

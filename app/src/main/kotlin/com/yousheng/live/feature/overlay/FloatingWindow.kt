@@ -221,12 +221,21 @@ private var pttPressed = false
     private fun toggleExpand() { if (expanded) collapse() else ballParams?.let { expand(ball!!.context, it.x, it.y) } }
 
     /** 回到 App（首页指令框就在首屏）：浮窗做不了的事（打字、选音色、看方案）都从这里走 */
+/** 直接打开「语音控制」页（麦克风权限申请入口），打不开就退到普通启动 */
+private fun openVoiceSettings(context: Context) {
+    runCatching {
+        context.packageManager.getLaunchIntentForPackage(context.packageName)?.putExtra("openRoute", "voice-settings")
+            ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)?.let { context.startActivity(it) }
+    }.onFailure { openApp(context) }
+}
+
 private fun openApp(context: Context) {
     runCatching { context.packageManager.getLaunchIntentForPackage(context.packageName)?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)?.let { context.startActivity(it) } }
 }
 
 private fun text(context: Context, sizeSp: Float, color: Int, serif: Boolean = false, maxLines: Int = 2) = TextView(context).apply {
         setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp); setTextColor(color); this.maxLines = maxLines
+        ellipsize = android.text.TextUtils.TruncateAt.END   // 超长标题截成两行时带省略号，不是硬切（第二十轮）
         if (serif) typeface = ResourcesCompat.getFont(context, R.font.ys_serif) ?: Typeface.SERIF
     }
 
@@ -368,7 +377,11 @@ private fun text(context: Context, sizeSp: Float, color: Int, serif: Boolean = f
         p.addView(pttBox, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(10) })
 
         // 最近一条命令结果
-        msgText = text(context, 12f, GOLD, maxLines = 3).apply { minHeight = dp(18) }
+        msgText = text(context, 12f, GOLD, maxLines = 3).apply {
+            minHeight = dp(18)
+            // 「需要麦克风权限」这句点一下直达语音控制页（申请入口在那里），不必自己找（第十九轮）
+            setOnClickListener { if (text?.toString()?.startsWith("需要麦克风权限") == true) openVoiceSettings(it.context) }
+        }
         p.addView(msgText)
 
         val params = overlayParams(x.coerceIn(dp(12), metrics.widthPixels - width - dp(12)), y.coerceIn(dp(4), metrics.heightPixels / 2), width, ViewGroup.LayoutParams.WRAP_CONTENT)

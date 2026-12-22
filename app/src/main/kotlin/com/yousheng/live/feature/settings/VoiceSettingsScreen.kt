@@ -80,6 +80,10 @@ import com.yousheng.live.ui.components.YsField
 import com.yousheng.live.ui.components.YsPill
 import com.yousheng.live.ui.components.YsPrimaryButton
 import com.yousheng.live.ui.components.YsScaffold
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalDensity
 import com.yousheng.live.ui.components.YsScrollColumn
 import com.yousheng.live.ui.components.YsSecondaryButton
 import com.yousheng.live.ui.components.YsRow
@@ -143,7 +147,7 @@ class VoiceSettingsViewModel(private val settings: SettingsRepository) : ViewMod
                 mp.setDataSource(f.absolutePath); mp.prepare()
                 mp.setOnCompletionListener { it.release() }
                 mp.start()
-                "成功：" + cfg.model + " · " + cfg.voice + " · " + res.durationMs + " ms 音频 / " + res.wallMs + " ms 耗时 · RTF " + "%.2f".format(res.rtf)
+                "成功：" + cfg.model + " · " + cfg.voice + " · " + res.durationMs + " ms 音频 / " + res.wallMs + " ms 耗时 · 实时率 RTF " + "%.2f".format(res.rtf)
             }.getOrElse { ProbeLog.add("CloudTTS", "试听失败 " + it.message); "失败：" + it.message }
         }
     }
@@ -268,7 +272,7 @@ class VoiceSettingsViewModel(private val settings: SettingsRepository) : ViewMod
 /** 语音控制 / 浮窗设置（F-19 / F-20）：权限、按住说话开关与上限、录音能力检查、ASR 预加载、快捷命令。 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun VoiceSettingsScreen(onBack: () -> Unit, onOpenVoices: () -> Unit = {}, vm: VoiceSettingsViewModel = androidx.lifecycle.viewmodel.compose.viewModel(factory = VoiceSettingsViewModel.factory())) {
+fun VoiceSettingsScreen(onBack: () -> Unit, onOpenVoices: () -> Unit = {}, focusMic: Boolean = false, vm: VoiceSettingsViewModel = androidx.lifecycle.viewmodel.compose.viewModel(factory = VoiceSettingsViewModel.factory())) {
     val context = LocalContext.current
     val ptt by vm.ptt.collectAsState()
     val asrLoaded by vm.asrLoaded.collectAsState()
@@ -288,7 +292,15 @@ fun VoiceSettingsScreen(onBack: () -> Unit, onOpenVoices: () -> Unit = {}, vm: V
         // 授权回来直接把浮窗亮出来，省得再点一次
         if (overlayOk && !FloatingWindow.shown.value) FloatingWindow.show(context)
     }
-    val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { micOk = it }
+    // 固定拒绝时系统不弹窗：改引到应用信息页（第十九轮）
+    val askMic = com.yousheng.live.ui.components.rememberPermissionRequest(Manifest.permission.RECORD_AUDIO, "麦克风") { g, _ -> micOk = g }
+    // 从浮窗「需要麦克风权限」直达时，直接滚到麦克风权限那一段并停在页首（页很长，申请入口在下半页；BringIntoView 只会贴到底边，所以自己记标签位置再滚）
+    val scroll = rememberScrollState()
+    var micLabelY by remember { mutableStateOf(0f) }
+    val density = LocalDensity.current
+    LaunchedEffect(focusMic) {
+        if (focusMic) { kotlinx.coroutines.delay(250); if (micLabelY > 0f) scroll.animateScrollTo((micLabelY - with(density) { 10.dp.toPx() }).toInt().coerceAtLeast(0)) }
+    }
     LaunchedEffect(Unit) { vm.asrLoaded.value = AppGraph.asrLoaded() }
     val cs = MaterialTheme.colorScheme
     val cloud by vm.cloud.collectAsState()
@@ -305,13 +317,13 @@ fun VoiceSettingsScreen(onBack: () -> Unit, onOpenVoices: () -> Unit = {}, vm: V
         val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let { vm.importModel(context.applicationContext, it, null) } }
         val modelTick2 by vm.modelTick.collectAsState()
         val bundle2 by com.yousheng.live.engine.model.BundledModels.progress.collectAsState()
-        YsScrollColumn(padding) {
+        YsScrollColumn(padding, scrollState = scroll) {
             YsSectionLabel("播讲引擎", help = "「自动」跟随所选音色：选了云端音色先云端（音质好、延迟低）、选了本地克隆先本地；没选固定音色时云端优先。没配 Key、云端失败或选「只用本地」时由本地 ZipVoice / Matcha / MOSS / Suxin 兜底（零样本克隆音色来自导入的参考音频 + 参考文本，离线可用）；全部不可用时底乐垫场。")
             YsCard {
                 Text("引擎选择", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("auto" to "自动（云端优先）", "zipvoice" to "只用本地 ZipVoice", "suxin-light" to "只用本地 Suxin-Light（中文优先，英文较弱）", "matcha-baker" to "只用本地 Matcha-Baker（固定中文女声）", com.yousheng.live.engine.tts.moss.MossTtsEngine.ID to "只用本地 MOSS-TTS-Nano（18 个内置音色）", "cloud" to "只用云端").forEach { (k, label) ->
-                        YsPill(text = label, selected = settings.ttsEngine == k, onClick = { vm.setTtsEngine(k) })
+                        YsPill(text = label, selected = settings.ttsEngine == k, onClick = { vm.setTtsEngine(k) }, fit = com.yousheng.live.ui.components.YsPillFit.Wrap)
                     }
                 }
                 YsRow(
@@ -413,9 +425,9 @@ fun VoiceSettingsScreen(onBack: () -> Unit, onOpenVoices: () -> Unit = {}, vm: V
                     if (overlayOk) FloatingWindow.toggle(context) else overlayLauncher.launch(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + context.packageName)))
                 })
             }
-            YsSectionLabel("麦克风权限")
+            YsSectionLabel("麦克风权限", modifier = Modifier.onGloballyPositioned { micLabelY = it.positionInParent().y })
             YsCard {
-                StatusRow(if (micOk) "已授权" else "未授权", micOk, action = if (!micOk) ({ TextAction("去授权", { micLauncher.launch(Manifest.permission.RECORD_AUDIO) }) }) else null)
+                StatusRow(if (micOk) "已授权" else "未授权", micOk, action = if (!micOk) ({ TextAction("去授权", { askMic() }) }) else null)
                 Column(Modifier.fillMaxWidth()) {
                     YsSwitchRow("按住说话", help = "不会抢直播 App 的麦克风；直播 App 占麦时系统会静音本应用的录音，浮窗会提示「直播占麦中」，此时用按钮 / 通知操作。关闭后浮窗不显示说话条", checked = ptt.enabled, onChange = { vm.setEnabled(it) })
                     Hairline()
@@ -629,7 +641,7 @@ private fun PolyphoneCard(vm: VoiceSettingsViewModel, settings: com.yousheng.liv
         Hairline()
         Text("试听一句（主音色，走正式合成链路）", style = MaterialTheme.typography.titleSmall, color = cs.onSurface)
         YsField(sentence, onValueChange = { sentence = it }, placeholder = "输入一句话", modifier = Modifier.fillMaxWidth(), singleLine = false, maxLines = 3)
-        Text(if (processed != sentence) "送 TTS：" + processed else "这句话没有需要替换的地方", style = MaterialTheme.typography.bodySmall, color = if (processed != sentence) cs.primary else cs.onSurfaceVariant)
+        Text(if (processed != sentence) "实际朗读：" + processed else "这句话没有需要替换的地方", style = MaterialTheme.typography.bodySmall, color = if (processed != sentence) cs.primary else cs.onSurfaceVariant)
         Spacer(Modifier.height(4.dp))
         YsSecondaryButton("试听", onClick = { vm.previewPoly(context, sentence) }, enabled = sentence.isNotBlank())
         if (msg.isNotBlank()) Text(msg, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)

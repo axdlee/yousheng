@@ -29,6 +29,8 @@ def adb(serial, *args, text=True, timeout=60):
 def dump(serial):
     # 先删旧文件：dump 失败时 cat 会读到上一页的残留，导致静默点错
     for _ in range(6):
+        # 连续 dump 时上一个 uiautomator 实例还没注销，新的会报「already registered」崩掉：先清掉残留实例再等一下
+        adb(serial, "shell", "pkill", "-f", "[c]ommands.uiautomator"); time.sleep(0.6)
         adb(serial, "shell", "rm", "-f", "/sdcard/walk.xml")
         adb(serial, "shell", "uiautomator", "dump", "/sdcard/walk.xml")
         xml = adb(serial, "exec-out", "cat", "/sdcard/walk.xml")
@@ -36,6 +38,15 @@ def dump(serial):
             return xml
         time.sleep(1)
     return ""
+
+def screen(serial):
+    # wm size 只给自然方向（横屏也是 1080x2400）；dumpsys window displays 的 cur=WxH 才是当前方向的像素尺寸
+    out = adb(serial, "shell", "dumpsys", "window", "displays")
+    m = re.search(r"\bcur=(\d+)x(\d+)", out)
+    if m: return (int(m.group(1)), int(m.group(2)))
+    out = adb(serial, "shell", "wm", "size").strip().splitlines()[-1]
+    m = re.search(r"(\d+)x(\d+)", out)
+    return (int(m.group(1)), int(m.group(2))) if m else (1080, 2400)
 
 def focused(serial, pkg):
     for _ in range(12):
@@ -114,6 +125,21 @@ def main():
                         break
                     time.sleep(1.5)
                 if not n:
+                    # 大字号 / 窄屏下入口可能要滚动才看得到：先往下找 3 屏，再回到顶部找 4 屏（第十四轮 360dp + 1.3× 走查）
+                    def seek(y0, y1, times):
+                        # 滚动后要等惯性停稳再找；找到后再确认一次坐标没变，否则点在滑动中的条目上会被当成「停住列表」
+                        for _ in range(times):
+                            adb(a.serial, "shell", "input", "swipe", "540", y0, "540", y1, "300"); time.sleep(1.5)
+                            m = find(nodes(dump(a.serial)), arg, last=(cmd == "taplast"))
+                            if m:
+                                time.sleep(0.6)
+                                m2 = find(nodes(dump(a.serial)), arg, last=(cmd == "taplast"))
+                                return m2 or m
+                        return None
+                    n = seek("1800", "600", 3) or seek("600", "1800", 4)
+                    if n:
+                        log.append("ok    seek " + arg)
+                if not n:
                     # tapopt：可选入口（如 release 包没有的 debug 探针页），找不到只记 skip，不算失败
                     if cmd == "tapopt":
                         opt_opened[0] = False; log.append("skip  tapopt " + arg); return
@@ -138,11 +164,20 @@ def main():
                 # 向当前聚焦的输入框打字（仅 ASCII；空格写 %s）。模拟器需先 ime disable Gboard，否则促销层会吞掉输入
                 adb(a.serial, "shell", "input", "text", arg); time.sleep(0.6); log.append("ok    type " + arg)
             elif cmd == "scroll":
-                adb(a.serial, "shell", "input", "swipe", "540", "1800", "540", "600", "300"); time.sleep(0.7); log.append("ok    scroll")
+                # 按真实分辨率算起止点（横屏 2400×1080 时固定竖屏坐标会划到屏外，等于没滚）
+                sw, sh = screen(a.serial)
+                adb(a.serial, "shell", "input", "swipe", str(sw // 2), str(int(sh * 0.75)), str(sw // 2), str(int(sh * 0.25)), "300"); time.sleep(0.7); log.append("ok    scroll")
             elif cmd == "swipe":
                 p = arg.split(","); adb(a.serial, "shell", "input", "swipe", *p[:4], p[4] if len(p) > 4 else "300"); time.sleep(0.7); log.append("ok    swipe " + arg)
             elif cmd == "wait":
                 time.sleep(int(arg) / 1000.0); log.append("ok    wait " + arg)
+            elif cmd == "dump":
+                # 落一份 uiautomator XML 供 tools/testing/touch-audit.py 量触控尺寸（页面停稳后再落）
+                xml = dump(a.serial)
+                with open(os.path.join(a.out, arg + ".xml"), "w", encoding="utf-8") as f:
+                    f.write(xml)
+                log.append(("ok    dump " if xml else "FAIL  dump ") + arg)
+                if not xml: fails += 1
             elif cmd == "shot":
                 png = adb(a.serial, "exec-out", "screencap", "-p", text=False)
                 with open(os.path.join(a.out, arg + ".png"), "wb") as f:
@@ -170,7 +205,11 @@ def main():
         f.write("\n== logcat FATAL / E ==\n" + "\n".join(errs[-60:]) + "\n")
         f.write("\n== YS/ (tail) ==\n" + "\n".join(ys[-40:]) + "\n")
     print("\n".join(log))
-    print("fails=%d  fatal=%d  ys=%d" % (fails, sum(1 for l in errs if "FATAL" in l), len(ys)))
+    # fatal 只数本应用的崩溃：uiautomator 自己会反复报「UiAutomationService already registered」，那是测试工具的问题
+    lines = cat.splitlines(); own = 0
+    for i, l in enumerate(lines):
+        if "FATAL EXCEPTION" in l and any(("Process: " + a.pkg) in x for x in lines[i:i + 10]): own += 1
+    print("fails=%d  fatal=%d  ys=%d" % (fails, own, len(ys)))
     sys.exit(1 if fails else 0)
 
 if __name__ == "__main__":

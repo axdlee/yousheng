@@ -277,7 +277,8 @@ fun VoiceProfileScreen(onBack: () -> Unit, vm: VoiceProfileViewModel = viewModel
         EngineDialog(prefs.ttsEngine, onPick = { vm.setEngine(it); showEngine = false }, onDismiss = { showEngine = false })
     }
     if (showClone) {
-        CloneSheet(vm, cloudReady = cloudReady, onDismiss = { showClone = false }, onConfigureCloud = { showCloud = true })
+        // 收起面板时放弃进行中的录音，避免后台继续录满 12 秒后悄悄生成音色（第二十轮）
+        CloneSheet(vm, cloudReady = cloudReady, onDismiss = { vm.cancelRecord(); showClone = false }, onConfigureCloud = { showCloud = true })
     }
 
     // 统一测试句试听：不进入直播队列
@@ -364,7 +365,7 @@ internal fun EngineDialog(current: String, onPick: (String) -> Unit, onDismiss: 
 }
 
 /** 克隆音色：录 12 秒 / 选音频文件 → 本地 ZipVoice 零样本克隆，或直接上传到云端（CosyVoice2 / MOSS-TTSD 都支持克隆）；本地目标还能借云端预设的声音 */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun CloneSheet(vm: VoiceProfileViewModel, cloudReady: Boolean, onDismiss: () -> Unit, onConfigureCloud: () -> Unit = {}) {
     val context = LocalContext.current
@@ -376,7 +377,7 @@ private fun CloneSheet(vm: VoiceProfileViewModel, cloudReady: Boolean, onDismiss
     val rec by vm.recording.collectAsState()
     val cloning by vm.cloning.collectAsState()
     var micOk by remember { mutableStateOf(com.yousheng.live.feature.overlay.PttController.hasMicPermission(context)) }
-    val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { micOk = it }
+    val askMic = com.yousheng.live.ui.components.rememberPermissionRequest(android.Manifest.permission.RECORD_AUDIO, "麦克风") { g, _ -> micOk = g }
     val pickAudio = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) { if (target == null) vm.importVoice(uri, name, text) else vm.cloneToCloud(uri, name, text, target!!) }
     }
@@ -389,9 +390,10 @@ private fun CloneSheet(vm: VoiceProfileViewModel, cloudReady: Boolean, onDismiss
                 Text(if (target == null) "克隆本地音色" else "克隆到云端", style = YsCardTitleStyle(), modifier = Modifier.weight(1f))
                 YsHelpTip(if (target == null) "零样本克隆：给 3–12 秒清晰的中文单人语音 + 这段话一字不差的原文，就能用这个声音念任何内容。声音留在手机里，离线可用；本地模型对英文和轻声偏弱。" else "把参考音频上传到硅基流动账号，用云端模型合成：音质更好、不吃手机算力，但要联网、按量计费。建议 8–10 秒单人、无底噪；CosyVoice2 与 MOSS-TTSD 都能克隆。")
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // 360dp + 1.3× 时三枚芯片放不进一行，第三枚「MOSS-TTSD」曾被裁成一条竖边（第十四轮）
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 YsPill("本地 ZipVoice", target == null, { target = null }, enabled = !rec && !cloning)
-                vm.cloudCloneModels.forEach { (m, label) -> YsPill(label, target == m, { target = m }, enabled = !rec && !cloning) }
+                vm.cloudCloneModels.forEach { (m, label) -> YsPill(label, target == m, { target = m }, enabled = !rec && !cloning, fit = com.yousheng.live.ui.components.YsPillFit.Keep) }
             }
             if (target != null && !cloudReady) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("云端 TTS 还没填 API Key", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, modifier = Modifier.weight(1f))
@@ -399,12 +401,13 @@ private fun CloneSheet(vm: VoiceProfileViewModel, cloudReady: Boolean, onDismiss
             }
             YsField(value = name, onValueChange = { name = it }, placeholder = "给这个声音起个名字，如：老周", label = "名字", modifier = Modifier.fillMaxWidth())
             YsField(value = text, onValueChange = { text = it }, placeholder = if (target == null) "音频里说的那句话，一字不差（当前模型不支持英文）" else "音频里说的那句话，一字不差", label = "参考文本", singleLine = false, maxLines = 3, modifier = Modifier.fillMaxWidth())
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                YsSecondaryButton(if (rec) (if (target == null) "停止并导入" else "停止并上传") else "录 12 秒", {
-                    if (!micOk) micLauncher.launch(android.Manifest.permission.RECORD_AUDIO) else vm.toggleRecord(name, text, target)
-                }, icon = Icons.Outlined.MicNone, enabled = (text.isNotBlank() || rec) && (target == null || cloudReady), modifier = Modifier.weight(1f))
-                YsSecondaryButton("选音频文件", { pickAudio.launch(arrayOf("audio/*")) }, icon = Icons.Outlined.RecordVoiceOver, enabled = text.isNotBlank() && !rec && (target == null || cloudReady), modifier = Modifier.weight(1f))
-            }
+            // 弹层里可用宽度更小：放不下就上下叠成整行（1.3× 360dp 曾省略成「选音频…」）
+            com.yousheng.live.ui.components.YsButtonRow(
+                left = { m -> YsSecondaryButton(if (rec) (if (target == null) "停止并导入" else "停止并上传") else "录 12 秒", {
+                    if (!micOk) askMic() else vm.toggleRecord(name, text, target)
+                }, icon = Icons.Outlined.MicNone, enabled = (text.isNotBlank() || rec) && (target == null || cloudReady), modifier = m, fill = true) },
+                right = { m -> YsSecondaryButton("选音频文件", { pickAudio.launch(arrayOf("audio/*")) }, icon = Icons.Outlined.RecordVoiceOver, enabled = text.isNotBlank() && !rec && (target == null || cloudReady), modifier = m, fill = true) },
+            )
             if (target == null) {
                 HorizontalDivider(color = LineSubtle)
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

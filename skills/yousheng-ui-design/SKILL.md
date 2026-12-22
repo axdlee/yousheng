@@ -189,8 +189,94 @@ description: 有声小筑（YouSheng）的 UI 设计规范与 Compose 实现约�
 
 ## 对话框按钮与大字号（第十二轮，2026-12-22）
 1. 对话框动作一律 `CTextAction(label, onClick, danger / color)`：危险动作 `danger = true`，次要「取消」`color = MaterialTheme.colorScheme.onSurfaceVariant`；不要再写裸 `TextButton`。
-2. 并排两个 YsSecondaryButton 的卡片用 `FlowRow(horizontalArrangement = spacedBy(10.dp), verticalArrangement = spacedBy(10.dp))` 并保留 `weight(1f)`：1.0× 同行各半，1.3× 放不下自动换行占满整行，不会截成「重置全部…」。
+2. 并排两个 YsSecondaryButton 的卡片用 `FlowRow(horizontalArrangement = spacedBy(10.dp), verticalArrangement = spacedBy(10.dp))`，按钮 `fill = false` + `Modifier.widthIn(min = 140.dp)`，不要给 weight：FlowRow 里带 weight 的子项仍被压成半行再省略（12-22 实测）；去掉 weight 后 1.0× 同行、1.3× 放不下整行换行，不会截成「重置全部…」。
 3. 页首帮助不要只放一个「?」：用 `YsSectionLabel("小节名", help = …)`，与其它页小节标题同款。
 4. 状态文字只出现一次：右侧已有「已就绪」就不在副标题再写一遍；名称与统计分两行（名称 onSurface，统计 bodySmall），大字号不拆词。
 5. 今日 token 等大数用 `TextNormalizer.tokens(n)`（43.6 万 / 1.2 亿 / 千分位），输入框里仍用裸数字。
 6. 时间范围同一天只写第二个时间；未结束的场次 PLAYING 叫「进行中」，暂停 / 接管叫「未结束」。
+
+## 可读性与输入效率（第十三轮，2026-12-22）
+1. 大卡（渐变底）上的次要文字用 HeroMuted `#E2DBCD`（最亮处 3.59 / 中段 5.22 / 深处 8.09）；新加文字色先按 WCAG 公式在渐变最亮 / 中段 / 最深三点各算一次，低于 4.5 不上。
+2. 数值输入一律给 `keyboardType`（整数 Number、小数 Decimal）；YsField 聚焦会自动转金描边，页面里不要再包一层。
+3. 密码 / 关键单行框给 `imeAction = Done` 并在 KeyboardActions 里 `clearFocus()`，让用户不滚屏就能看到「保存」；有「执行 / 发送」按钮的单行框（如首页指令栏）给 YsField `onSubmit`，回车即执行并收键盘，不要让用户再点按钮。
+4. 测输入体验前把模拟器 IME 切回 LatinIME（ADBKeyboard 没有数字键盘与 ✓ 键），测完切回 ADBKeyboard 方便 input text。
+
+## 窄屏与大字号（第十四轮，2026-12-23）
+1. 成对按钮（主 / 次、复制 / 生成、清理 / 重置）一律用 `YsButtonRow(left, right)`，不要手写 Row + weight：等效宽度不够时它自动上下叠成整行，不会出现「使用并…」。
+2. 胶囊文字可能长的（带括号说明的引擎名）用 `YsPill(fit = YsPillFit.Wrap)`；短但必须完整的（CosyVoice2 / MOSS-TTSD 这类目标芯片）用 `YsPillFit.Keep`，让 FlowRow 整枚换行而不是压扁。
+3. 两列网格（更多页 TileGrid）在等效宽度 = screenWidthDp / fontScale < 380dp 时改单列；每格文字宽度不足 100dp 就会出孤字。
+4. 列表右下有悬浮钮的页面，滚动容器底部留白 ≥ 96dp（YsScrollColumn bottomSpace / LazyColumn contentPadding.bottom）。
+5. 命令回执（PlaybackLink.results）只由 MainActivity 根级 snackbar 提示，页面 VM 不要再把 send 的回执 emit 一次。
+6. 胶囊容器不要用裸 Row：三枚以上放不下的用 FlowRow（Keep 芯片整枚换行）；弹层 / 卡片里的成对按钮同样用 YsButtonRow。7. YsRow 右侧状态字在等效宽度不足时自动移到副标题下，不要在页面里手改。8. 验收时除 1.0× 外，再跑 `wm density 480`（360dp）× 1.3×：python3 tools/testing/walk.py 同一脚本；首页底栏用 taplast=方案 / taplast=素材。
+
+## 触控目标与流畅度（第十五轮，2026-12-23）
+1. 可点击元素按最小边 44dp 验收：YsIconButton 48dp、TextAction heightIn 44、YsHelpTip 44、胶囊高 44；不要用裸 Icon + clickable（实际触控 = 图标尺寸）。
+2. 量化用 `python3 tools/testing/touch-audit.py <dump 目录> --density 420`（配 pages.walk 的 `dump=` 步骤）；uiautomator 的 bounds 是被祖先裁切后的可见 bounds，贴屏边 / 被列表视口裁掉的半截节点不算。
+3. 列表滚动基线用 `python3 tools/testing/jank.py emulator-5554 --label 页名`：p90 > 32ms 或 janky > 10% 再查；模拟器数字只做页面间比较。
+4. 横屏不是目标场景：只定向截图确认不崩、底栏在；不跑全页脚本（入口都要滚动查找，极慢）。
+
+## 状态反馈与操作防抖（第十六轮，2026-12-23）
+1. 调 AI 的入口函数第一行就查忙碌标志（`if (busy.value) return@launch`），不要等第一个挂起调用返回再置位：`llmConfig()` 这类挂起函数返回前按钮还是可点的。
+2. 按钮忙碌态要同时改文案（「编排中…」「AI 正在填…」「生成中…」）并 disabled，用户点完立刻看到变化；用 uiautomator 验证时 0.4 s 内旧文案应已消失。
+3. BottomSheet 里的「开始 / 生成」加一次性 `fired` 守卫：面板收起动画期间还能再点一次。
+4. 用手势（`pointerInput + detectTapGestures`）实现点击的容器必须补 `semantics`（onClick / onLongClick + role），否则 TalkBack 没有可点动作、触控审计也看不见。
+5. 离线反馈要有出路：错误文案走 `LlmClient.friendly`，含「网络错误」与原始原因，用户输入不清空。模拟器上断网要去掉 `adb reverse`（`svc wifi disable` 对 loopback 不生效）。
+6. 连点实测方法：mock LLM 设 `YS_MOCK_DELAY_MS=6000`，两次 `input tap` 间隔约 150 ms，数 mock 日志里的 POST 行。
+
+## 无障碍与键盘流转（第十七轮，2026-12-23）
+1. 可点击 / 可勾选节点必须自带 text 或 contentDescription（复选框用「必播：标题」「选中：标题」格式）。验收：走查脚本每页加 `dump=名`，再跑 `python3 tools/testing/a11y-audit.py <目录>`，no_name 必须为 0。
+2. 输入框的读屏名来自 YsField 的 label / placeholder，InField 包裹的字段自动带标签；uiautomator 里 EditText 自身 content-desc 为空、名称在子节点上，是 Compose 1.10 的节点结构，不是缺陷。
+3. 单行框键盘回车 = 下一项（最后一个收键盘），需要回车提交的传 onSubmit；多行框回车 = 换行。分隔符列表字段（顿号 / 逗号分隔再 split）必须 singleLine = true，否则回车 / TAB 会被解析吃掉、看起来像没反应。
+4. 对外文案不说 TTS / RTF 行话：用「播讲引擎」「实时率 RTF」；设置页语境的「云端 TTS」「今日 token」可留。入口名 = 页面标题（「遥控配对」）。
+5. TalkBack 朗读顺序只能在真机听；模拟器开 TalkBack 后 walk 会失效（settings delete secure enabled_accessibility_services 关掉）。
+
+## 副机遥控网页（第十八轮，2026-12-23）
+1. 遥控页是 `RemoteControlServer.kt` 里的 PAGE 常量（唯一不在 Compose 里的界面），配色 / 圆角 / 字体与 App 同一套深夜书斋：bg #0E0E10、surface #19191C、金 #C9A86A、字 #F2EFE9、次要 #A19C93、红 #D9635B；标题宋体栈，分组用金色竖条 h2。
+2. 触控 ≥ 44px：按钮最小 48px 高，下拉用 appearance:none 的 select 竖排 48px 并自绘箭头；输入框写 min-width:0（flex 行里 width:100% 会把同级按钮挤出屏幕）；禁 emoji 当图标，用内联 SVG 线稿（stroke 1.8–2、round）。
+3. 原始字符串约束：页面里不能出现 `$` 和三连引号（JS 用字符串拼接代替模板字符串）。
+4. 验收：`python3 tools/testing/remote-mock.py 18081 &` 后 `tools/testing/remote-shot.sh main 390 844 <前缀>` 与 `pair 360 800`，看 targets / under44 / overflow 三行；真实链路在模拟器「遥控配对」页开服务后 `adb emu redir add tcp:18765:8765` 再 curl。
+
+
+## 权限拒绝路径与系统界面闭环（第十九轮，2026-12-23）
+- 请求权限一律用 `YsPermissions.rememberPermissionRequest(permission, label)`，不要直接 `rememberLauncherForActivityResult`：系统「不再询问」时它会弹「需要「label」权限」对话框，「去设置」直达应用信息页；onResult 的 systemFixed=true 时页面不要再出 snackbar（会叠加）。
+- 按钮文案：首次「去授权」，固定拒绝后对话框里只放「取消 / 去设置」；说明文字要写出影响面（如「媒体卡片不受影响，只影响 AI 生成进度通知」）。
+- 浮窗 / 通知等 App 外入口发现问题时要能一键回到对应页面：深链 `am start … --es openRoute voice-settings`，页面参数 focusMic 控制滚到目标段（BringIntoViewRequester 只贴底边，用 onGloballyPositioned + animateScrollTo）。
+- 诊断页这类「状态 + 修复」行整行可点，修复入口走同一个权限组件。
+- 后台作业的「全部取消」必须在 1–2 s 内撤掉通知、停前台服务、收起页面胶囊：runner 先标记取消并 stop() 再 join；云端请求用 `LlmClient` 的可取消 await，不要在业务层再包一层阻塞等待。
+
+
+
+## 进程重建、系统返回与长文本（第二十轮，2026-12-23）
+- 编辑页的草稿不能只放 ViewModel：进程被系统回收再回来 VM 会重新从库加载，未保存的修改静默丢失。写法：VM 加 `savedState: SavedStateHandle? = null` 参数（factory 用 `createSavedStateHandle()`），字段一改就 `EditorDraft.encode` 进 savedState（key 按 id / 新建态区分），保存 / 撤销成功后 remove；打开时把草稿套在库记录上（`draft.applyTo(loaded)`），`original` 仍是库记录，这样 dirty 比对与「放弃未保存的修改？」照常工作。页内表单（主播设定）用 `rememberSaveable` 存 JSON，离开页面即放弃。
+- 弹层（ModalBottomSheet / Dialog）不要写在 LazyColumn 的 item 里：列表滚走后 item 被回收，状态置位了却没有组合，点了没反应。把弹层放到列表外的 Box 里，列表只负责把目标传出来。
+- 页内二级视图（复盘、多选态、筛选面板）要接管系统返回：`BackHandler(enabled = 有二级状态) { 先退一级 }`，与顶栏箭头行为一致；首次引导没有上一级时返回 = 退出，不要拦截。复现进程死亡不要用 always_finish_activities（对已退到后台的 Activity 无效），用 HOME + `am kill` + `am start`。
+- AI 等待态、浮层、悬浮条不得盖住主操作按钮：首页放进 HeroCard（标题与进度之间，`YsAiWorking` 可带 modifier），不要在导航栏上方悬浮；方案 / 素材 / 更多根页目前仍是底部悬浮（会盖 FAB 下半，待统一进页面骨架）。
+- 每个有约束的文本位都要有 `maxLines` + `ellipsize`（Compose 默认 Text 会省略，经典 View 的 TextView 要显式 `ellipsize = END`）；对外文案不说 TTS / RTF 这类行话（写「实际朗读的内容」）。
+- 点播（PLAY_MATERIALS）在待命 / 恢复暂停 / 播放中三种状态下都必须排第一：`startSession(planId, playFirst)` 在推进前登记插播，已有会话时登记成插播并立即恢复播放；不要依赖 advance 协程「稍后」检查插播队列。
+
+---
+
+## 小窗 / 分屏布局与等待条归位（第二十一轮，2026-12-23）
+- 根页页头只用 `YsBrandHeader`，动作按钮走它的 `actions` 槽（不要在外面另包 Row）：< 320dp 时它自动变两行——标题独占一行只与印章同行，动作 + 问候语第二行；标题文本本身要短（素材页窄时去掉条数，条数并进问候语）。
+- 小窗 / 分屏判定用 `LocalConfiguration.current.screenWidthDp / screenHeightDp`（Activity 的 Configuration 随自由窗口变化，最小 220×411dp）。悬浮钮用 `YsFab`（屏高 < 560dp 或宽 < 320dp 时自动变 56dp 圆钮）；固定多列的工具格用 `FlowRow`（maxItemsInEachRow 按宽度切 4 / 2 列）。
+- `YsRow` 有两档窄：原有 narrow（状态字下移）与 tight（(宽 − 188) / 字号 < 100：「?」挪到标题下、尾部箭头不画）。新行控件不要在标题旁再塞固定宽度元素。
+- AI 等待态不再悬浮：`YsScaffold` 的顶栏槽自带 `YsAiWorking`（有顶栏画顶栏下，根页画状态栏下），内容靠 `padding.calculateTopPadding()` 整体下移；新页面不要再自己画等待条，也不要回到 MainActivity 悬浮层。首页例外（HeroCard 内）。
+- 验证小窗：`adb shell settings put global enable_freeform_support 1` → `am start --windowingMode 5 -n …` → `am task resize <taskId> l t r b`（taskId 看 `dumpsys activity activities`）；uiautomator 在小窗里坐标就是屏幕坐标；测完 `am force-stop` + `enable_freeform_support 0`，再普通 `am start` 回全屏。
+
+---
+
+## 设计稿对照（第二十二轮，2026-12-23）
+- `design/*.html` 是 12-19 版：视觉语言（色板 / 宋体 / 卡片 / 胶囊 / 金主按钮 / 「?」）仍是实现依据，内容层已滞后——先看 `design/设计稿对照-2026-12-23.md` 的逐页表，不要拿旧稿直接对比。
+- 改某页版式：先把对应 HTML 更新到实现现状（补 12-19 后新增的卡片 / 入口 / 状态），再在新稿上改；ai-settings / voice-settings / materials 三页滞后最多，需要整页重画。
+- 对照方法可复现：Chrome 无头 `--headless=new --force-device-scale-factor=2 --window-size=411,914` 渲染 → 与同页走查截图（`tools/testing/walk.py` 的 shot）同高并排；证据放 docs/testing/evidence/<日期>/auditNN/。
+- 不可逆操作按钮用 `YsSecondaryButton(danger = true)`（红描边 + 红字，设计稿 data.html 的样式），普通次按钮不要带红。
+- 批量选择框读屏名写「选择：X」，状态由旁边的胶囊文字读出；不要把选择框叫成状态名。
+
+---
+
+## 直播中首页（第二十三轮，2026-12-23）
+- 开播后（phase 不是 IDLE / STOPPED）首屏是状态大卡，「开播前准备」卡排到状态卡之后；待命态准备卡仍在最前（它是下一步指引）。
+- 只有状态大卡读 positionMs；其他卡片拿 `snap.copy(positionMs = 0)`，内容不变就跳过重组；服务 ticker 1 s 一次。
+- 验收：播讲中首页 jank.py 掉帧应接近待命基线（模拟器 5% 左右；1 Hz 重组下 7–9% 可接受，真机另测）。
+
+---

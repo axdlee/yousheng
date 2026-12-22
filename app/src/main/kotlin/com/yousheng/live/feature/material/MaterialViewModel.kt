@@ -12,6 +12,9 @@ import com.yousheng.live.engine.ai.LlmClient
 import com.yousheng.live.engine.ai.LlmConfig
 import com.yousheng.live.core.data.ImportRow
 import com.yousheng.live.core.data.MaterialRepository
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.createSavedStateHandle
+import com.yousheng.live.core.data.EditorDraft
 import com.yousheng.live.core.model.ApplyMode
 import com.yousheng.live.core.model.CommandStatus
 import com.yousheng.live.core.model.BlockedMaterial
@@ -81,7 +84,33 @@ data class MaterialListState(
 data class MaterialEditorState(val loading: Boolean = true, val material: Material? = null, val saving: Boolean = false, val original: Material? = null)
 
 /** F-10 素材库：搜索/筛选/批量标签/删除/屏蔽/去重/导入导出；试听走 CommandDispatcher 插播。 */
-class MaterialViewModel(private val repo: MaterialRepository) : ViewModel() {
+/** 编辑页草稿（第二十轮）：只存编辑页能改的字段，其余字段以库里读到的为准 */
+@kotlinx.serialization.Serializable
+internal data class MaterialDraft(
+    val id: String, val isNew: Boolean, val title: String, val displayText: String, val speechText: String, val categoryId: String, val tags: String,
+    val origin: MaterialOrigin, val author: String?, val sourceUrl: String?, val emotion: String?, val tone: String?, val voiceHint: String?, val musicHint: String?,
+) {
+    fun applyTo(base: Material): Material = base.copy(
+        title = title, displayText = displayText, speechText = speechText, categoryId = categoryId, tags = tags, origin = origin,
+        author = author, sourceUrl = sourceUrl, emotion = emotion, tone = tone, voiceHint = voiceHint, musicHint = musicHint,
+    )
+
+    companion object {
+        fun from(m: Material, isNew: Boolean) = MaterialDraft(
+            m.id, isNew, m.title, m.displayText, m.speechText, m.categoryId, m.tags, m.origin, m.author, m.sourceUrl, m.emotion, m.tone, m.voiceHint, m.musicHint,
+        )
+    }
+}
+
+class MaterialViewModel(private val repo: MaterialRepository, private val savedState: SavedStateHandle? = null) : ViewModel() {
+    /** 新建页的 original 也是一条不在库里的草稿，光看 id 分不出来，所以在 openEditor 里记一下 */
+    private var editorIsNew: Boolean = false
+
+    private fun rememberDraft() {
+        val m = _editor.value.material ?: return
+        savedState?.set(EditorDraft.KEY, EditorDraft.encode(MaterialDraft.from(m, isNew = editorIsNew)))
+    }
+
     private val filter = MutableStateFlow(MaterialFilter())
     val filterState: StateFlow<MaterialFilter> = filter.asStateFlow()
     val selection = MutableStateFlow<Set<String>>(emptySet())
@@ -213,7 +242,7 @@ class MaterialViewModel(private val repo: MaterialRepository) : ViewModel() {
         val cfg = aiConfig(); if (!cfg.isConfigured) return@launch
         _aiBusy.value = true
         runCatching { AppGraph.director.draftFrom(src, cfg, styleName) }
-            .onSuccess { d -> _editor.value = _editor.value.copy(material = d); _message.emit("已写成节目稿，改一改再保存") }
+            .onSuccess { d -> _editor.value = _editor.value.copy(material = d); rememberDraft(); _message.emit("已写成节目稿，改一改再保存") }
             .onFailure { _message.emit("AI 没写出来：" + LlmClient.redact(it.message ?: "失败")) }
         _aiBusy.value = false
     }
@@ -277,6 +306,7 @@ class MaterialViewModel(private val repo: MaterialRepository) : ViewModel() {
             _message.emit("保存失败：" + (it.message ?: it.javaClass.simpleName))
             return@launch
         }
+        savedState?.remove<String>(EditorDraft.KEY)
         _message.emit("已保存「" + m.title + "」")
         onDone()
     }
@@ -289,6 +319,7 @@ class MaterialViewModel(private val repo: MaterialRepository) : ViewModel() {
             _message.emit("保存失败：" + (it.message ?: it.javaClass.simpleName)); return@launch
         }
         repo.byId(m.id)?.let { saved -> _editor.value = _editor.value.copy(material = saved) }
+        savedState?.remove<String>(EditorDraft.KEY)
         _message.emit("已保存，" + done)
         action()
     }
@@ -298,17 +329,25 @@ class MaterialViewModel(private val repo: MaterialRepository) : ViewModel() {
         val cur = _editor.value
         if (!cur.loading && cur.material != null && (id == null || cur.material?.id == id)) return@launch
         _editor.value = MaterialEditorState(loading = true)
+        editorIsNew = id == null
         val m = if (id == null) repo.draft(title = "") else repo.byId(id)
         val loaded = m ?: repo.draft(title = "")
-        _editor.value = MaterialEditorState(loading = false, material = loaded, original = loaded)
+        // 进程被回收后重建：库里读到的只是已保存的内容，同一条（或同一个新建页）上次未保存的草稿优先（第二十轮审查）
+        val draft = EditorDraft.decode<MaterialDraft>(savedState?.get<String>(EditorDraft.KEY))
+            ?.takeIf { it.isNew == (id == null) && (id == null || it.id == loaded.id) }
+        _editor.value = MaterialEditorState(loading = false, material = draft?.applyTo(loaded) ?: loaded, original = loaded)
     }
 
-    fun patch(m: Material) { _editor.value = _editor.value.copy(material = m) }
+    fun patch(m: Material) {
+        _editor.value = _editor.value.copy(material = m)
+        rememberDraft()
+    }
 
     /** 试听：走试听播放器（不进直播队列、不打断播讲、不计播放次数）；播讲中会先暂停、试完自动继续。 */
     fun preview(m: Material) = previewId(m.id)
     fun previewId(id: String) = viewModelScope.launch {
-        _message.emit(PlaybackLink.send(AppGraph.appCtx, Command(CommandAction.PREVIEW, CommandSource.UI, ApplyMode.NOW, mapOf("materialId" to id))).message)
+        // 回执由根级 snackbar 统一提示（原先页面再 emit 一次 → 「正在合成试听…」弹两遍，第十四轮 360dp 走查）
+        PlaybackLink.send(AppGraph.appCtx, Command(CommandAction.PREVIEW, CommandSource.UI, ApplyMode.NOW, mapOf("materialId" to id)))
     }
 
     suspend fun nearDuplicateGroups(): List<List<Material>> = withContext(Dispatchers.Default) { repo.nearDuplicates(repo.allLive()) }
@@ -401,12 +440,11 @@ class MaterialViewModel(private val repo: MaterialRepository) : ViewModel() {
         val picked = randomPick(n)
         if (picked.isEmpty()) { _message.emit("当前筛选下没有可抽取的素材"); return@launch }
         // 抽取试听走试听播放器（不进直播队列、不打断节目）；播放服务没起来时 send 会自动拉起
-        val r = PlaybackLink.send(AppGraph.appCtx, Command(CommandAction.PREVIEW, CommandSource.UI, ApplyMode.NOW, mapOf("materialId" to picked.joinToString(",") { it.id })))
-        // QUEUED = 服务已接单、合成好自动开播，不是失败（真机走查 12-20：曾把「正在合成试听…」显示成「试听失败」）
-        if (r.status == CommandStatus.FAILED) _message.emit("试听失败：" + r.message) else if (r.status != CommandStatus.APPLIED) _message.emit(r.message)
+        // QUEUED = 服务已接单、合成好自动开播，不是失败（真机走查 12-20：曾把「正在合成试听…」显示成「试听失败」）；回执由根级 snackbar 提示
+        PlaybackLink.send(AppGraph.appCtx, Command(CommandAction.PREVIEW, CommandSource.UI, ApplyMode.NOW, mapOf("materialId" to picked.joinToString(",") { it.id })))
     }
 
     companion object {
-        fun factory() = viewModelFactory { initializer { MaterialViewModel(AppGraph.materials) } }
+        fun factory() = viewModelFactory { initializer { MaterialViewModel(AppGraph.materials, createSavedStateHandle()) } }
     }
 }

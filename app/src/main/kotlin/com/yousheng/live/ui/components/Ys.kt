@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
@@ -24,10 +25,13 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -43,6 +47,8 @@ import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ButtonDefaults
@@ -90,6 +96,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.text.TextStyle
@@ -99,6 +107,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.yousheng.live.engine.ai.AiActivity
@@ -106,6 +116,7 @@ import androidx.compose.ui.unit.sp
 import com.yousheng.live.ui.theme.GoldInk
 import com.yousheng.live.feature.plan.TextAction
 import com.yousheng.live.ui.theme.GoldPrimary
+import com.yousheng.live.ui.theme.Danger
 
 /**
  * 深夜书斋设计系统（design/tokens.css + app.css）的 Compose 版本：
@@ -167,7 +178,18 @@ fun YsScaffold(
         bottomBar = bottomBar,
         snackbarHost = snackbarHost,
         floatingActionButton = floatingActionButton,
-        topBar = { if (showTopBar) YsTopBar(title, onBack, actions) },
+        // 云端等待态画在页面骨架里（顶栏下、内容上，内容整体下移），不再悬浮盖住 FAB / 顶栏按钮（第二十一轮；首页在大卡里自己画）
+        topBar = {
+            Column {
+                if (showTopBar) YsTopBar(title, onBack, actions)
+                // 没有顶栏的根页自己躲开状态栏（有顶栏时顶栏已经吃掉了状态栏 inset）
+                YsAiWorking(
+                    Modifier.padding(start = 20.dp, end = 20.dp)
+                        .then(if (showTopBar) Modifier else Modifier.statusBarsPadding())
+                        .padding(top = if (showTopBar) 0.dp else 6.dp, bottom = 6.dp),
+                )
+            }
+        },
     ) { padding ->
         YsBackground { content(padding) }
     }
@@ -190,24 +212,65 @@ private fun YsTopBar(title: String, onBack: (() -> Unit)?, actions: @Composable 
     }
 }
 
-/** 品牌页头（根页用）：宋体金字名 + 问候 + 右侧印章形灯图标 */
+/** 品牌页头（根页用）：宋体金字名 + 问候 + 右侧印章形灯图标；小窗 / 分屏（< 320dp）时名字与动作一行、问候语另起一行（第二十一轮） */
 @Composable
 fun YsBrandHeader(name: String, greeting: String, modifier: Modifier = Modifier, actions: @Composable RowScope.() -> Unit = {}) {
-    Row(modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.Bottom) {
-        Column(Modifier.weight(1f)) {
-            Text(name, style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp, letterSpacing = 6.sp, fontWeight = FontWeight.Medium), color = GoldPrimary)
-            Spacer(Modifier.height(8.dp))
-            Text(greeting, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val narrow = maxWidth < 320.dp
+        val nameStyle = MaterialTheme.typography.titleLarge.copy(
+            fontSize = if (narrow) 18.sp else 20.sp, letterSpacing = if (narrow) 2.sp else 6.sp, fontWeight = FontWeight.Medium,
+        )
+        if (narrow) {
+            // 名字先拿满一行的本征宽度（Row 先量非 weight 子项，动作按钮放同一行会把标题挤成零宽），动作与问候语放第二行
+            Column(Modifier.padding(top = 8.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(name, style = nameStyle, color = GoldPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    Spacer(Modifier.width(8.dp))
+                    LampSeal()
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    actions()
+                    Spacer(Modifier.width(8.dp))
+                    Text(greeting, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                }
+            }
+        } else {
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.Bottom) {
+                Column(Modifier.weight(1f)) {
+                    Text(name, style = nameStyle, color = GoldPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Spacer(Modifier.height(8.dp))
+                    Text(greeting, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                actions()
+                Spacer(Modifier.width(12.dp))
+                LampSeal()
+            }
         }
-        actions()
-        Spacer(Modifier.width(12.dp))
-        Box(
-            Modifier.size(34.dp).clip(RoundedCornerShape(9.dp))
-                .background(Brush.linearGradient(listOf(Color(0xFF2A2620), Color(0xFF15151A))))
-                .border(1.dp, GoldPrimary.copy(alpha = 0.35f), RoundedCornerShape(9.dp)),
-            contentAlignment = Alignment.Center,
-        ) { Icon(LampIcon, contentDescription = null, tint = GoldPrimary, modifier = Modifier.size(20.dp)) }
     }
+}
+
+/** 品牌印章：34dp 暗色圆角块 + 金色灯线稿 */
+@Composable
+private fun LampSeal() {
+    Box(
+        Modifier.size(34.dp).clip(RoundedCornerShape(9.dp))
+            .background(Brush.linearGradient(listOf(Color(0xFF2A2620), Color(0xFF15151A))))
+            .border(1.dp, GoldPrimary.copy(alpha = 0.35f), RoundedCornerShape(9.dp)),
+        contentAlignment = Alignment.Center,
+    ) { Icon(LampIcon, contentDescription = null, tint = GoldPrimary, modifier = Modifier.size(20.dp)) }
+}
+
+/** 根页「新建」悬浮按钮：常规尺寸是带文字的胶囊；小窗 / 分屏（高 < 560dp 或宽 < 320dp）改 56dp 圆钮只放图标，不挡列表（第二十一轮） */
+@Composable
+fun YsFab(text: String, icon: ImageVector, onClick: () -> Unit) {
+    val cfg = LocalConfiguration.current
+    if (cfg.screenHeightDp < 560 || cfg.screenWidthDp < 320) {
+        FloatingActionButton(
+            onClick = onClick, modifier = Modifier.size(56.dp), shape = CircleShape, containerColor = GoldPrimary, contentColor = GoldInk,
+            elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 6.dp, pressedElevation = 6.dp),
+        ) { Icon(icon, contentDescription = text, modifier = Modifier.size(24.dp)) }
+    } else YsPrimaryButton(text, onClick = onClick, icon = icon, fill = false)
 }
 
 /** 灯：底部导航「陪伴」与品牌印章用的线稿图标（SVG 路径来自 design/app.css tabbar） */
@@ -224,9 +287,9 @@ val LampIcon: ImageVector by lazy {
 
 /** 可滚动的内容列：20dp 左右边距、14dp 行距，配合 YsScaffold 使用 */
 @Composable
-fun YsScrollColumn(padding: PaddingValues, bottomSpace: Dp = 72.dp, content: @Composable ColumnScope.() -> Unit) {
+fun YsScrollColumn(padding: PaddingValues, bottomSpace: Dp = 72.dp, scrollState: ScrollState = rememberScrollState(), content: @Composable ColumnScope.() -> Unit) {
     Column(
-        Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState())
+        Modifier.fillMaxSize().padding(padding).verticalScroll(scrollState)
             .padding(start = 20.dp, end = 20.dp, top = 10.dp, bottom = bottomSpace),
         verticalArrangement = Arrangement.spacedBy(14.dp),
         content = content,
@@ -298,17 +361,23 @@ fun Modifier.clickableNoRipple(onClick: () -> Unit): Modifier {
 }
 
 /** 胶囊芯片：高 44dp；未选中 = 表面色 + 发丝线，选中 = 金色实心，soft = 金色 14% 底金字 */
+/** 胶囊文字放不下时怎么办：省略（默认）/ 折成多行（长标签）/ 保持完整宽度（短标签，让 FlowRow 把它挪到下一行而不是压扁） */
+enum class YsPillFit { Ellipsis, Wrap, Keep }
+
 @Composable
-fun YsPill(text: String, selected: Boolean, onClick: () -> Unit, icon: ImageVector? = null, enabled: Boolean = true, modifier: Modifier = Modifier, soft: Boolean = false) {
+fun YsPill(text: String, selected: Boolean, onClick: () -> Unit, icon: ImageVector? = null, enabled: Boolean = true, modifier: Modifier = Modifier, soft: Boolean = false, fit: YsPillFit = YsPillFit.Ellipsis) {
+    // Keep：先量完整宽度再决定放不放得下（FlowRow 默认把放不下的那枚压在行尾省略）
+    val keepModifier = if (fit == YsPillFit.Keep) Modifier.width(IntrinsicSize.Max) else Modifier
     val cs = MaterialTheme.colorScheme
     FilterChip(
         selected = selected,
         onClick = onClick,
         enabled = enabled,
-        modifier = modifier.height(44.dp),
+        // Wrap 允许文字换到 2–3 行，高度必须跟着长（固定 44dp 时第二行会压到下一枚胶囊上）
+        modifier = modifier.then(keepModifier).let { if (fit == YsPillFit.Wrap) it.heightIn(min = 44.dp) else it.height(44.dp) },
         shape = YsShape.Pill,
         leadingIcon = icon?.let { { Icon(it, contentDescription = null, modifier = Modifier.size(16.dp)) } },
-        label = { Text(text, style = MaterialTheme.typography.bodyMedium.let { if (selected) it.copy(fontWeight = FontWeight.SemiBold) else it }, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        label = { Text(text, style = MaterialTheme.typography.bodyMedium.let { if (selected) it.copy(fontWeight = FontWeight.SemiBold) else it }, maxLines = if (fit == YsPillFit.Wrap) 3 else 1, overflow = if (fit == YsPillFit.Wrap) TextOverflow.Clip else TextOverflow.Ellipsis) },
         colors = FilterChipDefaults.filterChipColors(
             containerColor = if (soft) GoldPrimary.copy(alpha = 0.14f) else cs.surface,
             labelColor = if (soft) GoldPrimary else cs.onSurface,
@@ -351,11 +420,11 @@ fun YsEntryTile(icon: ImageVector, label: String, onClick: () -> Unit, modifier:
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, LineSubtle),
     ) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(36.dp).clip(YsShape.Tile).background(GoldPrimary.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
                 Icon(icon, contentDescription = null, tint = GoldPrimary, modifier = Modifier.size(20.dp))
             }
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(8.dp))
             // 大字号 1.3× 时「AI 创作室」「主播知识库」会被截成「AI 创…」：允许两行（第六轮大字号走查）
             Text(label, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium), color = MaterialTheme.colorScheme.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
@@ -388,6 +457,12 @@ fun YsRow(
     help: String? = null,
 ) {
     val cs = MaterialTheme.colorScheme
+    // 窄屏 / 大字号（1.3× 360dp）下标题列只剩 130dp，「本地 MOSS-TTS-Nano」会在 Na|no 处断词：
+    // 右侧状态字改到副标题下面单独一行，把宽度让给标题（第十四轮）
+    val narrow = (LocalConfiguration.current.screenWidthDp - 188) / LocalDensity.current.fontScale < 160
+    // 小窗 / 分屏（≈220dp）下卡片内只有 144dp：标题旁的「?」与尾部箭头会把「AI 写成节目稿」挤成竖排，
+    // 这时「?」挪到标题下面、箭头不画（第二十一轮）
+    val tight = (LocalConfiguration.current.screenWidthDp - 188) / LocalDensity.current.fontScale < 100
     Row(
         modifier.fillMaxWidth().heightIn(min = 64.dp)
             .then(if (onClick != null) Modifier.clickableNoRipple(enabled, onClick) else Modifier)
@@ -401,17 +476,19 @@ fun YsRow(
             Spacer(Modifier.width(14.dp))
         }
         Column(Modifier.weight(1f)) {
-            if (help != null) Row(verticalAlignment = Alignment.Top) {
+            if (help != null && !tight) Row(verticalAlignment = Alignment.Top) {
                 Text(title, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium, lineHeight = 22.sp), color = cs.onSurface.copy(alpha = if (enabled) 1f else 0.5f), modifier = Modifier.weight(1f, fill = false))
                 Spacer(Modifier.width(6.dp))
                 YsHelpTip(help, Modifier.offset(y = 2.dp))
             } else
                 Text(title, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium, lineHeight = 22.sp), color = cs.onSurface.copy(alpha = if (enabled) 1f else 0.5f))
+            if (help != null && tight) YsHelpTip(help)
             if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.sp), color = cs.onSurfaceVariant)
+            if (value != null && narrow) Text(value, style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
         }
-        if (value != null) { Spacer(Modifier.width(8.dp)); Text(value, style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant) }
+        if (value != null && !narrow) { Spacer(Modifier.width(8.dp)); Text(value, style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant) }
         if (trailing != null) { Spacer(Modifier.width(8.dp)); trailing() }
-        if (showChevron) { Spacer(Modifier.width(6.dp)); Icon(Icons.Outlined.ChevronRight, contentDescription = null, tint = cs.onSurfaceVariant, modifier = Modifier.size(18.dp)) }
+        if (showChevron && !tight) { Spacer(Modifier.width(6.dp)); Icon(Icons.Outlined.ChevronRight, contentDescription = null, tint = cs.onSurfaceVariant, modifier = Modifier.size(18.dp)) }
     }
 }
 
@@ -435,21 +512,32 @@ fun YsPrimaryButton(text: String, onClick: () -> Unit, enabled: Boolean = true, 
     }
 }
 
-/** 幽灵按钮：48dp 透明底 + 白 18% 描边、墨白字 */
+/** 幽灵按钮：48dp 透明底 + 白 18% 描边、墨白字；danger = 红描边红字（重置全部数据这类不可逆操作，设计稿 data.html 的红描边） */
 @Composable
-fun YsSecondaryButton(text: String, onClick: () -> Unit, enabled: Boolean = true, icon: ImageVector? = null, modifier: Modifier = Modifier, fill: Boolean = false) {
+fun YsSecondaryButton(text: String, onClick: () -> Unit, enabled: Boolean = true, icon: ImageVector? = null, modifier: Modifier = Modifier, fill: Boolean = false, danger: Boolean = false) {
     OutlinedButton(
         onClick = onClick,
         enabled = enabled,
         modifier = modifier.height(48.dp).then(if (fill) Modifier.fillMaxWidth() else Modifier),
         shape = YsShape.Pill,
         contentPadding = PaddingValues(horizontal = 18.dp),
-        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
-        border = BorderStroke(1.dp, Color(0x2EFFFFFF)),
+        colors = ButtonDefaults.outlinedButtonColors(contentColor = if (danger) Danger else MaterialTheme.colorScheme.onSurface),
+        border = BorderStroke(1.dp, if (danger) Danger.copy(alpha = 0.75f) else Color(0x2EFFFFFF)),
     ) {
         if (icon != null) { Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)) }
         Text(text, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
+}
+
+/** 两个并排按钮（方案卡 / 备份卡 / 遥控地址卡）：卡片里放不下两个就上下叠成整行，不让文字省略成「使用并…」 */
+@Composable
+fun YsButtonRow(left: @Composable (Modifier) -> Unit, right: @Composable (Modifier) -> Unit, spacing: Dp = 10.dp, minEach: Dp = 150.dp) {
+    // 卡片左右各 20dp 页边距 + 18dp 内边距；窄屏（360dp）或大字号时两个按钮各分不到 minEach 就叠放
+    val widthDp = LocalConfiguration.current.screenWidthDp
+    val fontScale = LocalDensity.current.fontScale
+    val available = (widthDp - 76) / fontScale
+    if (available >= (minEach * 2 + spacing).value) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(spacing)) { left(Modifier.weight(1f)); right(Modifier.weight(1f)) }
+    else Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(spacing)) { left(Modifier.fillMaxWidth()); right(Modifier.fillMaxWidth()) }
 }
 
 /** 小图标按钮：48dp 触控区、20dp 图标（卡片右上角的复制/删除等） */
@@ -523,12 +611,18 @@ fun YsSliderRow(icon: ImageVector?, label: String, value: Float, onChange: (Floa
     }
 }
 
-/** 胶囊输入框：48dp、夜色底、发丝线，聚焦时金色描边 */
+/** InField 的可见标签同时作为框内 YsField 的读屏名称（框本身没有 label / placeholder 时用） */
+val LocalYsFieldDesc = androidx.compose.runtime.compositionLocalOf<String?> { null }
+
+/** 胶囊输入框：48dp、夜色底、发丝线，聚焦时金色描边；单行框键盘右下角默认「下一项」，最后一项收键盘 */
 @Composable
-fun YsField(value: String, onValueChange: (String) -> Unit, placeholder: String, modifier: Modifier = Modifier, enabled: Boolean = true, singleLine: Boolean = true, maxLines: Int = 1, trailing: (@Composable () -> Unit)? = null, label: String? = null, password: Boolean = false) {
+fun YsField(value: String, onValueChange: (String) -> Unit, placeholder: String, modifier: Modifier = Modifier, enabled: Boolean = true, singleLine: Boolean = true, maxLines: Int = 1, trailing: (@Composable () -> Unit)? = null, label: String? = null, password: Boolean = false, keyboardType: KeyboardType = KeyboardType.Text, onSubmit: (() -> Unit)? = null) {
+    // 聚焦时描边转金：只有光标不够，深色底上用户看不出在填哪一格
+    var focused by remember { mutableStateOf(false) }
     val cs = MaterialTheme.colorScheme
     val focus = LocalFocusManager.current
     val shape = if (singleLine) YsShape.Pill else YsShape.Card
+    val fieldName = label ?: LocalYsFieldDesc.current ?: placeholder.takeIf { it.isNotBlank() }
     Column(modifier.fillMaxWidth()) {
     if (label != null) {
         Text(label, style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 1.sp), color = cs.onSurfaceVariant)
@@ -539,18 +633,22 @@ fun YsField(value: String, onValueChange: (String) -> Unit, placeholder: String,
         textStyle = MaterialTheme.typography.bodyLarge.copy(color = cs.onSurface),
         cursorBrush = SolidColor(GoldPrimary),
         visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
-        // 单行框键盘右下角显示「完成」并收起键盘（原生输入习惯）；多行保留换行
+        // 单行框默认「下一项」：表单里不用手点下一个框；给了 onSubmit 的（指令栏 / 密码）才是「完成」；多行保留换行
         keyboardOptions = KeyboardOptions(
-            keyboardType = if (password) KeyboardType.Password else KeyboardType.Text,
-            imeAction = if (singleLine) ImeAction.Done else ImeAction.Default,
+            keyboardType = if (password) KeyboardType.Password else keyboardType,
+            imeAction = if (!singleLine) ImeAction.Default else if (onSubmit != null) ImeAction.Done else ImeAction.Next,
         ),
-        keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }),
+        // 单行框给了 onSubmit（如首页指令栏）：键盘右下角的键就是「发送」，不必再去点按钮
+        keyboardActions = KeyboardActions(
+            onNext = { if (!focus.moveFocus(FocusDirection.Down)) focus.clearFocus() },
+            onDone = { if (onSubmit != null && value.isNotBlank()) onSubmit(); focus.clearFocus() },
+        ),
         // modifier 已交给外层 Column（调用方的 weight 生效在这里）；输入框自己只填满，否则 weight 在 Column 里第二次生效把输入框压成 0 高
-        // 读屏：有标签读标签、密码框标成密码（uiautomator 也据此打码）
-        modifier = Modifier.fillMaxWidth().semantics { if (label != null) contentDescription = label; if (password) password() },
+        // 读屏：标签 > InField 的标签 > 占位文字作为名称，密码框标成密码（uiautomator 也据此打码）
+        modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused }.semantics { fieldName?.let { contentDescription = it }; if (password) password() },
         decorationBox = { inner ->
             Box(
-                Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).clip(shape).background(cs.background).border(1.dp, LineSubtle, shape)
+                Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).clip(shape).background(cs.background).border(1.dp, if (focused) GoldPrimary else LineSubtle, shape)
                     .padding(horizontal = 18.dp, vertical = if (singleLine) 0.dp else 14.dp),
                 contentAlignment = if (singleLine) Alignment.CenterStart else Alignment.TopStart,
             ) {
@@ -569,12 +667,12 @@ fun YsField(value: String, onValueChange: (String) -> Unit, placeholder: String,
 
 /** 危险操作确认框（删除 / 清空 / 彻底删）：标题 + 说明 + 红色确认键；各页面的破坏性操作统一走它，不再裸删 */
 @Composable
-fun YsConfirmDialog(title: String, text: String, confirmLabel: String = "删除", onConfirm: () -> Unit, onDismiss: () -> Unit) {
+fun YsConfirmDialog(title: String, text: String, confirmLabel: String = "删除", danger: Boolean = true, onConfirm: () -> Unit, onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title, style = MaterialTheme.typography.titleMedium) },
         text = { Text(text, style = MaterialTheme.typography.bodyMedium) },
-        confirmButton = { TextAction(confirmLabel, onClick = onConfirm, danger = true) },
+        confirmButton = { TextAction(confirmLabel, onClick = onConfirm, danger = danger) },
         dismissButton = { TextAction("取消", onClick = onDismiss, color = MaterialTheme.colorScheme.onSurfaceVariant) },
     )
 }

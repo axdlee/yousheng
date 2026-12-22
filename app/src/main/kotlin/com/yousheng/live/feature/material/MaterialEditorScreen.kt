@@ -78,7 +78,7 @@ fun MaterialEditorScreen(materialId: String?, onBack: () -> Unit, vm: MaterialVi
                 InField("显示原文（可选，空则同标题）") {
                     YsField(value = m.displayText, onValueChange = { vm.patch(m.copy(displayText = it)) }, placeholder = "", singleLine = false, maxLines = 6)
                 }
-                InField("播讲正文（TTS 朗读内容，空则同显示原文）") {
+                InField("播讲正文（实际朗读的内容，空则同显示原文）") {
                     YsField(value = m.speechText, onValueChange = { vm.patch(m.copy(speechText = it)) }, placeholder = "", singleLine = false, maxLines = 14)
                 }
                 // 就地 AI：任何栏目都能以当前正文为底稿起草 / 重写（之前只放开诗词类栏目，其他栏目找不到入口）

@@ -115,3 +115,11 @@ description: 有声小筑的 Android 音频实现事实：Media3 MediaSessionSer
 - @trimAudioCache@ 的 keep 含 @currentItem@、接下来 6 条、@synthesizing@ 里的素材与 @preSynthQueue@：正在合成的不会被写完就淘汰。
 - 写 wav 失败（存储满）：删半截文件、@lastSynthError = 「音频写不进存储（检查手机剩余空间）…」@、返回 null 走底乐垫场；写缓存记录失败只记日志（音频在，下次重合成）。服务 scope 带 @CoroutineExceptionHandler@，静音文件写失败 @runCatching@ 不让 lazy 初始化崩。
 - @WavIo.write@ 先写 @.tmp@ 再 @renameTo@；克隆三件套（wav/txt/name）先写临时名再整体改名，失败删三件；内置底乐预览与复制音色同理。所有「写成一半也不留下半个文件」的场景都照这个做。
+
+## 来电与音频焦点（第二十三轮，2026-12-23）
+- ExoPlayer 1.11 对 AUDIOFOCUS_LOSS_TRANSIENT（来电 / 通话）不改 playWhenReady，只挂 PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS、焦点回来自己恢复；`onPlayWhenReadyChanged(AUDIO_FOCUS_LOSS)` 只对永久 LOSS 触发。状态机同步暂停要监听 `onPlaybackSuppressionReasonChanged`。
+- 只听音乐 / 留白期间条目播放器仍持焦点但不出声，焦点回来不会走 onIsPlayingChanged：抑制原因清回 NONE 时若 `pausedByTransientFocus` 要补 `control.resume()`。永久丢失（别的播放器）不自动恢复。
+- 不要给服务再加一份 AudioManager 焦点给底乐：同一 uid 两个请求会互抢，一进只听音乐就「其他应用抢占声音」。
+- 模拟器验证法：`adb -s emulator-5554 emu gsm call 5551234` → `gsm accept` → `gsm cancel`，配 `dumpsys audio` 焦点栈与 play_events（拉 db 用 Mac 端 sqlite3，设备没有 sqlite3）。首个来电有时不触发（telephony 未就绪），以焦点栈出现 telecom GAIN_TRANSIENT 为准。
+
+---

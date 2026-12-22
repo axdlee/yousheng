@@ -327,57 +327,129 @@ class RemoteControlServer(
 
 /** 副机页面：配对码换令牌（存 localStorage），按钮/文本指令走 /api/command 与 /api/text；可选浏览器语音识别只上传转写文本。 */
 private const val PAGE = """<!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>有声小筑遥控</title>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0E0E10"><meta name="color-scheme" content="dark"><title>有声小筑遥控</title>
 <style>
-body{font-family:system-ui,sans-serif;margin:0;padding:12px;background:#f7f5ef;color:#30473a}
-h1{font-size:18px;margin:8px 0}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:8px 0}
-button{padding:14px 6px;font-size:15px;border:0;border-radius:10px;background:#42664f;color:#fff}
-button.sec{background:#e3e8df;color:#30473a}button.red{background:#a3452f}
-input{font-size:16px;padding:10px;border-radius:8px;border:1px solid #c9c5b8;box-sizing:border-box;width:100%}
-.row{display:flex;gap:8px;margin:8px 0}.row input{flex:1}
-#msg{padding:8px;border-radius:8px;background:#e9ecdf;min-height:1.4em;font-size:14px;word-break:break-all}
-.small{font-size:12px;color:#6b7a6e}
+:root{--bg:#0E0E10;--surface:#19191C;--surface2:#242428;--text:#F2EFE9;--muted:#A19C93;--line:rgba(255,255,255,.08);--gold:#C9A86A;--gold2:#E8B86B;--ink:#17140E;--red:#D9635B;--r:14px}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,"PingFang SC","Noto Sans CJK SC",sans-serif;font-size:16px;line-height:1.45;-webkit-text-size-adjust:100%}
+body{padding:14px 16px calc(16px + env(safe-area-inset-bottom));padding-top:calc(14px + env(safe-area-inset-top))}
+h1{font-family:"Songti SC","Noto Serif CJK SC","Source Han Serif SC",serif;font-size:22px;font-weight:600;letter-spacing:.04em;margin:0 0 4px}
+.sub{color:var(--muted);font-size:13px;margin-bottom:14px}
+h2{font-size:12px;font-weight:600;letter-spacing:.14em;color:var(--muted);margin:18px 0 8px}
+h2::before{content:"";display:inline-block;width:3px;height:12px;background:var(--gold);border-radius:2px;margin-right:8px;vertical-align:-1px}
+.grid{display:grid;gap:8px}
+.g2{grid-template-columns:1fr 1fr}.g3{grid-template-columns:repeat(3,1fr)}
+button{font:inherit;font-size:16px;color:var(--text);background:var(--surface2);border:1px solid var(--line);border-radius:var(--r);min-height:48px;padding:10px 8px;display:inline-flex;align-items:center;justify-content:center;gap:6px;cursor:pointer;-webkit-tap-highlight-color:transparent;user-select:none}
+button:active{filter:brightness(1.18)}
+button.primary{background:var(--gold);color:var(--ink);border-color:transparent;font-weight:600}
+button.ghost{background:transparent}
+button.red{color:#fff;background:var(--red);border-color:transparent}
+button.ghost.red{background:transparent;border-color:rgba(217,99,91,.55);color:#F3B9B4}
+button.ghost.red svg{stroke:#F3B9B4}
+button.loud{min-height:58px;font-size:17px}
+button svg{width:18px;height:18px;flex:none}
+button span small{display:block;font-size:11px;color:var(--muted);font-weight:400;line-height:1.2}
+button.primary svg{stroke:var(--ink)}
+button.red svg{stroke:#fff}
+.wrap{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+input,select{font:inherit;font-size:16px;color:var(--text);background:var(--surface);border:1px solid var(--line);border-radius:var(--r);min-height:48px;padding:10px 14px;width:100%;min-width:0;outline:none}
+input:focus,select:focus{border-color:var(--gold)}
+input::placeholder{color:var(--muted);opacity:.9}
+.card input::placeholder{letter-spacing:normal;text-indent:0}
+#msg:empty{display:none}
+select{appearance:none;-webkit-appearance:none;padding-right:36px;background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23A19C93' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><polyline points='6 9 12 15 18 9'/></svg>");background-repeat:no-repeat;background-position:right 12px center;background-size:18px}
+.row{display:flex;gap:8px;align-items:stretch}
+.row input{flex:1}
+.row .btn-exec{flex:none;min-width:72px;background:var(--gold);color:var(--ink);border-color:transparent;font-weight:600}
+.stack{display:grid;gap:8px}
+#msg{margin-top:12px;padding:10px 12px;border-radius:var(--r);background:var(--surface);border:1px solid var(--line);min-height:44px;font-size:14px;color:var(--text);display:flex;gap:10px;align-items:center;justify-content:space-between;word-break:break-word}
+#msg span{flex:1;min-width:0}
+#msg.err{border-color:rgba(217,99,91,.5);color:#F3B9B4}
+#msg .undo{flex:none;background:transparent;border-color:var(--gold);color:var(--gold);min-height:36px;padding:4px 12px;font-size:14px}
+.foot{display:flex;gap:8px;margin-top:14px}
+.foot button{flex:1}
+.foot button.muted{color:var(--muted)}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:18px;padding:22px 20px;margin-top:24px}
+.card input{font-size:26px;letter-spacing:.5em;text-align:center;text-indent:.5em;height:60px;margin:12px 0 10px;font-variant-numeric:tabular-nums}
+.card .hint{color:var(--muted);font-size:13px}
+.card #msg{margin-top:10px}
 .busy button,.busy select,.busy input{opacity:.55;pointer-events:none}
 </style></head><body>
-<h1>有声小筑遥控</h1>
-<div id="pair"><div class="small">输入主机「遥控配对」页显示的 6 位配对码（5 分钟内有效）</div>
-<div class="row"><input id="code" inputmode="numeric" maxlength="6" placeholder="配对码"><button onclick="pair()">配对</button></div></div>
+<div id="pair"><h1>有声小筑遥控</h1><div class="sub">副机遥控 · 直播时从另一台手机发指令</div>
+<div class="card"><div class="hint">输入主机「遥控配对」页显示的 6 位配对码（5 分钟内有效）</div>
+<input id="code" inputmode="numeric" pattern="[0-9]*" maxlength="6" placeholder="配对码" autocomplete="one-time-code">
+<div class="row"><button class="primary loud" style="flex:1" onclick="pair()">配对</button></div>
+<div id="msg" style="display:none"><span id="msgText"></span></div></div></div>
 <div id="main" style="display:none">
-<div class="grid">
-<button onclick="cmd('PAUSE')">暂停</button><button onclick="cmd('RESUME')">继续</button><button onclick="cmd('SKIP_ITEM')">下一条</button>
-<button onclick="cmd('HUMAN_TAKEOVER')">我来说</button><button class="sec" onclick="cmd('MUSIC_ONLY',{minutes:'5'})">只听音乐</button><button class="sec" onclick="cmd('SILENCE',{minutes:'2'})">安静 2 分</button>
-<button class="sec" onclick="cmd('SET_VOLUME',{channel:'music',delta:'-10'})">音乐小</button><button class="sec" onclick="cmd('SET_VOLUME',{channel:'music',delta:'+10'})">音乐大</button><button class="sec" onclick="cmd('SET_VOLUME',{channel:'voice',delta:'+10'})">人声大</button>
-<button class="sec" onclick="cmd('SET_VOLUME',{channel:'voice',delta:'-10'})">人声小</button><button class="sec" onclick="cmd('FAVORITE_CURRENT',{value:'true'})">收藏</button><button class="sec" onclick="cmd('FAVORITE_CURRENT',{value:'false'})">取消收藏</button>
-<button onclick="cmd('REFRESH',{mode:'light'})">焕新</button><button class="sec" onclick="cmd('CANCEL_REFRESH')">取消焕新</button><button class="red" onclick="cmd('BLOCK_CURRENT')">不再播放</button>
-<button class="sec" onclick="cmd('SET_AUTOGEN',{value:'true'})">自动补货开</button><button class="sec" onclick="cmd('SET_AUTOGEN',{value:'false'})">自动补货关</button><button class="red" onclick="cmd('STOP')">停止</button>
+<h1>有声小筑遥控</h1><div class="sub" id="status">已配对 · 指令经主机「遥控配对」开关转发</div>
+<h2>播讲</h2>
+<div class="grid g3">
+<button class="primary" onclick="cmd('PAUSE')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="8" y1="5" x2="8" y2="19"/><line x1="16" y1="5" x2="16" y2="19"/></svg>暂停</button>
+<button class="primary" onclick="cmd('RESUME')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><polygon points="7 4 20 12 7 20 7 4"/></svg>继续</button>
+<button class="primary" onclick="cmd('SKIP_ITEM')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><polygon points="4 4 14 12 4 20 4 4"/><line x1="18" y1="5" x2="18" y2="19" stroke-linecap="round"/></svg>下一条</button>
 </div>
-<div class="row"><button class="sec" onclick="undoCmd()" id="undoBtn" style="display:none">撤销上一步</button></div>
-<div class="row" id="optRows" style="display:none">
-<select id="selStage" style="flex:1" onchange="pick('SET_STAGE',{stage:this.value},this)"><option value="">直播阶段…</option></select>
-<select id="selPlan" style="flex:1" onchange="pick('SET_PRESET',{id:this.value},this)"><option value="">切方案…</option></select>
-<select id="selVoice" style="flex:1" onchange="pick('SET_VOICE',{id:this.value},this)"><option value="">换音色…</option></select>
+<div class="grid" style="margin-top:8px"><button class="primary loud" onclick="cmd('HUMAN_TAKEOVER')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><line x1="12" y1="18" x2="12" y2="21"/></svg>我要说话（接管）</button></div>
+<h2>底乐与人声</h2>
+<div class="grid g2">
+<button onclick="cmd('SET_VOLUME',{channel:'music',delta:'-10'})"><span class="wrap">音乐小一点</span></button>
+<button onclick="cmd('SET_VOLUME',{channel:'music',delta:'+10'})"><span class="wrap">音乐大一点</span></button>
+<button onclick="cmd('SET_VOLUME',{channel:'voice',delta:'-10'})"><span class="wrap">人声小一点</span></button>
+<button onclick="cmd('SET_VOLUME',{channel:'voice',delta:'+10'})"><span class="wrap">人声大一点</span></button>
 </div>
-<div class="row"><input id="text" placeholder="指令：音乐小一点 / 来两条冷笑话 / 换成开心茶馆"><button onclick="sendText()">执行</button></div>
-<div class="row"><button class="sec" onclick="speak()" id="mic">🎤 说话（浏览器识别）</button><button class="sec" onclick="forget()">解除配对</button></div>
-<div id="msg"></div>
+<h2>临场</h2>
+<div class="grid g2">
+<button onclick="cmd('MUSIC_ONLY',{minutes:'5'})"><span class="wrap">只听音乐 5 分钟</span></button>
+<button onclick="cmd('SILENCE',{minutes:'2'})"><span class="wrap">安静 2 分钟</span></button>
+<button onclick="cmd('FAVORITE_CURRENT',{value:'true'})">收藏这条</button>
+<button onclick="cmd('FAVORITE_CURRENT',{value:'false'})">取消收藏</button>
+</div>
+<div class="grid g2" style="margin-top:8px">
+<button class="ghost red" onclick="cmd('BLOCK_CURRENT')">不再播放这条</button>
+<button class="red" onclick="cmd('STOP')">停止播讲</button>
+</div>
+<h2>内容</h2>
+<div class="grid g2">
+<button onclick="cmd('REFRESH',{mode:'light'})">焕新</button>
+<button onclick="cmd('CANCEL_REFRESH')">取消焕新</button>
+<button onclick="cmd('SET_AUTOGEN',{value:'true'})">自动补货 开</button>
+<button onclick="cmd('SET_AUTOGEN',{value:'false'})">自动补货 关</button>
+</div>
+<h2>切换</h2>
+<div class="stack" id="optRows" style="display:none">
+<select id="selStage" onchange="pick('SET_STAGE',{stage:this.value},this)"><option value="">直播阶段…</option></select>
+<select id="selPlan" onchange="pick('SET_PRESET',{id:this.value},this)"><option value="">切方案…</option></select>
+<select id="selVoice" onchange="pick('SET_VOICE',{id:this.value},this)"><option value="">换音色…</option></select>
+</div>
+<h2>文字指令</h2>
+<div class="row"><input id="text" placeholder="如：音乐小一点、来两条冷笑话、换成开心茶馆" enterkeyhint="send"><button class="btn-exec" onclick="sendText()">执行</button></div>
+<div id="msg" style="display:none"><span id="msgText"></span><button id="undoBtn" class="undo" style="display:none" onclick="undoCmd()">撤销上一步</button></div>
+<div class="foot">
+<button class="muted" onclick="speak()" id="mic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><line x1="12" y1="18" x2="12" y2="21"/></svg><span>说话<small>浏览器识别</small></span></button>
+<button class="muted" onclick="forget()">解除配对</button>
+</div>
 </div>
 <script>
 var tok=localStorage.getItem('ys_token')||'';
-function show(m,isErr){var e=document.getElementById('msg');e.textContent=m;e.style.background=isErr?'#f3ddd6':'#e9ecdf'}
+function show(m,isErr){var e=document.getElementById('msg');var s=document.getElementById('msgText');if(s)s.textContent=m;else e.textContent=m;e.classList.toggle('err',!!isErr);e.style.display=m?'flex':'none'}
 function offline(){show('连不上主机：请确认两台手机在同一 Wi-Fi，且主机「遥控配对」开关是打开的',true)}
 function busy(b){document.body.classList.toggle('busy',!!b)}
 function pair(){var c=document.getElementById('code').value.trim();fetch('/api/pair',{method:'POST',body:JSON.stringify({code:c,device:navigator.userAgent.slice(0,40)})}).then(function(r){return r.json()}).then(function(j){if(j.token){tok=j.token;localStorage.setItem('ys_token',tok);enter();show('配对成功')}else show(j.error||'配对失败',true)}).catch(offline)}
 function enter(){document.getElementById('pair').style.display=tok?'none':'block';document.getElementById('main').style.display=tok?'block':'none';if(tok)loadOptions()}
-var lastUndo='';function refreshUndo(){var b=document.getElementById('undoBtn');b.style.display=lastUndo?'block':'none'}
-function post(path,obj){obj.token=tok;busy(true);return fetch(path,{method:'POST',body:JSON.stringify(obj)}).then(function(r){return r.json()}).then(function(j){if(j.error==='未配对或令牌已失效'){tok='';localStorage.removeItem('ys_token');enter()}if(j.undoToken){lastUndo=j.undoToken;refreshUndo()}show(j.message||j.error||(j.status?''+j.status:''),j.status==='FAILED'||!!j.error&&!!j.error.match&&j.error.match(/未配对|频繁|白名单|未知/));return j}).catch(function(){offline();return null}).then(function(j){busy(false);return j})}
+var lastUndo='';
+function refreshUndo(){var b=document.getElementById('undoBtn');if(b)b.style.display=lastUndo?'inline-flex':'none'}
+
+function post(path,obj){obj.token=tok;busy(true);return fetch(path,{method:'POST',body:JSON.stringify(obj)}).then(function(r){return r.json()}).then(function(j){if(j.error==='未配对或令牌已失效'){tok='';localStorage.removeItem('ys_token');enter()}if(j.undoToken){lastUndo=j.undoToken}else if(j.status==='APPLIED'){lastUndo=''}refreshUndo();show(j.message||j.error||(j.status?''+j.status:''),j.status==='FAILED'||!!j.error&&!!j.error.match&&j.error.match(/未配对|频繁|白名单|未知/));return j}).catch(function(){offline();return null}).then(function(j){busy(false);return j})}
 function cmd(action,args){post('/api/command',{commandId:String(Date.now())+Math.random().toString(36).slice(2,6),action:action,args:args||{}})}
 function undoCmd(){if(!lastUndo)return;var t=lastUndo;lastUndo='';refreshUndo();post('/api/undo',{undoToken:t})}
 function pick(a,args,sel){cmd(a,args);if(sel)sel.selectedIndex=0}
-function loadOptions(){fetch('/api/options',{method:'POST',body:JSON.stringify({token:tok})}).then(function(r){return r.json()}).then(function(j){if(!j.stages)return;document.getElementById('optRows').style.display='flex';fill('selStage',j.stages);fill('selPlan',j.plans);fill('selVoice',j.voices)}).catch(function(){show('选项加载失败，下拉暂不可用；点一下任意按钮重试',true)})}
+function loadOptions(){fetch('/api/options',{method:'POST',body:JSON.stringify({token:tok})}).then(function(r){return r.json()}).then(function(j){if(!j.stages)return;document.getElementById('optRows').style.display='grid';fill('selStage',j.stages);fill('selPlan',j.plans);fill('selVoice',j.voices)}).catch(function(){show('选项加载失败，下拉暂不可用；点一下任意按钮重试',true)})}
 function fill(id,list){var s=document.getElementById(id);(list||[]).forEach(function(o){var e=document.createElement('option');e.value=o.key;e.textContent=o.name;s.appendChild(e)})}
-function sendText(){var t=document.getElementById('text').value.trim();if(!t)return;post('/api/text',{text:t}).then(function(j){if(j&&j.status!=='FAILED'&&j.status!=='NEED_CONFIRM')document.getElementById('text').value=''})}
+function sendText(){var t=document.getElementById('text').value.trim();if(!t)return;post('/api/text',{text:t}).then(function(j){if(j&&j.status!=='FAILED'&&j.status!=='NEED_CONFIRM')document.getElementById('text').value='';document.getElementById('text').blur()})}
 function speak(){var SR=window.webkitSpeechRecognition||window.SpeechRecognition;if(!SR){show('此浏览器不支持语音识别，请用 Chrome 或直接输入文字',true);return}var r=new SR();r.lang='zh-CN';r.interimResults=false;show('正在听…');r.onresult=function(e){var t=e.results[0][0].transcript;document.getElementById('text').value=t;post('/api/text',{text:t})};r.onerror=function(e){show('识别失败：'+e.error,true)};r.start()}
 function forget(){var t=tok;tok='';localStorage.removeItem('ys_token');enter();if(t)fetch('/api/unpair',{method:'POST',body:JSON.stringify({token:t})}).catch(function(){})}
+document.getElementById('text').addEventListener('keydown',function(e){if(e.key==='Enter'){e.preventDefault();sendText()}});
+document.getElementById('code').addEventListener('keydown',function(e){if(e.key==='Enter'){e.preventDefault();pair()}});
 enter()
-</script></body></html>"""
+</script></body></html>
+"""

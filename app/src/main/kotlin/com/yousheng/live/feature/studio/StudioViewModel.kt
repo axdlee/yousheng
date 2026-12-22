@@ -30,6 +30,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -83,11 +84,12 @@ class StudioViewModel(
     fun generate(form: Form) = AiJobRunner.submit("studio-generate", "写节目稿") {
         val cfg = settings.llmConfig()
         val review = settings.aiSettings.first().autoReview
-        val r = director.refresh(
+        val r = try { director.refresh(
             form.mode, form.categoryId.ifBlank { null }, form.theme.ifBlank { null }, form.goal.ifBlank { null },
             form.count, sessionId = null, config = cfg, style = form.style.ifBlank { null }, autoReview = review,
-        )
-        _message.emit(r.fold({ it.job.message ?: "已完成" }, { "生成失败：" + LlmClient.friendly(it) }))
+        ) } catch (e: CancellationException) { _message.tryEmit("已取消"); throw e }
+        // 被取消不是失败：文案只说「已取消」
+        _message.emit(r.fold({ it.job.message ?: "已完成" }, { if (it.message == "已取消") "已取消" else "生成失败：" + LlmClient.friendly(it) }))
     }
 
     fun setAutoReview(on: Boolean) = viewModelScope.launch { settings.setAutoReview(on) }
@@ -107,6 +109,7 @@ class StudioViewModel(
     val todayLine: kotlinx.coroutines.flow.StateFlow<String> = com.yousheng.live.core.data.dayStartFlow(clock).map { lineFor(it) }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), lineFor(clock()))
 
     fun proposeTodayTheme() = viewModelScope.launch {
+        if (_busy.value) return@launch   // 连点保护（第十六轮）
         if (!configured.value) { AiMissingPrompt.show(); return@launch }
         _busy.value = true
         val logs = ArrayList<AiCallLog>()
@@ -121,6 +124,7 @@ class StudioViewModel(
     fun discardTodayTheme() { todayTheme.value = null }
 
     fun generateWorkStory(features: String) = viewModelScope.launch {
+        if (_busy.value) return@launch   // 连点保护（第十六轮）
         if (!configured.value) { AiMissingPrompt.show(); return@launch }
         if (features.isBlank()) { _message.emit("先写一两句作品特点"); return@launch }
         _busy.value = true
@@ -153,7 +157,7 @@ class StudioViewModel(
             val cfg = settings.llmConfig()
             val review = settings.aiSettings.first().autoReview
             val r = director.rewrite(j.categoryId, j.requestedCount, cfg, review, styleName = j.theme.ifBlank { null })
-            _message.emit(r.fold({ "改写完成：" + (it.job.message ?: "已完成") }, { "改写失败：" + LlmClient.friendly(it) }))
+            _message.emit(r.fold({ "改写完成：" + (it.job.message ?: "已完成") }, { if (it.message == "已取消") "已取消" else "改写失败：" + LlmClient.friendly(it) }))
         }
     }
 

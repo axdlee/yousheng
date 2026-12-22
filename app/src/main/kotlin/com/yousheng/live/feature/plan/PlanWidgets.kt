@@ -47,6 +47,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -73,7 +75,7 @@ import kotlin.math.roundToInt
 internal fun InField(label: String, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(label, style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, letterSpacing = 0.7.sp), color = MaterialTheme.colorScheme.onSurfaceVariant)
-        content()
+        androidx.compose.runtime.CompositionLocalProvider(com.yousheng.live.ui.components.LocalYsFieldDesc provides label) { content() }
     }
 }
 
@@ -255,10 +257,10 @@ fun SegmentEditorDialog(
                                     val pinned = m.id in seg.pinnedMaterialIds
                                     val excluded = m.id in seg.excludedMaterialIds
                                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                        Checkbox(checked = pinned, onCheckedChange = {
+                                        Checkbox(checked = pinned, modifier = Modifier.semantics { contentDescription = "必播：" + m.title }, onCheckedChange = {
                                             seg = seg.copy(pinnedMaterialIds = if (pinned) seg.pinnedMaterialIds - m.id else (seg.pinnedMaterialIds + m.id).distinct(), excludedMaterialIds = seg.excludedMaterialIds - m.id)
                                         })
-                                        Checkbox(checked = excluded, onCheckedChange = {
+                                        Checkbox(checked = excluded, modifier = Modifier.semantics { contentDescription = "排除：" + m.title }, onCheckedChange = {
                                             seg = seg.copy(excludedMaterialIds = if (excluded) seg.excludedMaterialIds - m.id else (seg.excludedMaterialIds + m.id).distinct(), pinnedMaterialIds = seg.pinnedMaterialIds - m.id)
                                         })
                                         Text(m.title, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))

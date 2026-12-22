@@ -45,6 +45,7 @@ class KnowledgeViewModel(private val dao: com.yousheng.live.core.data.db.Knowled
     fun draftKnowledge(sentence: String, existing: KnowledgeItem? = null, onDone: (title: String, content: String, category: String) -> Unit) = viewModelScope.launch {
         val d = sentence.trim()
         if (d.isEmpty()) { message.value = if (existing == null) "先写一句话：你的经历、做法、经验或常被问的问题" else "先补充一句要融进去的内容"; return@launch }
+        if (draftingKnowledge.value) return@launch   // 连点保护（第十六轮）
         val cfg = settings.llmConfig()
         if (!cfg.isConfigured) { AiMissingPrompt.show(); return@launch }
         draftingKnowledge.value = true

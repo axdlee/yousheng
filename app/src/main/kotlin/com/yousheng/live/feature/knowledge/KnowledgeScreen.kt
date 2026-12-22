@@ -29,6 +29,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -38,6 +42,7 @@ import com.yousheng.live.core.model.KnowledgeItem
 import com.yousheng.live.feature.plan.InField
 import com.yousheng.live.feature.plan.TextAction
 import com.yousheng.live.ui.components.YsCard
+import com.yousheng.live.ui.components.YsConfirmDialog
 import com.yousheng.live.ui.components.YsField
 import com.yousheng.live.ui.components.YsHelpTip
 import com.yousheng.live.ui.components.YsPill
@@ -105,7 +110,8 @@ private fun categoryLabel(key: String) = KnowledgeViewModel.CATEGORIES.firstOrNu
 private fun KnowledgeCard(item: KnowledgeItem, checked: Boolean, onToggle: (Boolean) -> Unit, onEdit: () -> Unit) {
     YsCard {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Checkbox(checked = checked, onCheckedChange = onToggle)
+            // 复选框是批量选择（确认 / 取消确认 / 删除），不是确认开关本身；确认状态由右侧胶囊文字读出
+            Checkbox(checked = checked, onCheckedChange = onToggle, modifier = Modifier.semantics { contentDescription = "选择：" + item.title })
             Column(Modifier.weight(1f)) {
                 Text(item.title, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = MaterialTheme.colorScheme.onSurface)
                 Text(categoryLabel(item.category), style = MaterialTheme.typography.labelSmall, color = GoldPrimary, modifier = Modifier.padding(top = 3.dp))
@@ -125,8 +131,12 @@ private fun EditDialog(item: KnowledgeItem, vm: KnowledgeViewModel) {
     var content by rememberSaveable { mutableStateOf(item.content) }
     var category by rememberSaveable { mutableStateOf(item.category) }
     var confirmed by rememberSaveable { mutableStateOf(item.confirmed) }
+    // 已经敲了字再按返回 / 点「取消」：先问一句，避免长文本草稿被误触丢掉（第二十轮）
+    var confirmDiscard by rememberSaveable { mutableStateOf(false) }
+    val dirty = title != item.title || content != item.content || category != item.category
+    val requestClose = { if (dirty && (title.isNotBlank() || content.isNotBlank())) confirmDiscard = true else vm.cancel() }
     AlertDialog(
-        onDismissRequest = { vm.cancel() },
+        onDismissRequest = requestClose,
         title = { Text(if (item.title.isEmpty()) "新增知识" else "编辑知识") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -174,8 +184,9 @@ private fun EditDialog(item: KnowledgeItem, vm: KnowledgeViewModel) {
                     }
                     YsPrimaryButton(if (generating) "生成中…" else "用 AI 生成风格名与提示词", { vm.suggestStyle(desc) { n, p -> title = n; content = p } }, enabled = desc.isNotBlank() && !generating)
                 }
-                Row(Modifier.heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Checkbox(checked = confirmed, onCheckedChange = { confirmed = it })
+                // 整行可切换（读屏读到「已确认是事实」而不是一颗无名复选框）
+                Row(Modifier.heightIn(min = 44.dp).toggleable(value = confirmed, role = Role.Checkbox, onValueChange = { confirmed = it }), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Checkbox(checked = confirmed, onCheckedChange = null)
                     Text("已确认是事实", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
                     YsHelpTip("已确认的条目才会作为事实提供给 AI 原创生成参考；未确认的不会进入提示词")
                 }
@@ -185,6 +196,10 @@ private fun EditDialog(item: KnowledgeItem, vm: KnowledgeViewModel) {
             }
         },
         confirmButton = { TextAction("保存", { vm.save(title, content, category, confirmed) { merged, _ -> vm.message.value = if (merged) "已有同名条目，已并进「" + title + "」" else null } }, enabled = title.isNotBlank() && content.isNotBlank() && !(confirmed && vm.isTemplateDraft(content))) },
-        dismissButton = { TextAction("取消", { vm.cancel() }, color = MaterialTheme.colorScheme.onSurface) },
+        dismissButton = { TextAction("取消", requestClose, color = MaterialTheme.colorScheme.onSurface) },
+    )
+    if (confirmDiscard) YsConfirmDialog(
+        title = "放弃未保存的修改？", text = "刚写的标题和内容不会保存。", confirmLabel = "放弃",
+        onConfirm = { vm.cancel() }, onDismiss = { confirmDiscard = false },
     )
 }

@@ -12,9 +12,12 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -76,7 +79,9 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
     // 模拟器等读不到 cpufreq 时为 0/空/1（goldfish 恒返回 1 kHz），低于 10 MHz 一律视为读不到，显示「—」而不是误导性的 0 MHz
     val cpuFreq = runCatching { (0 until 8).mapNotNull { File("/sys/devices/system/cpu/cpu" + it + "/cpufreq/scaling_cur_freq").takeIf { f -> f.exists() }?.readText()?.trim()?.toIntOrNull() } }.getOrDefault(emptyList()).filter { it >= 10_000 }
     val pss = Debug.getPss() / 1024
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { refresh++ }
+    // 固定拒绝时系统不弹窗：改引到应用信息页（第十九轮）
+    val askNotif = com.yousheng.live.ui.components.rememberPermissionRequest(Manifest.permission.POST_NOTIFICATIONS, "通知") { _, _ -> refresh++ }
+    val askMic = com.yousheng.live.ui.components.rememberPermissionRequest(Manifest.permission.RECORD_AUDIO, "麦克风") { _, _ -> refresh++ }
     var exportMsg by remember { mutableStateOf<String?>(null) }
     var confirmClear by remember { mutableStateOf(false) }
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
@@ -95,8 +100,8 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
         YsScrollColumn(padding) {
             YsCard {
                 Column(Modifier.fillMaxWidth()) {
-                    Item("通知权限", if (notif) "已授权" else "未授权", notif) { if (Build.VERSION.SDK_INT >= 33) launcher.launch(Manifest.permission.POST_NOTIFICATIONS) }
-                    Item("麦克风权限", if (mic) "已授权" else "未授权", mic) { launcher.launch(Manifest.permission.RECORD_AUDIO) }
+                    Item("通知权限", if (notif) "已授权" else "未授权", notif) { if (Build.VERSION.SDK_INT >= 33) askNotif() }
+                    Item("麦克风权限", if (mic) "已授权" else "未授权", mic) { askMic() }
                     Item("悬浮窗权限", if (overlay) "已授权" else "未授权", overlay) { ctx.startActivity(android.content.Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, android.net.Uri.parse("package:" + ctx.packageName)).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
                     Item("电池优化白名单", if (batteryOk) "已忽略电池优化" else "受限制（ColorOS 可能冻结后台）", batteryOk) { ctx.startActivity(android.content.Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, android.net.Uri.parse("package:" + ctx.packageName)).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
                     Item("自启动管理", "ColorOS 需允许自启动 / 关联启动，被杀后才会自己回来", true, alwaysFix = true) {
@@ -143,14 +148,18 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
 /** 诊断项行：标题 + 状态值（异常红字）+ 未通过时的「修复」 */
 @Composable
 private fun Item(label: String, value: String, ok: Boolean, divider: Boolean = true, alwaysFix: Boolean = false, fix: (() -> Unit)? = null) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 64.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+    // 顶对齐：窄屏下副标题折成多行时，「去设置」仍贴着标题那一行（居中会夹在两行副标题中间）
+    // 有「修复」入口时整行可点（用户多半点的是标题那一行，第十九轮）
+    val canFix = fix != null && (!ok || alwaysFix)
+    Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(vertical = 6.dp).then(if (canFix) Modifier.clickable { fix?.invoke() } else Modifier), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.SpaceBetween) {
         Column(Modifier.weight(1f)) {
             Text(label, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium))
             Spacer(Modifier.height(3.dp))
             Text(value, style = MaterialTheme.typography.bodyMedium, color = if (ok) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error)
         }
         // alwaysFix：查不到系统开关状态的项（如 ColorOS 自启动）不管合不合格都给「去设置」入口
-        if (fix != null && (!ok || alwaysFix)) TextAction(if (alwaysFix) "去设置" else "修复", fix)
+        // 「去设置」与标题首行基线对齐：窄屏下副标题折成多行时，居中会夹在两行副标题之间
+        if (fix != null && (!ok || alwaysFix)) Box(Modifier.padding(top = 3.dp, start = 10.dp)) { TextAction(if (alwaysFix) "去设置" else "修复", fix) }
     }
     if (divider) Hairline()
 }

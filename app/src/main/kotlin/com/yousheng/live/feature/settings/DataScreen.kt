@@ -86,10 +86,11 @@ fun DataScreen(onBack: () -> Unit) {
                     Spacer(Modifier.width(6.dp))
                     YsHelpTip("备份包含素材、方案、知识库、播放历史，以及主播档案、多音字规则、引擎与语音等非敏感偏好；不含 API Key、AI 服务商与云端 TTS 配置、遥控配对。恢复会覆盖当前数据")
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    YsSecondaryButton("备份到文件", onClick = { exportLauncher.launch("yousheng-backup-" + java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US).format(java.util.Date()) + ".zip") }, icon = Icons.Outlined.Upload, modifier = Modifier.weight(1f), fill = true)
-                    YsSecondaryButton("从文件恢复", onClick = { confirm = "恢复" }, icon = Icons.Outlined.Download, modifier = Modifier.weight(1f), fill = true)
-                }
+                // 同清理 / 重置：窄屏大字号下叠成整行（1.3× 360dp 曾省略成「备份到…」「从文件…」，第十四轮）
+                com.yousheng.live.ui.components.YsButtonRow(
+                    left = { m -> YsSecondaryButton("备份到文件", onClick = { exportLauncher.launch("yousheng-backup-" + java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US).format(java.util.Date()) + ".zip") }, icon = Icons.Outlined.Upload, modifier = m, fill = true) },
+                    right = { m -> YsSecondaryButton("从文件恢复", onClick = { confirm = "恢复" }, icon = Icons.Outlined.Download, modifier = m, fill = true) },
+                )
                 if (msg.isNotBlank()) Text(msg, style = MaterialTheme.typography.bodyMedium, color = if (msg.contains("失败")) cs.error else cs.primary)
             }
             YsCard {
@@ -109,11 +110,11 @@ fun DataScreen(onBack: () -> Unit) {
                         }
                     }
                 }
-                // 大字号下两个按钮放不下时自动换行，不再截成「重置全部…」
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    YsSecondaryButton("清理缓存", onClick = { confirm = "清理缓存" }, modifier = Modifier.weight(1f), fill = true)
-                    YsSecondaryButton("重置全部数据", onClick = { confirm = "重置" }, icon = Icons.Outlined.DeleteOutline, modifier = Modifier.weight(1f), fill = true)
-                }
+                // 窄屏 / 大字号下两个按钮放不下就上下叠成整行（此前 FlowRow 把第二枚压成「从文件…」）
+                com.yousheng.live.ui.components.YsButtonRow(
+                    left = { m -> YsSecondaryButton("清理缓存", onClick = { confirm = "清理缓存" }, modifier = m, fill = true) },
+                    right = { m -> YsSecondaryButton("重置全部数据", onClick = { confirm = "重置" }, icon = Icons.Outlined.DeleteOutline, modifier = m, fill = true, danger = true) },
+                )
             }
         }
     }

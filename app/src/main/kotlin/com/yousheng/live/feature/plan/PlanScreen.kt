@@ -15,6 +15,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.LaunchedEffect
 import com.yousheng.live.core.model.SegmentKind
 import com.yousheng.live.core.model.SegmentUnit
+import com.yousheng.live.ui.components.YsFab
 import com.yousheng.live.ui.components.YsField
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
@@ -67,9 +68,9 @@ fun PlanScreen(vm: PlanViewModel = viewModel(factory = PlanViewModel.factory()),
         bottomBar = bottomBar,
         showTopBar = false,
         snackbarHost = { SnackbarHost(snackbar) },
-        floatingActionButton = { YsPrimaryButton("新建方案", onClick = { onEdit(null) }, icon = Icons.Outlined.Add, fill = false) },
+        floatingActionButton = { YsFab("新建方案", Icons.Outlined.Add) { onEdit(null) } },
     ) { padding ->
-        YsScrollColumn(padding) {
+        YsScrollColumn(padding, bottomSpace = 104.dp) {
             YsBrandHeader(
                 "节目编排", rows.size.toString() + " 个方案" + (playing?.let { " · 正在播放「" + it.plan.name + "」" } ?: ""),
                 actions = {
@@ -109,10 +110,11 @@ fun PlanScreen(vm: PlanViewModel = viewModel(factory = PlanViewModel.factory()),
                     // 种子方案带的是固定时间戳（2023-11），不是用户改过的：只标「内置方案」，别显示一个假日期
                     val meta = if (row.plan.updatedAt <= 0) "" else if (row.plan.updatedAt < 1_701_000_000_000L) "内置方案 · 版本 " + row.plan.revision else "版本 " + row.plan.revision + " · " + java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.CHINA).format(Date(row.plan.updatedAt))
                     if (meta.isNotEmpty()) Text(meta, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        YsSecondaryButton(if (idle) "使用并播放" else "当前条结束后切换", { vm.usePlan(context, row.plan.id) }, enabled = !current, icon = Icons.Outlined.PlayArrow, modifier = Modifier.weight(1f), fill = true)
-                        YsSecondaryButton("编辑", { onEdit(row.plan.id) }, icon = Icons.Outlined.Edit, modifier = Modifier.weight(1f), fill = true)
-                    }
+                    // 窄屏放不下两个就上下叠放，不让「使用并播放」省略成「使用并…」
+                    com.yousheng.live.ui.components.YsButtonRow(
+                        left = { m -> YsSecondaryButton(if (idle) "使用并播放" else "当前条结束后切换", { vm.usePlan(context, row.plan.id) }, enabled = !current, icon = Icons.Outlined.PlayArrow, modifier = m, fill = true) },
+                        right = { m -> YsSecondaryButton("编辑", { onEdit(row.plan.id) }, icon = Icons.Outlined.Edit, modifier = m, fill = true) },
+                    )
                 }
             }
         }

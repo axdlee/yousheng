@@ -63,10 +63,10 @@ fun RemoteSettingsScreen(onBack: () -> Unit) {
                     Text("副机地址", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                     Text(url ?: "", style = MaterialTheme.typography.titleLarge.copy(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Medium), color = cs.onSurface)
                     Text("本机 Wi-Fi：" + (RemoteControlServer.localAddress() ?: "未连接"), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        YsSecondaryButton("复制地址", onClick = { url?.let { clipboard.setText(AnnotatedString(it)) } }, icon = Icons.Outlined.ContentCopy, modifier = Modifier.weight(1f))
-                        YsSecondaryButton("生成配对码", onClick = { RemoteControl.newPairingCode() }, icon = Icons.Outlined.VpnKey, modifier = Modifier.weight(1f))
-                    }
+                    com.yousheng.live.ui.components.YsButtonRow(
+                        left = { m -> YsSecondaryButton("复制地址", onClick = { url?.let { clipboard.setText(AnnotatedString(it)) } }, icon = Icons.Outlined.ContentCopy, modifier = m, fill = true) },
+                        right = { m -> YsSecondaryButton("生成配对码", onClick = { RemoteControl.newPairingCode() }, icon = Icons.Outlined.VpnKey, modifier = m, fill = true) },
+                    )
                 }
                 pairing?.let { p ->
                     YsCard {

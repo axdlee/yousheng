@@ -86,6 +86,7 @@ import androidx.compose.foundation.clickable
 import com.yousheng.live.feature.voice.rememberVoiceEntries
 import androidx.compose.ui.draw.clip
 import androidx.compose.material3.HorizontalDivider
+import com.yousheng.live.ui.components.YsAiWorking
 import com.yousheng.live.ui.components.YsRow
 import com.yousheng.live.ui.components.YsRows
 import androidx.compose.ui.draw.drawWithContent
@@ -204,11 +205,14 @@ fun HomeScreen(
     val liveMaterialCount by remember { AppGraph.materials.observeLiveCount() }.collectAsState(initial = -1)
     val libraryEmpty = liveMaterialCount == 0 || plans.isEmpty()
 
-    // 通知权限延后到用户第一次开始播讲时请求，首次打开首页不打断探索。
-    val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    // 通知权限延后到用户第一次开始播讲时请求，首次打开首页不打断探索；拒绝时说清丢了什么，系统「不再询问」时由 rememberPermissionRequest 引去设置（第十九轮）
+    val askNotification = com.yousheng.live.ui.components.rememberPermissionRequest(Manifest.permission.POST_NOTIFICATIONS, "通知") { granted, systemFixed ->
+        // 系统已固定拒绝时 rememberPermissionRequest 会弹「去设置」说明，这里只接还能再弹的那次拒绝
+        if (!granted && !systemFixed) scope.launch { snackbar.showSnackbar("通知权限没开：媒体卡片不受影响，但 AI 生成进度和「全部取消」的通知会看不到", duration = SnackbarDuration.Long) }
+    }
     fun requestNotificationIfNeeded() {
         if (android.os.Build.VERSION.SDK_INT >= 33 && androidx.core.content.ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            askNotification()
         }
     }
     // 每条命令回执一个 snackbar；可撤销的（暂停/收藏/屏蔽/音量）带「撤销」动作，失败的结果另有顶部粘性红卡
@@ -302,7 +306,9 @@ fun HomeScreen(
                 // 播放服务在后台发现的、需要用户处理的问题（如主音色参考文本坏了被清空）：粘住直到用户看到
                 PlaybackLink.notice.collectAsState().value?.let { NoticeCard(it, onDismiss = { PlaybackLink.clearNotice() }) }
                 PlaybackLink.info.collectAsState().value?.let { NoticeCard(it, onDismiss = { PlaybackLink.clearInfo() }, danger = false) }
-                if (needsSetup) SetupCard(llmCfg.isConfigured, profile, ttsReady, ttsLabel, bgOk = bgReady, onAi = onOpenAiSettings, onProfile = onOpenProfile, onVoice = onOpenVoiceSettings, onBg = onOpenDiagnostics, onGuide = { onOpenOnboarding(null) })
+                // 待命时准备卡是「下一步指引」排最前；开播后直播状态卡先上，准备卡让到状态卡后面（第二十三轮：播讲中首屏被准备卡占满，进度被挤到第二屏）
+                val live = snap.phase != SessionState.IDLE && snap.phase != SessionState.STOPPED
+                if (needsSetup && !live) SetupCard(llmCfg.isConfigured, profile, ttsReady, ttsLabel, bgOk = bgReady, onAi = onOpenAiSettings, onProfile = onOpenProfile, onVoice = onOpenVoiceSettings, onBg = onOpenDiagnostics, onGuide = { onOpenOnboarding(null) })
                 // 库空就引导（AI 没配也显示：主按钮按是否配好 AI 分流）；放在准备卡之后，首页一眼能看到下一步
                 if (libraryEmpty) YsEmptyGuide(
                     "库里还没有可播的内容",
@@ -331,10 +337,13 @@ fun HomeScreen(
                     onStop = { send(CommandAction.STOP) },
                     onFixTts = onOpenVoiceSettings,
                 )
-                QuickChips(snap, onMusic = { send(CommandAction.MUSIC_ONLY, "minutes" to "5") }, onSilence = { send(CommandAction.SILENCE, "minutes" to "5") }, onSkip = { send(CommandAction.SKIP_ITEM) })
+                if (needsSetup && live) SetupCard(llmCfg.isConfigured, profile, ttsReady, ttsLabel, bgOk = bgReady, onAi = onOpenAiSettings, onProfile = onOpenProfile, onVoice = onOpenVoiceSettings, onBg = onOpenDiagnostics, onGuide = { onOpenOnboarding(null) })
+                // 只有状态大卡读进度（positionMs 每 500 ms→1 s 变一次）；其余卡片拿去掉进度的快照，内容不变就跳过重组（第二十三轮：播讲中首页 2 Hz 整页重组）
+                val still = snap.copy(positionMs = 0)
+                QuickChips(still, onMusic = { send(CommandAction.MUSIC_ONLY, "minutes" to "5") }, onSilence = { send(CommandAction.SILENCE, "minutes" to "5") }, onSkip = { send(CommandAction.SKIP_ITEM) })
                 CommandCard(onDispatch = { c -> scope.launch { PlaybackLink.send(context, c) } }, onMessage = { msg -> scope.launch { snackbar.showSnackbar(msg, duration = SnackbarDuration.Long) } }, onAskOpenPlans = { msg -> scope.launch { val r = snackbar.showSnackbar(msg, actionLabel = "打开方案列表", duration = SnackbarDuration.Long); if (r == SnackbarResult.ActionPerformed) onPlans() } })
-                VolumeCard(snap)
-                ContentCard(snap, ttsReady = ttsReady, voiceName = voiceEntries.firstOrNull { it.profile.id == snap.voiceId.ifBlank { duo.voiceId } }?.meta?.name ?: "", onFixTts = onOpenVoiceSettings) { send(CommandAction.SET_AUTOGEN, "value" to it.toString()) }
+                VolumeCard(still)
+                ContentCard(still, ttsReady = ttsReady, voiceName = voiceEntries.firstOrNull { it.profile.id == snap.voiceId.ifBlank { duo.voiceId } }?.meta?.name ?: "", onFixTts = onOpenVoiceSettings) { send(CommandAction.SET_AUTOGEN, "value" to it.toString()) }
                 QueueCard(
             queue.filter { it.status == QueueItemStatus.PENDING }.sortedBy { it.position },
             onPlay = { q -> q.materialId?.let { dispatchNow(CommandAction.PLAY_MATERIALS, "ids" to it) } },
@@ -464,7 +473,8 @@ private fun SetupRow(ok: Boolean, title: String, subtitle: String, onClick: () -
             Text(title, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface)
             Text(subtitle, fontSize = 12.sp, lineHeight = 17.sp, color = if (ok) MaterialTheme.colorScheme.onSurfaceVariant else CandleAccent)
         }
-        Text(if (ok) "" else "去", fontSize = 12.sp, color = GoldPrimary)
+        // 窄屏下副标题会一直顶到右侧「去」：隔开一点
+        if (!ok) { Spacer(Modifier.width(10.dp)); Text("去", fontSize = 12.sp, color = GoldPrimary) }
     }
 }
 
@@ -514,15 +524,17 @@ private fun HeroCard(snap: PlaybackSnapshot, restoreHint: Boolean, onPlay: () ->
             }
             if (!dupStatus) {
                 Spacer(Modifier.height(10.dp))
-                Text(snap.status, style = MaterialTheme.typography.bodySmall, color = Color(0xFFE8D9B8), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(snap.status, style = MaterialTheme.typography.bodySmall, color = Color(0xFFF0E4CC), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             // TTS 不可用导致底乐垫场时（占位态下标题就是这段状态文本，dupStatus=true），就地给一个去配置播讲声音的入口
-            if (onFixTts != null && snap.status.contains("TTS 暂不可用")) {
+            if (onFixTts != null && snap.status.contains("播讲引擎暂不可用")) {
                 Text(
                     "去配置播讲声音 →", style = MaterialTheme.typography.labelLarge, color = GoldPrimary,
                     modifier = Modifier.padding(top = 4.dp).clip(YsShape.Pill).clickableNoRipple(onFixTts).padding(vertical = 8.dp),
                 )
             }
+            // 云端等待态放大卡里：首页不再悬浮遮挡底部的播讲按钮（第二十轮）
+            YsAiWorking(Modifier.padding(top = 8.dp), horizontalPadding = 0.dp)
             if (snap.durationMs > 0) {
                 Spacer(Modifier.height(16.dp))
                 ProgressTrack((snap.positionMs.toFloat() / snap.durationMs).coerceIn(0f, 1f))
@@ -583,7 +595,8 @@ private fun ProgressTrack(fraction: Float) {
 }
 
 /** 大卡内的次要文字色 */
-private val HeroMuted = Color(0xFFB9B2A6)
+// 大卡次要文字：在渐变最亮处（#4C7A5C）对比度 3.6、中段 5.2，原 #B9B2A6 只有 2.4/3.4（第十三轮对比度量化）
+private val HeroMuted = Color(0xFFE2DBCD)
 
 /** 头部快捷键：36dp 圆角方块，激活时金底墨图标（与右下品牌印章同宽）。 */
 @Composable
@@ -655,7 +668,7 @@ private fun CommandCard(onDispatch: (Command) -> Unit, onMessage: (String) -> Un
     }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            YsField(text, { text = it }, "对我说：暂停 / 下一条 / 音乐小一点", modifier = Modifier.weight(1f))
+            YsField(text, { text = it }, "对我说：暂停 / 下一条 / 音乐小一点", modifier = Modifier.weight(1f), onSubmit = { execute(text) })
             YsPrimaryButton("执行", onClick = { execute(text) }, enabled = text.isNotBlank(), fill = false)
         }
         if (history.isNotEmpty()) {
@@ -696,7 +709,7 @@ private fun ContentCard(snap: PlaybackSnapshot, ttsReady: Boolean, voiceName: St
             YsSwitch(checked = snap.autogen, onCheckedChange = null)
         }
         Text(
-            "库存目标 " + snap.stockTargetMin + " 分钟 · TTS " + (if (ttsReady) "已就绪" else "未配置") + " · 音色 " + snap.voiceName.ifEmpty { voiceName }.ifEmpty { "—" },
+            "库存目标 " + snap.stockTargetMin + " 分钟 · 播讲引擎 " + (if (ttsReady) "已就绪" else "未配置") + " · 音色 " + snap.voiceName.ifEmpty { voiceName }.ifEmpty { "—" },
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         if (!ttsReady) {

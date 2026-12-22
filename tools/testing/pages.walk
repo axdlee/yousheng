@@ -33,7 +33,7 @@ back
 tap=智能偏好
 shot=preference
 back
-tap=遥控
+tap=遥控配对
 shot=remote
 back
 scroll
@@ -51,13 +51,14 @@ tapopt=阶段 00 探针
 shot=probe
 backopt
 back
-tap=方案
+# 首页「方案」小节标题与底栏「方案」同名：取文档流最后一个（底栏在最末）
+taplast=方案
 shot=plans
 tap=编辑
 shot=plan-editor
 back
 back
-tap=素材
+taplast=素材
 shot=materials
 tap=随机抽取 3 条试听
 wait=2500

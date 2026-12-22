@@ -22,6 +22,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.Alignment
@@ -66,11 +67,14 @@ fun ProfileScreen(onBack: () -> Unit, onOpenKnowledge: () -> Unit, onOpenAiSetti
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(Unit) { vm.message.collect { snackbar.showSnackbar(it) } }
 
-    var sentence by remember { mutableStateOf("") }
-    var form by remember { mutableStateOf(profile) }
+    // 一句话 AI 填写的输入与未保存的档案草稿都进 SavedStateHandle：旋转、进程被回收后重建都原样回来（第二十轮审查）
+    var sentence by rememberSaveable { mutableStateOf("") }
+    var draftJson by rememberSaveable { mutableStateOf<String?>(null) }
+    var form by remember { mutableStateOf(draftJson?.let(BroadcasterProfile::decode) ?: profile.normalized()) }
     var confirmReset by remember { mutableStateOf(false) }
-    // 没定义过阶段时给通用四段（不含主题词、不绑栏目），保存时一并写进档案
-    LaunchedEffect(profile) { form = if (profile.stages.isEmpty()) profile.copy(stages = StageRules.DEFAULTS) else profile }
+    // 没定义过阶段时给通用四段（不含主题词、不绑栏目），保存时一并写进档案；库里那份只在没有未保存草稿时覆盖表单
+    LaunchedEffect(profile) { if (draftJson == null) form = profile.normalized() }
+    LaunchedEffect(form) { draftJson = if (form != profile.normalized()) BroadcasterProfile.encode(form) else null }
     // AI 草稿到达：直接填进表单，使用者改完再保存
     LaunchedEffect(draft) {
         val d = draft ?: return@LaunchedEffect
@@ -113,12 +117,12 @@ fun ProfileScreen(onBack: () -> Unit, onOpenKnowledge: () -> Unit, onOpenAiSetti
                     YsHelpTip("生成播讲稿、排节目、定风格都按这份档案来；没写的就不提")
                 }
                 YsField(form.name, { form = form.copy(name = it.take(12)) }, "小筑", label = "主播名")
-                YsField(form.topics.joinToString("、"), { form = form.copy(topics = it.split('、', ',', '，').map { s -> s.trim() }.filter { s -> s.isNotEmpty() }) }, "手工银饰、耳环定制", singleLine = false, maxLines = 2, label = "直播主题 / 产品（逗号隔开，可多个）")
+                YsField(form.topics.joinToString("、"), { form = form.copy(topics = it.split('、', ',', '，').map { s -> s.trim() }.filter { s -> s.isNotEmpty() }) }, "手工银饰、耳环定制", singleLine = true, label = "直播主题 / 产品（逗号隔开，可多个）")
                 YsField(form.background, { form = form.copy(background = it) }, "做了十年手工银饰，从爱好变成职业……", singleLine = false, maxLines = 5, label = "背景介绍")
-                YsField(form.specialties.joinToString("、"), { form = form.copy(specialties = it.split('、', ',', '，').map { s -> s.trim() }.filter { s -> s.isNotEmpty() }) }, "焊接、镶嵌、聊聊材料真假", singleLine = false, maxLines = 2, label = "特长 / 拿手话题")
+                YsField(form.specialties.joinToString("、"), { form = form.copy(specialties = it.split('、', ',', '，').map { s -> s.trim() }.filter { s -> s.isNotEmpty() }) }, "焊接、镶嵌、聊聊材料真假", singleLine = true, label = "特长 / 拿手话题")
                 YsField(form.tone, { form = form.copy(tone = it) }, "温柔慢聊，偶尔幽默", singleLine = false, maxLines = 2, label = "语气与风格")
                 YsField(form.audience, { form = form.copy(audience = it) }, "25–40 岁、对这个主题感兴趣的普通人", singleLine = false, maxLines = 2, label = "观众是谁")
-                YsField(form.avoid.joinToString("、"), { form = form.copy(avoid = it.split('、', ',', '，').map { s -> s.trim() }.filter { s -> s.isNotEmpty() }) }, "竞品、政治、价格以外的隐私", singleLine = false, maxLines = 2, label = "不要提到的")
+                YsField(form.avoid.joinToString("、"), { form = form.copy(avoid = it.split('、', ',', '，').map { s -> s.trim() }.filter { s -> s.isNotEmpty() }) }, "竞品、政治、价格以外的隐私", singleLine = true, label = "不要提到的")
                 YsPrimaryButton("保存档案", { vm.save(form) }, enabled = !busy)
                 YsSecondaryButton("清空档案", { confirmReset = true }, enabled = !profile.isDefault)
                     if (confirmReset) com.yousheng.live.ui.components.YsConfirmDialog(
@@ -208,3 +212,6 @@ private fun StageEditor(st: StageRule, categories: List<Category>, onChange: (St
         YsSwitchRow("多留白", "这个阶段多留白，少打断手上的事", st.moreSilence, { onChange(st.copy(moreSilence = it)) })
     }
 }
+
+/** 没定义过阶段时补通用四段：表单、草稿比对都用归一化后的档案 */
+private fun BroadcasterProfile.normalized() = if (stages.isEmpty()) copy(stages = StageRules.DEFAULTS) else this

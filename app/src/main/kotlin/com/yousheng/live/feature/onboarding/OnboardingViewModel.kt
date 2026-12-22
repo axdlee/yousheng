@@ -181,6 +181,7 @@ class OnboardingViewModel(private val startStep: String? = null) : ViewModel() {
     fun draftProfile() = viewModelScope.launch {
         val s = sentence.value.trim()
         if (s.length < 6) { message.value = "再多说一句：做什么、给谁看、什么语气"; return@launch }
+        if (drafting.value) return@launch   // 连点保护（第十六轮）
         val cfg = settings.llmConfig()
         if (!cfg.isConfigured) { message.value = "还没配置云端 AI：先手动填写，或回上一步配置"; return@launch }
         drafting.value = true

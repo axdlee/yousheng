@@ -59,8 +59,8 @@ class VoiceProfileViewModel(private val db: YouShengDatabase, private val settin
     fun setEngine(e: String) = viewModelScope.launch { settings.setTtsEngine(e) }
     /** 固定音色只走调度器：服务校验通过才写设置，不可用时把原因给用户 */
     fun setFixed(id: String) = viewModelScope.launch {
-        val r = PlaybackLink.send(AppGraph.appCtx, Command(CommandAction.SET_VOICE, CommandSource.UI, ApplyMode.NOW, mapOf("id" to id)))
-        if (r.status != CommandStatus.APPLIED) message.emit(r.message)
+        // 回执（含失败原因）由根级 snackbar 统一提示，页面不再重复一次
+        PlaybackLink.send(AppGraph.appCtx, Command(CommandAction.SET_VOICE, CommandSource.UI, ApplyMode.NOW, mapOf("id" to id)))
     }
     fun setPauseScale(percent: Int) = viewModelScope.launch { settings.setPauseScale(percent) }
     fun toggleFavorite(v: VoiceProfile) = viewModelScope.launch { db.voiceProfileDao().setFavorite(v.id, !v.favorite) }
@@ -173,6 +173,14 @@ class VoiceProfileViewModel(private val db: YouShengDatabase, private val settin
         recorder = rec; recording.value = true
         cloneMsg.value = "录音中…照着参考文本念，念完点「停止并导入」（最多 12 秒）"
         viewModelScope.launch { kotlinx.coroutines.delay(ZipVoiceTtsEngine.MAX_REF_SECONDS * 1000L + 800); if (recording.value) stopRecord(name, text, recordCloudModel) }
+    }
+    /** 面板被收起时放弃正在进行的录音：不放弃的话 12 秒后会自动落成一个音色（第二十轮） */
+    fun cancelRecord() {
+        val rec = recorder ?: return
+        recorder = null
+        recording.value = false
+        cloneMsg.value = "已取消录音"
+        viewModelScope.launch(Dispatchers.IO) { runCatching { rec.stop() } }
     }
     private fun stopRecord(name: String, text: String, cloudModel: String? = recordCloudModel) = viewModelScope.launch {
         val rec = recorder ?: return@launch

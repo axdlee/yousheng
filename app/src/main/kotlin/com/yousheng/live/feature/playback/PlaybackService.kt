@@ -142,6 +142,8 @@ class PlaybackService : MediaSessionService() {
     private var voice: VoiceProfile? = null
     private var phase = SessionState.IDLE
     private var phaseBeforePause: SessionState = SessionState.PLAYING
+    /** 来电等短暂丢失导致的暂停：焦点还回来才自动恢复（永久丢失不恢复） */
+    private var pausedByTransientFocus = false
     private var currentItem: QueueItem? = null
     /** 临时插播队列：下一条播完（或 now=true 立即）后优先播出，不进入方案。 */
     private val pendingInserts = ArrayDeque<QueueItem>()
@@ -440,9 +442,13 @@ class PlaybackService : MediaSessionService() {
     /** 新开场：方案 → 素材池 → 会话 → 第一条。启动后立即让会话播放器出声（占位静音），Media3 据此提升前台，避免 startForegroundService 超时 ANR。 */
     private val startMutex = kotlinx.coroutines.sync.Mutex()
 
-    private suspend fun startSession(planId: String?) = startMutex.withLock {
+    private suspend fun startSession(planId: String?, playFirst: List<String> = emptyList()): Unit = startMutex.withLock {
         // 「开始」快速双击 / 首页与浮窗连点会并发进来：锁内二次判定，不再落第二条孤儿会话（第五轮审计 L3）
-        if (session != null && phase != SessionState.STOPPED) return@withLock
+        if (session != null && phase != SessionState.STOPPED) {
+            // 已有会话（含刚恢复出的暂停会话）：点播登记成插播并立即恢复播放，不再另开一场（第二十轮）
+            if (playFirst.isNotEmpty()) control.insertItems(playFirst, now = true)
+            return@withLock
+        }
         val s = settings
         val p = withContext(Dispatchers.IO) { (planId ?: s.lastPlanId).let { db.planDao().byId(it) } ?: db.planDao().all().firstOrNull() }
             ?: run {
@@ -470,6 +476,8 @@ class PlaybackService : MediaSessionService() {
         log("SESSION", "开始播讲", mapOf("plan" to p.id, "planName" to p.name, "segments" to segs.size, "voice" to voice?.id))
         publish()
         playPlaceholder("正在准备播讲…")
+        // 点播开场：先登记插播再推进，否则首条会被调度器的选条抢先，点播的要等一条播完才轮到（第二十轮）
+        if (playFirst.isNotEmpty()) control.insertItems(playFirst, now = false)
         advance()
     }
 
@@ -745,7 +753,7 @@ class PlaybackService : MediaSessionService() {
                         cloudBridgeCount++
                         log("TTS", "TTS 不可用，底乐垫场", mapOf("error" to lastSynthError, "minutes" to minutes, "streak" to cloudBridgeCount, "cloud" to (cloudCfg?.isConfigured == true), "zipvoice" to ZipVoiceTtsEngine.isModelReady(applicationContext)))
                         control.musicOnly(minutes)
-                        statusText = "TTS 暂不可用，底乐垫场 " + minutes + " 分钟后重试：" + (lastSynthError ?: "未配置引擎或冷却中")
+                        statusText = "播讲引擎暂不可用，先用底乐垫场 " + minutes + " 分钟后重试：" + (lastSynthError ?: "未配置引擎或冷却中")
                         publish()
                         return
                     }
@@ -916,7 +924,8 @@ class PlaybackService : MediaSessionService() {
         tickerJob = scope.launch {
             while (isActive && phase == SessionState.PLAYING && currentItem?.kind == SegmentKind.SPEECH && !placeholder) {
                 publish()
-                delay(500)
+                // 进度按秒显示，500 ms 一次只多一倍重组与通知刷新（第二十三轮掉帧实测）
+                delay(1000)
             }
         }
     }
@@ -2411,8 +2420,11 @@ class PlaybackService : MediaSessionService() {
             promoteForeground()
             if (session == null || phase == SessionState.STOPPED) {
                 restored.await()
-                startSession(null)
+                // 待命时点播：插播随会话一起登记，开场第一条就是点播的素材
+                startSession(null, playFirst = targets.map { it.id })
                 if (session == null) return CommandStatus.FAILED to "还没有节目方案：先放一个示例方案或到 AI 创作室建一个"
+                log("PLAY", "点播", mapOf("count" to targets.size, "ids" to targets.take(5).joinToString(",") { it.title }))
+                return CommandStatus.APPLIED to "正在播放：" + targets.size + " 条"
             }
             val n = insertItems(targets.map { it.id }, now = true)
             log("PLAY", "点播", mapOf("count" to n, "ids" to targets.take(5).joinToString(",") { it.title }))
@@ -2515,6 +2527,21 @@ class PlaybackService : MediaSessionService() {
                 else -> return
             }
             scope.launch { onExternalPause(why) }
+        }
+
+        /**
+         * 来电这类「短暂丢失」在 ExoPlayer 1.11 里不改 playWhenReady，只挂 TRANSIENT_AUDIO_FOCUS_LOSS 抑制原因、焦点回来自己恢复：
+         * onPlayWhenReadyChanged 根本不回调。状态机必须在这里同步成「已暂停」并停底乐，否则通话里底乐继续响、首页仍显示直播中（第二十三轮模拟器来电实测）。
+         */
+        override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
+            if (playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS) {
+                pausedByTransientFocus = true
+                scope.launch { onExternalPause("来电等短暂打断") }
+            } else if (playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE && pausedByTransientFocus) {
+                // 焦点还回来了：条目在播时 ExoPlayer 自己恢复、onIsPlayingChanged 会走 resume()；只听音乐 / 留白期间 speech 不出声，这里补一次
+                pausedByTransientFocus = false
+                scope.launch { if (phase == SessionState.PAUSED) control.resume() }
+            }
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {

@@ -28,6 +28,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.yousheng.live.feature.plan.TextAction
 import com.yousheng.live.core.model.Category
@@ -201,7 +202,7 @@ fun CategoryEditScreen(
                 InField("栏目名（2–6 字）") { YsField(form.name, { form = form.copy(name = it) }, "如 手作常识") }
                 InField("一句话说明") { YsField(form.description, { form = form.copy(description = it) }, "这个栏目讲什么、给谁听", maxLines = 2) }
                 InField("重复冷却（天）") {
-                    YsField(form.cooldownDays, { form = form.copy(cooldownDays = it.filter { c -> c.isDigit() }) }, "7")
+                    YsField(form.cooldownDays, { form = form.copy(cooldownDays = it.filter { c -> c.isDigit() }) }, "7", keyboardType = KeyboardType.Number)
                     Text("同一条素材多少天内不重复播；库存不足时会放宽而不是生成伪内容。", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }

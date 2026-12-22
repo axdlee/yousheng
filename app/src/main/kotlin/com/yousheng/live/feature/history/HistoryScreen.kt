@@ -1,5 +1,6 @@
 package com.yousheng.live.feature.history
 
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -29,6 +30,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
@@ -88,6 +90,8 @@ fun HistoryScreen(onBack: () -> Unit, onOpenHome: () -> Unit = {}, onEditMateria
     val planNames by vm.planNames.collectAsStateWithLifecycle()
     val selected by vm.selected.collectAsStateWithLifecycle()
     val detail by vm.detail.collectAsStateWithLifecycle()
+    // 会话复盘是页内二级视图：系统返回先回到列表，与顶栏箭头一致（第二十轮）
+    BackHandler(enabled = selected != null) { vm.select(null) }
     val fmt = remember { SimpleDateFormat("MM-dd HH:mm", Locale.CHINA) }
     val cs = MaterialTheme.colorScheme
 
@@ -134,6 +138,8 @@ fun HistoryScreen(onBack: () -> Unit, onOpenHome: () -> Unit = {}, onEditMateria
             var shownEvents by remember(selected) { mutableStateOf(40) }
     var metricToDelete by remember { mutableStateOf<Long?>(null) }
     var eventTarget by remember { mutableStateOf<PlayEvent?>(null) }
+            // 弹层必须放在 LazyColumn 外：它原本写在首个 item 里，统计卡滚出屏幕时该 item 被回收，点时间轴行什么都不出来（第二十轮）
+            Box(Modifier.fillMaxSize()) {
             LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = ListPadding, verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 item {
                     val s = d?.summary
@@ -162,29 +168,6 @@ fun HistoryScreen(onBack: () -> Unit, onOpenHome: () -> Unit = {}, onEditMateria
                             title = "删除这条平台数据？", text = "手工录入的在线 / 点赞 / 评论记录删掉就没了。",
                             onConfirm = { metricToDelete = null; vm.deleteMetric(id) }, onDismiss = { metricToDelete = null },
                         )
-                    }
-                    // 时间轴行点开：对这条素材 重播 / 收藏 / 本场不再播 / 去编辑（闭环审计 A③）
-                    val target = eventTarget?.materialId?.let { id -> id to (d?.titles?.get(id) ?: "这条内容") }
-                    if (target != null) {
-                        val (mid, title) = target
-                        val fav = mid in d?.favorites.orEmpty()
-                        val ctx = LocalContext.current
-                        val scope = rememberCoroutineScope()
-                        val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-                        val run: (CommandAction, Map<String, String>) -> Unit = { a, args ->
-                            scope.launch { PlaybackLink.send(ctx, Command(a, CommandSource.UI, ApplyMode.NOW, args)); eventTarget = null }
-                        }
-                        ModalBottomSheet(onDismissRequest = { eventTarget = null }, sheetState = sheet) {
-                            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(title, style = MaterialTheme.typography.titleMedium)
-                                Text("这条记录对应的素材可以马上重播、收藏，或让它本场不再出现", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Spacer(Modifier.height(10.dp))
-                                YsRow("重播这条", icon = Icons.Outlined.Replay, subtitle = "插到当前条之后立即播", showChevron = false, onClick = { run(CommandAction.PLAY_MATERIALS, mapOf("ids" to mid)) })
-                                YsRow(if (fav) "取消收藏" else "收藏", icon = if (fav) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder, subtitle = if (fav) "收藏的素材优先排进节目" else null, showChevron = false, onClick = { run(CommandAction.FAVORITE_CURRENT, mapOf("materialId" to mid, "value" to (!fav).toString())) })
-                                YsRow("本场不再播放", icon = Icons.Outlined.Block, subtitle = "跳过它，下一场恢复", showChevron = false, onClick = { run(CommandAction.BLOCK_CURRENT, mapOf("materialId" to mid)) })
-                                YsRow("编辑素材", icon = Icons.Outlined.Edit, showChevron = false, onClick = { eventTarget = null; onEditMaterial(mid) })
-                            }
-                        }
                     }
                 }
                 items(d?.metrics.orEmpty(), key = { "m" + it.id }) { m ->
@@ -223,6 +206,30 @@ fun HistoryScreen(onBack: () -> Unit, onOpenHome: () -> Unit = {}, onEditMateria
                         TextAction("显示更多（还有 " + (d.events.size - shownEvents) + " 条）", { shownEvents += 40 })
                     }
                 }
+            }
+            // 时间轴行点开：对这条素材 重播 / 收藏 / 本场不再播 / 去编辑（闭环审计 A③）
+                    val target = eventTarget?.materialId?.let { id -> id to (d?.titles?.get(id) ?: "这条内容") }
+                    if (target != null) {
+                        val (mid, title) = target
+                        val fav = mid in d?.favorites.orEmpty()
+                        val ctx = LocalContext.current
+                        val scope = rememberCoroutineScope()
+                        val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+                        val run: (CommandAction, Map<String, String>) -> Unit = { a, args ->
+                            scope.launch { PlaybackLink.send(ctx, Command(a, CommandSource.UI, ApplyMode.NOW, args)); eventTarget = null }
+                        }
+                        ModalBottomSheet(onDismissRequest = { eventTarget = null }, sheetState = sheet) {
+                            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(title, style = MaterialTheme.typography.titleMedium)
+                                Text("这条记录对应的素材可以马上重播、收藏，或让它本场不再出现", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Spacer(Modifier.height(10.dp))
+                                YsRow("重播这条", icon = Icons.Outlined.Replay, subtitle = "插到当前条之后立即播", showChevron = false, onClick = { run(CommandAction.PLAY_MATERIALS, mapOf("ids" to mid)) })
+                                YsRow(if (fav) "取消收藏" else "收藏", icon = if (fav) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder, subtitle = if (fav) "收藏的素材优先排进节目" else null, showChevron = false, onClick = { run(CommandAction.FAVORITE_CURRENT, mapOf("materialId" to mid, "value" to (!fav).toString())) })
+                                YsRow("本场不再播放", icon = Icons.Outlined.Block, subtitle = "跳过它，下一场恢复", showChevron = false, onClick = { run(CommandAction.BLOCK_CURRENT, mapOf("materialId" to mid)) })
+                                YsRow("编辑素材", icon = Icons.Outlined.Edit, showChevron = false, onClick = { eventTarget = null; onEditMaterial(mid) })
+                            }
+                        }
+                    }
             }
         }
     }

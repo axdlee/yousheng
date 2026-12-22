@@ -138,6 +138,8 @@ fun PreferenceScreen(onBack: () -> Unit) {
             YsCard {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     st?.themes?.forEach { (t, n) -> YsStatusPill(t + "×" + n, live = false) }
+                    // 没有主题时别留一个空卡片
+                    if (st?.themes?.isEmpty() != false) Text("暂无：直播里切换过的主题会记在这里", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
                 }
             }
             YsCard {

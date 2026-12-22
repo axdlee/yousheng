@@ -1,6 +1,8 @@
 package com.yousheng.live.feature.plan
 
 import android.content.Context
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
@@ -9,6 +11,7 @@ import com.yousheng.live.core.data.AppGraph
 import com.yousheng.live.core.data.PlanRepository
 import com.yousheng.live.core.data.PlanCodec
 import com.yousheng.live.core.data.SettingsRepository
+import com.yousheng.live.core.data.EditorDraft
 import com.yousheng.live.core.model.AiCallLog
 import com.yousheng.live.core.model.ApplyMode
 import com.yousheng.live.core.model.CommandAction
@@ -72,7 +75,26 @@ data class PlanEditorState(
     val valid: Boolean get() = name.isNotBlank() && segments.isNotEmpty()
 }
 
-class PlanViewModel(private val repo: PlanRepository, private val settings: SettingsRepository) : ViewModel() {
+/** 编辑页草稿（第二十轮）：方案名 / 描述 / 速度 / 默认音色与配额 / 段列表，与编辑页能改的字段一一对应 */
+@kotlinx.serialization.Serializable
+internal data class PlanDraft(
+    val planId: String?, val newPlan: Boolean, val name: String, val description: String, val speed: Float,
+    val defaultVoiceId: String?, val defaultAiRatio: Int?, val defaultFreshness: Int?, val segments: List<ProgramSegment>,
+)
+
+class PlanViewModel(private val repo: PlanRepository, private val settings: SettingsRepository, private val savedState: SavedStateHandle? = null) : ViewModel() {
+    private fun rememberDraft() {
+        val st = _editor.value
+        savedState?.set(EditorDraft.KEY, EditorDraft.encode(PlanDraft(st.planId, st.newPlan, st.name, st.description, st.speed, st.defaultVoiceId, st.defaultAiRatio, st.defaultFreshness, st.segments)))
+    }
+
+    /** 进程被回收后重建：同一方案（或同一个新建页）上次未保存的草稿优先于库里的内容（第二十轮审查） */
+    private fun PlanEditorState.withDraft(id: String?): PlanEditorState {
+        val d = EditorDraft.decode<PlanDraft>(savedState?.get<String>(EditorDraft.KEY)) ?: return this
+        if (d.planId != id || d.newPlan != (id == null)) return this
+        return copy(name = d.name, description = d.description, speed = d.speed, defaultVoiceId = d.defaultVoiceId, defaultAiRatio = d.defaultAiRatio, defaultFreshness = d.defaultFreshness, segments = d.segments, dirty = true)
+    }
+
     private val stock = MutableStateFlow<Map<String, Int>>(emptyMap())
     private val categories = MutableStateFlow<Map<String, String>>(emptyMap())
 
@@ -94,7 +116,7 @@ class PlanViewModel(private val repo: PlanRepository, private val settings: Sett
             val cur = _editor.value
             if (!cur.loading && (if (id == null) cur.newPlan else cur.planId == id)) return@launch
             if (id == null) {
-                _editor.value = PlanEditorState(loading = false, newPlan = true, name = "新方案", dirty = true)
+                _editor.value = PlanEditorState(loading = false, newPlan = true, name = "新方案", dirty = true).withDraft(id)
                 return@launch
             }
             val p = repo.plan(id) ?: run { _editor.value = PlanEditorState(loading = false, message = "方案不存在"); return@launch }
@@ -102,11 +124,11 @@ class PlanViewModel(private val repo: PlanRepository, private val settings: Sett
                 loading = false, planId = p.id, builtin = p.builtin, revision = p.revision, name = p.name, description = p.description, speed = p.speed,
                 defaultVoiceId = p.defaultVoiceId, defaultAiRatio = p.defaultAiRatio, defaultFreshness = p.defaultFreshness,
                 segments = repo.segmentsOf(p), revisions = repo.revisions(p.id),
-            )
+            ).withDraft(id)
         }
     }
 
-    private fun edit(block: (PlanEditorState) -> PlanEditorState) { _editor.value = block(_editor.value).copy(dirty = true, message = null) }
+    private fun edit(block: (PlanEditorState) -> PlanEditorState) { _editor.value = block(_editor.value).copy(dirty = true, message = null); rememberDraft() }
     fun setName(v: String) = edit { it.copy(name = v, dirty = true) }
     fun setDescription(v: String) = edit { it.copy(description = v) }
     fun setSpeed(v: Float) = edit { it.copy(speed = (v * 100).toInt() / 100f) }
@@ -144,6 +166,7 @@ class PlanViewModel(private val repo: PlanRepository, private val settings: Sett
         logs.forEach { AppGraph.db.aiCallLogDao().insert(it) }
         r.onSuccess { d ->
             _editor.value = _editor.value.copy(name = d.name, description = d.description, segments = d.segments, busy = false, dirty = true, message = "AI 已重排为 " + d.segments.size + " 段，确认后点「保存」才生效")
+            rememberDraft()
         }.onFailure { e ->
             _editor.value = _editor.value.copy(busy = false, message = "AI 重排失败：" + LlmClient.redact(e.message))
         }
@@ -164,6 +187,7 @@ class PlanViewModel(private val repo: PlanRepository, private val settings: Sett
                     repo.save(created.copy(speed = plan.speed, defaultVoiceId = plan.defaultVoiceId, defaultAiRatio = plan.defaultAiRatio, defaultFreshness = plan.defaultFreshness), null, "编辑器保存")
                 } else repo.save(plan, st.segments, "编辑器保存")
             } catch (e: Exception) { _editor.value = st.copy(busy = false, message = "保存失败：" + e.message); return@launch }
+            savedState?.remove<String>(EditorDraft.KEY)
             _editor.value = st.copy(busy = false, dirty = false, planId = saved.id, newPlan = false, builtin = saved.builtin, revision = saved.revision, message = "已保存（版本 " + saved.revision + "）", revisions = repo.revisions(saved.id))
             refreshStock()
         }
@@ -174,6 +198,7 @@ class PlanViewModel(private val repo: PlanRepository, private val settings: Sett
         viewModelScope.launch {
             val restored = repo.undo(id)
             if (restored == null) { _editor.value = _editor.value.copy(message = "没有可撤销的历史版本"); return@launch }
+            savedState?.remove<String>(EditorDraft.KEY)
             _editor.value = _editor.value.copy(name = restored.name, revision = restored.revision, segments = repo.segmentsOf(restored), dirty = false, message = "已撤销到版本 " + (restored.revision - 1), revisions = repo.revisions(id))
             refreshStock()
         }
@@ -239,6 +264,8 @@ class PlanViewModel(private val repo: PlanRepository, private val settings: Sett
     }
 
     fun compose(sentence: String) = viewModelScope.launch {
+        // 连点保护：标志必须设在第一个挂起点（llmConfig 读 DataStore）之前，第二次点击进来直接退出
+        if (composing.value) return@launch
         val s = sentence.trim()
         if (s.isEmpty()) return@launch
         val cfg = settings.llmConfig()
@@ -267,6 +294,6 @@ class PlanViewModel(private val repo: PlanRepository, private val settings: Sett
     }
 
     companion object {
-        fun factory() = viewModelFactory { initializer { PlanViewModel(AppGraph.plans, AppGraph.settings) } }
+        fun factory() = viewModelFactory { initializer { PlanViewModel(AppGraph.plans, AppGraph.settings, createSavedStateHandle()) } }
     }
 }

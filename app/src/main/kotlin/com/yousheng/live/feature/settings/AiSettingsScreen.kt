@@ -32,6 +32,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -185,21 +188,22 @@ fun AiSettingsScreen(onBack: () -> Unit, vm: AiSettingsViewModel = viewModel(fac
                 }
                 Lab("API Key（Keystore 加密保存；留空保持不变）")
                 // Key 用 OutlinedTextField 的 PasswordVisualTransformation 掩码（语义树只露圆点，uiautomator 读不到明文）
+                val focusManager = LocalFocusManager.current
                 OutlinedTextField(
                     value = apiKey, onValueChange = { apiKey = it }, modifier = Modifier.fillMaxWidth(), singleLine = true,
                     placeholder = { Text("••••••••••••••••") }, visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), shape = YsShape.Pill, colors = fieldColors(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }), shape = YsShape.Pill, colors = fieldColors(),
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Column(Modifier.weight(1f)) { Lab("温度"); YsField(value = temperature, onValueChange = { temperature = it }, placeholder = "") }
-                    Column(Modifier.weight(1f)) { Lab("最大输出"); YsField(value = maxTokens, onValueChange = { maxTokens = it.filter(Char::isDigit) }, placeholder = "") }
-                    Column(Modifier.weight(1f)) { Lab("超时 s"); YsField(value = timeout, onValueChange = { timeout = it.filter(Char::isDigit) }, placeholder = "") }
+                    Column(Modifier.weight(1f)) { Lab("温度"); YsField(value = temperature, onValueChange = { temperature = it }, placeholder = "", keyboardType = KeyboardType.Decimal) }
+                    Column(Modifier.weight(1f)) { Lab("最大输出"); YsField(value = maxTokens, onValueChange = { maxTokens = it.filter(Char::isDigit) }, placeholder = "", keyboardType = KeyboardType.Number) }
+                    Column(Modifier.weight(1f)) { Lab("超时 s"); YsField(value = timeout, onValueChange = { timeout = it.filter(Char::isDigit) }, placeholder = "", keyboardType = KeyboardType.Number) }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Column(Modifier.weight(1f)) { Lab("并发（1–8）"); YsField(value = concurrency, onValueChange = { concurrency = it.filter(Char::isDigit) }, placeholder = "") }
                     Column(Modifier.weight(1f)) {
                         Lab("每日 token 上限")
-                        YsField(value = dailyLimit, onValueChange = { dailyLimit = it.filter(Char::isDigit) }, placeholder = "")
+                        YsField(value = dailyLimit, onValueChange = { dailyLimit = it.filter(Char::isDigit) }, placeholder = "", keyboardType = KeyboardType.Number)
                         Spacer(Modifier.height(6.dp))
                         Text("今日已用 " + com.yousheng.live.core.data.TextNormalizer.tokens(todayTokens) + " · 达到上限后不再发起新的生成 · 默认 " + (DAILY_TOKEN_LIMIT_DEFAULT / 10_000) + " 万，填 0 不限", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                     }

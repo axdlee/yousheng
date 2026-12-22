@@ -64,7 +64,7 @@ object PttController {
     /** 按下：全部检查与录音启动都在协程里做（浮窗主线程不能阻塞等待 DataStore / AudioRecord）。失败原因写入 message。 */
     fun press(context: Context) {
         if (_phase.value != PttPhase.IDLE || pressing) return
-        if (!hasMicPermission(context)) { _message.value = "需要麦克风权限（语音设置）"; return }
+        if (!hasMicPermission(context)) { _message.value = "需要麦克风权限，点这里去授权"; return }
         pressing = true
         _silenced.value = false
         releaseRequested = false

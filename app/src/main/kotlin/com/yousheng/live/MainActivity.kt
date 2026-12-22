@@ -111,12 +111,15 @@ class MainActivity : ComponentActivity() {
 
     /** 脚本导入：am start --es autoImport imports/xxx.json（相对 getExternalFilesDir），进入素材页后自动导入一次 */
     private var pendingImport by mutableStateOf<String?>(null)
+    /** 浮窗「需要麦克风权限」等入口用 am start --es openRoute voice-settings 直达某页；用完即清，旋转不重放 */
+    private var pendingRoute by mutableStateOf<String?>(null)
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         // 脚本导入是调试入口：正式包不接受外部 intent 指定导入文件（审计 P1）
         if (BuildConfig.DEBUG) pendingImport = intent.getStringExtra("autoImport")
+        pendingRoute = intent.getStringExtra("openRoute").also { intent.removeExtra("openRoute") }
         applyDebugKeyIntent(intent)
     }
 
@@ -188,6 +191,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         // 只在首次创建时读：旋转重建会再走一次 onCreate 且 intent 没变，否则每次旋转都往返回栈顶再压一层素材页，盖住正在编辑的页面（第六轮审计）
         if (BuildConfig.DEBUG && savedInstanceState == null) pendingImport = intent.getStringExtra("autoImport")
+        if (savedInstanceState == null) pendingRoute = intent.getStringExtra("openRoute").also { intent.removeExtra("openRoute") }
         applyDebugKeyIntent(intent)
         setContent {
             YouShengTheme {
@@ -196,6 +200,13 @@ class MainActivity : ComponentActivity() {
                 val popBack: () -> Unit = { if (backStack.size > 1) backStack.removeLastOrNull() }
                 val importPath = pendingImport
                 LaunchedEffect(importPath) { if (importPath != null && backStack.lastOrNull() !is MaterialListRoute) backStack.add(MaterialListRoute) }
+                val openRoute = pendingRoute
+                var micFocusOnce by remember { mutableStateOf(false) }
+                LaunchedEffect(openRoute) {
+                    if (openRoute == "voice-settings" && backStack.lastOrNull() !is VoiceSettingsRoute) backStack.add(VoiceSettingsRoute)
+                    if (openRoute == "voice-settings") micFocusOnce = true
+                    if (openRoute != null) pendingRoute = null
+                }
                 // 任何页面投递的命令结果都在页面底部提示（首页有自己的 snackbar，不重复）
                 val rootSnackbar = remember { SnackbarHostState() }
                 val onHome by rememberUpdatedState(backStack.lastOrNull() is HomeRoute)
@@ -331,7 +342,7 @@ class MainActivity : ComponentActivity() {
                         entry<MaterialEditorRoute> { key -> MaterialEditorScreen(materialId = key.materialId, onBack = popBack) }
                         entry<StudioRoute> { StudioScreen(onBack = popBack, onOpenSettings = { backStack.add(AiSettingsRoute) }, onOpenPlans = { backStack.add(PlanListRoute) }, onOpenMaterials = { backStack.add(MaterialListRoute) }, onOpenCategories = { backStack.add(CategoryListRoute) }) }
                         entry<AiSettingsRoute> { AiSettingsScreen(onBack = popBack) }
-                        entry<VoiceSettingsRoute> { VoiceSettingsScreen(onBack = popBack, onOpenVoices = { backStack.add(VoiceProfilesRoute) }) }
+                        entry<VoiceSettingsRoute> { VoiceSettingsScreen(onBack = popBack, onOpenVoices = { backStack.add(VoiceProfilesRoute) }, focusMic = micFocusOnce) }
                         entry<KnowledgeRoute> { KnowledgeScreen(onBack = popBack) }
                         entry<ProfileRoute> { com.yousheng.live.feature.profile.ProfileScreen(onBack = popBack, onOpenKnowledge = { backStack.add(KnowledgeRoute) }, onOpenAiSettings = { backStack.add(AiSettingsRoute) }) }
             entry<RemoteRoute> { com.yousheng.live.feature.settings.RemoteSettingsScreen(onBack = popBack) }
@@ -344,13 +355,7 @@ class MainActivity : ComponentActivity() {
                     },
                 )
                 }
-                // 统一等待态：根页贴在导航栏上方；二级页顶部居中，不挡底部的保存/下一步按钮
-                val atRoot = backStack.lastOrNull()?.let { it is HomeRoute || it is PlanListRoute || it is MaterialListRoute || it is MoreRoute } ?: true
-                if (atRoot) {
-                    com.yousheng.live.ui.components.YsAiWorking(Modifier.align(Alignment.BottomCenter).padding(bottom = 84.dp))
-                } else {
-                    com.yousheng.live.ui.components.YsAiWorking(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 6.dp), horizontalPadding = 72.dp)
-                }
+                // 统一等待态：各页面画在自己的骨架里（YsScaffold 顶栏下、首页在大卡里），这里不再悬浮盖住 FAB / 顶栏按钮（第二十一轮）
                 SnackbarHost(rootSnackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 24.dp))
                 // AI 未配置统一提示（闭环审计 A1）：任何 AI 入口发现没配 AI 都调用 AiMissingPrompt.show()，在这里弹「去 AI 设置」一步直达
                 val aiMissing by com.yousheng.live.engine.ai.AiMissingPrompt.visible.collectAsState()
