@@ -195,11 +195,14 @@ JNIEXPORT void JNICALL Java_com_yousheng_live_engine_tts_moss_OrtGraphNative_run
         }
         jintArray shape = (jintArray)(*jni)->GetObjectArrayElement(jni, inShapes, i);
         jsize rank = shape ? (*jni)->GetArrayLength(jni, shape) : 0;
+        // GetIntArrayRegion 按 32 位写入，先落到 jint 缓冲再扩展成 ORT 要的 int64 维度，否则秩 ≥ 2 的形状会被拼成一个超大数
+        jint jdims[MAX_RANK] = {0};
         int64_t dims[MAX_RANK] = {1, 1, 1, 1, 1, 1, 1, 1};
         size_t count = 1;
         if (rank < 1 || rank > MAX_RANK) { fail(jni, "invalid tensor rank"); goto cleanup; }
-        (*jni)->GetIntArrayRegion(jni, shape, 0, rank, (jint *)dims);
+        (*jni)->GetIntArrayRegion(jni, shape, 0, rank, jdims);
         if ((*jni)->ExceptionCheck(jni)) goto cleanup;
+        for (int r = 0; r < rank; ++r) dims[r] = (int64_t)jdims[r];
         for (int r = 0; r < rank; ++r) {
             if (dims[r] < 0 || dims[r] > 100000000 || count > (size_t)-1 / (size_t)(dims[r] ? dims[r] : 1)) { fail(jni, "invalid tensor shape"); goto cleanup; }
             count *= (size_t)dims[r];

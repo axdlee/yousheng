@@ -32,6 +32,8 @@ class MossTtsEngine(private val context: Context, private val numThreads: Int = 
     private var manifest: MossManifest? = null
     private var meta: MossTtsMeta? = null
     private var voices: List<MossManifest.BuiltinVoice> = emptyList()
+    // 原生侧的图输出跨调用共享（prefill → decode 直通、KV cache 留在原生），加载 / 合成 / 释放必须串行，否则两路合成会互相释放对方在用的张量
+    private val nativeLock = Any()
     override val isPrepared: Boolean get() = graph != 0L && tokenizer != null && manifest != null
     @Volatile private var cancelRequested = false
     @Volatile override var lastFaultAt = 0L
@@ -47,22 +49,26 @@ class MossTtsEngine(private val context: Context, private val numThreads: Int = 
         val m = MossManifest.load(context)
         val tk = MossTokenizer.load(File(st.dir, FILE_TOKENIZER).readBytes())
         val mt = runCatching { MossTtsMeta.load(File(st.dir, FILE_TTS_META)) }.getOrNull()
-        val g = OrtGraphNative.create(numThreads)
-        try {
-            OrtGraphNative.load(g, PREFILL, File(st.dir, FILE_PREFILL).absolutePath)
-            OrtGraphNative.load(g, DECODE, File(st.dir, FILE_DECODE_STEP).absolutePath)
-            OrtGraphNative.load(g, FRAME, File(st.dir, FILE_FRAME).absolutePath)
-            OrtGraphNative.load(g, CODEC, File(st.dir, FILE_DECODE_FULL).absolutePath)
-        } catch (e: Throwable) {
-            OrtGraphNative.close(g)
-            throw e
+        synchronized(nativeLock) {
+            if (graph != 0L) return@withContext // 并发 prepare 只加载一份
+            val g = OrtGraphNative.create(numThreads)
+            try {
+                OrtGraphNative.load(g, PREFILL, File(st.dir, FILE_PREFILL).absolutePath)
+                OrtGraphNative.load(g, DECODE, File(st.dir, FILE_DECODE_STEP).absolutePath)
+                OrtGraphNative.load(g, FRAME, File(st.dir, FILE_FRAME).absolutePath)
+                OrtGraphNative.load(g, CODEC, File(st.dir, FILE_DECODE_FULL).absolutePath)
+            } catch (e: Throwable) {
+                OrtGraphNative.close(g)
+                throw e
+            }
+            graph = g
+            tokenizer = tk
+            manifest = m
+            meta = mt
+            voices = m.builtinVoices.filter { it.promptAudioCodes.isNotEmpty() }
+            Log.i(TAG, "MOSS-TTS-Nano 就绪 loadMs=" + (SystemClock.elapsedRealtime() - t0) + " threads=" + numThreads + " voices=" + voices.size)
+            Unit
         }
-        graph = g
-        tokenizer = tk
-        manifest = m
-        meta = mt
-        voices = m.builtinVoices.filter { it.promptAudioCodes.isNotEmpty() }
-        Log.i(TAG, "MOSS-TTS-Nano 就绪 loadMs=" + (SystemClock.elapsedRealtime() - t0) + " threads=" + numThreads + " voices=" + voices.size)
     }
 
     override fun listVoices(): List<TtsVoice> = voices.mapIndexed { i, v ->
@@ -85,12 +91,15 @@ class MossTtsEngine(private val context: Context, private val numThreads: Int = 
         try {
             val splitter = MossTextSplitter({ tk.encodeIds(it).size })
             val chunks = splitter.split(clean)
-            val parts = ArrayList<FloatArray>()
-            for ((ci, chunk) in chunks.withIndex()) {
-                val pcm = synthesizeChunk(g, tk, m, voice, chunk)
-                if (pcm.isNotEmpty()) parts += pcm
-                // 块间停顿按官方口径补静音，交给后处理统一压底噪
-                if (ci < chunks.lastIndex) parts += FloatArray((splitter.pauseSeconds(chunk) * SAMPLE_RATE).toInt())
+            val parts = synchronized(nativeLock) {
+                val acc = ArrayList<FloatArray>()
+                for ((ci, chunk) in chunks.withIndex()) {
+                    val pcm = synthesizeChunk(g, tk, m, voice, chunk)
+                    if (pcm.isNotEmpty()) acc += pcm
+                    // 块间停顿按官方口径补静音，交给后处理统一压底噪
+                    if (ci < chunks.lastIndex) acc += FloatArray((splitter.pauseSeconds(chunk) * SAMPLE_RATE).toInt())
+                }
+                acc
             }
             val total = parts.sumOf { it.size }
             if (total == 0) throw TtsException("合成结果为空")
@@ -174,15 +183,49 @@ class MossTtsEngine(private val context: Context, private val numThreads: Int = 
             hidden = OrtGraphNative.lastStep(g, DECODE, 0)
         }
         if (frames.isEmpty()) return FloatArray(0)
+        // 码序列留痕：Mac 端离线复算声码器（对比整块 / 分窗 / 流式解码）时直接用它
+        Log.v(TAG, "frames=" + frames.size)
+        // logcat 单行上限约 4 KB，每 40 帧一行
+        frames.chunked(40).forEachIndexed { i, part -> Log.v(TAG, "codes[$i]=" + part.joinToString(";") { it.joinToString(",") }) }
         return decodeAudio(g, frames, cfg.nVq)
     }
 
-    /** 声码器 decode_full：[1, frames, nVq] 码 → 多通道波形取平均 */
+/**
+     * 声码器：按窗解码后拼接。decode_full 的内存与耗时随帧数超线性增长（Mac 实测 25 帧 170 MB / 0.05 s，375 帧 4 GB / 22 s），
+     * 30 s 一块整块解会被 lmkd 杀；每窗 25 帧（2 s）并带 16 帧左侧上下文，解完丢掉上下文段。
+     * 与整块解码相比波形相关 0.98–0.99，窗边跳变低于信号自身 p99.9（见 docs/testing/evidence/2026-12-22/moss-codec-ab）。
+     */
     private fun decodeAudio(g: Long, frames: List<IntArray>, nVq: Int): FloatArray {
         val n = frames.size
+        if (n <= CODEC_WINDOW + CODEC_CONTEXT) return decodeAudioOnce(g, frames, 0, n, nVq)
+        val parts = ArrayList<FloatArray>()
+        var perFrame = 0
+        var pos = 0
+        while (pos < n) {
+            val end = minOf(n, pos + CODEC_WINDOW)
+            val begin = maxOf(0, pos - CODEC_CONTEXT)
+            var pcm = decodeAudioOnce(g, frames, begin, end, nVq)
+            if (perFrame == 0) perFrame = if (end > begin) pcm.size / (end - begin) else 0
+            if (pos > begin && perFrame > 0) pcm = pcm.copyOfRange(min(pcm.size, (pos - begin) * perFrame), pcm.size)
+            parts += pcm
+            pos = end
+        }
+        val total = parts.sumOf { it.size }
+        val out = FloatArray(total)
+        var offset = 0
+        for (p in parts) {
+            p.copyInto(out, offset)
+            offset += p.size
+        }
+        return out
+    }
+
+    /** 声码器 decode_full 一次：frames[from, to) → [1, n, nVq] 码 → 多通道波形取平均 */
+    private fun decodeAudioOnce(g: Long, frames: List<IntArray>, from: Int, to: Int, nVq: Int): FloatArray {
+        val n = to - from
         val codes = IntArray(n * nVq)
         var offset = 0
-        for (f in frames) for (q in 0 until nVq) codes[offset++] = f[q]
+        for (i in from until to) for (q in 0 until nVq) codes[offset++] = frames[i][q]
         OrtGraphNative.run(
             g, CODEC, CODEC_IN, intArrayOf(OrtGraphNative.INT32, OrtGraphNative.INT32),
             arrayOf(intArrayOf(1, n, nVq), intArrayOf(1)), arrayOf(codes, intArrayOf(n)), intArrayOf(-1, -1), CODEC_OUT,
@@ -226,7 +269,7 @@ class MossTtsEngine(private val context: Context, private val numThreads: Int = 
         manifest = null
         meta = null
         voices = emptyList()
-        if (g != 0L) runCatching { OrtGraphNative.close(g) }
+        synchronized(nativeLock) { if (g != 0L) runCatching { OrtGraphNative.close(g) } }
     }
 
     class Status(val ready: Boolean, val missing: List<String>, val dir: File)
@@ -260,6 +303,8 @@ class MossTtsEngine(private val context: Context, private val numThreads: Int = 
         private val FRAME_OUT = arrayOf("should_continue", "frame_token_ids")
         private val CODEC_IN = arrayOf("audio_codes", "audio_code_lengths")
         private val CODEC_OUT = arrayOf("audio", "audio_lengths")
+        private const val CODEC_WINDOW = 25
+        private const val CODEC_CONTEXT = 16
 
         /** 内置音色雅名：官方 display_name 是示例描述（如「CN 欢迎关注模思智能」），不适合当名字 */
         private val PRETTY = mapOf(

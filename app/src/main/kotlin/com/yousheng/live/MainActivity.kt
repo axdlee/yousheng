@@ -139,6 +139,19 @@ class MainActivity : ComponentActivity() {
                 o.commands.forEach { c -> val r = com.yousheng.live.feature.playback.PlaybackLink.send(applicationContext, c); android.util.Log.i("YS/DEBUG", "结果 " + r.status + " " + r.message) }
             }
         }
+        // 脚本试听：am start … --es debugPreview <voiceId>|<文本>，走与多音字卡「试听」同一条 previewVoice 链路（模拟器被别的脚本占着时免点 UI）
+        intent.getStringExtra("debugPreview")?.let { spec ->
+            intent.removeExtra("debugPreview")
+            val voiceId = spec.substringBefore('|', "").trim()
+            val text = spec.substringAfter('|', "").trim()
+            lifecycleScope.launch {
+                val c = com.yousheng.live.engine.command.Command(
+                    com.yousheng.live.core.model.CommandAction.PREVIEW, com.yousheng.live.core.model.CommandSource.UI,
+                    args = mapOf("voiceId" to voiceId, "text" to text))
+                val r = com.yousheng.live.feature.playback.PlaybackLink.send(applicationContext, c)
+                android.util.Log.i("YS/DEBUG", "脚本试听 " + voiceId + " → " + r.status + " " + r.message)
+            }
+        }
         val cloudKey = intent.getStringExtra("cloudApiKey")?.trim()
         val llmKey = intent.getStringExtra("llmApiKey")?.trim()
         if (cloudKey == null && llmKey == null) return
