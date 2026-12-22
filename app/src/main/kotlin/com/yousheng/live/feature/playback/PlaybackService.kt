@@ -73,6 +73,7 @@ import com.yousheng.live.engine.tts.SpokenText
 import com.yousheng.live.engine.tts.SuxinLightTtsEngine
 import com.yousheng.live.engine.tts.MatchaTtsEngine
 import com.yousheng.live.engine.tts.FixedLocalEngines
+import com.yousheng.live.engine.tts.moss.MossTtsEngine
 import com.yousheng.live.engine.tts.SpeechPart
 import com.yousheng.live.engine.tts.TtsCapabilities
 import com.yousheng.live.engine.tts.TtsEngine
@@ -159,6 +160,7 @@ class PlaybackService : MediaSessionService() {
     private var zipInst: ZipVoiceTtsEngine? = null
     private var suxinInst: SuxinLightTtsEngine? = null
     private var matchaInst: MatchaTtsEngine? = null
+    private var mossInst: MossTtsEngine? = null
     private var cloudInst: CloudTtsEngine? = null
     /** 云端音色表变了（音色管理页克隆 / 删除了云端音色）：下次取云端引擎时丢掉缓存实例，重新拉 voice/list */
     @Volatile private var cloudVoicesStale = false
@@ -404,8 +406,8 @@ class PlaybackService : MediaSessionService() {
         previewPlayer?.release(); previewPlayer = null
         // 先取消协程：合成线程可能还在原生模型里跑，等它们退出（finally 里会减计数）再 release，否则 use-after-free（第十轮审计）
         scope.cancel()
-        val engines = listOf(zipInst, suxinInst, matchaInst, cloudInst)
-        zipInst = null; suxinInst = null; matchaInst = null; cloudInst = null
+        val engines = listOf(zipInst, suxinInst, matchaInst, mossInst, cloudInst)
+        zipInst = null; suxinInst = null; matchaInst = null; mossInst = null; cloudInst = null
         engine = null
         fun releaseAll() = engines.forEach { runCatching { it?.release() } }
         if (onDemand.get() + bgDemand.get() > 0) {
@@ -721,7 +723,7 @@ class PlaybackService : MediaSessionService() {
                     }
                     onDemand.incrementAndGet()
                     val gen = synthGen.incrementAndGet()
-                    engine?.cancel(); zipInst?.cancel(); suxinInst?.cancel(); matchaInst?.cancel(); cloudInst?.cancel()
+                    engine?.cancel(); zipInst?.cancel(); suxinInst?.cancel(); matchaInst?.cancel(); mossInst?.cancel(); cloudInst?.cancel()
                     val result = try { synthesizeMaterial(mat) } finally { onDemand.decrementAndGet() }
                     // 被下一条/停止/插播抢占：这条已不属于当前，什么都不报，由新条目的流程接管
                     if (session == null || currentItem?.id != item.id) return
@@ -927,6 +929,7 @@ class PlaybackService : MediaSessionService() {
                 ZipVoiceTtsEngine.ID -> nowMs() >= zipCooldownUntil && ZipVoiceTtsEngine.modelStatus(applicationContext).second.isEmpty()
                 SuxinLightTtsEngine.ID -> nowMs() >= suxinCooldownUntil && SuxinLightTtsEngine.modelStatus(applicationContext).second.isEmpty()
                 MatchaTtsEngine.ID -> nowMs() >= matchaCooldownUntil && MatchaTtsEngine.modelStatus(applicationContext).ready
+                MossTtsEngine.ID -> nowMs() >= mossCooldownUntil && MossTtsEngine.modelStatus(applicationContext).ready
                 else -> false
             }
         } ?: engineOrder().firstOrNull()
@@ -1029,6 +1032,8 @@ class PlaybackService : MediaSessionService() {
     private var suxinLastFault: String = ""
     private var matchaCooldownUntil = 0L
     private var matchaLastFault: String = ""
+    private var mossCooldownUntil = 0L
+    private var mossLastFault: String = ""
     private var zipFailLogged = false
 
     /**
@@ -1037,14 +1042,15 @@ class PlaybackService : MediaSessionService() {
      */
     /** 引擎在本次合成里记了故障（lastFaultAt ≥ t0，两者都是单调钟 nowMs）：进冷却、写 lastSynthError。主音色与第二音色引擎共用，返回是否记了故障。 */
     private fun penalize(e: TtsEngine, t0: Long): Boolean {
-        val faultAt = when (e) { is CloudTtsEngine -> e.lastFaultAt; is ZipVoiceTtsEngine -> e.lastFaultAt; is SuxinLightTtsEngine -> e.lastFaultAt; is MatchaTtsEngine -> e.lastFaultAt; else -> 0L }
+        val faultAt = (e as? com.yousheng.live.engine.tts.FaultReportingTtsEngine)?.lastFaultAt ?: 0L
         if (faultAt < t0) return false
-        val why = when (e) { is CloudTtsEngine -> e.lastFault; is ZipVoiceTtsEngine -> e.lastFault; is SuxinLightTtsEngine -> e.lastFault; is MatchaTtsEngine -> e.lastFault; else -> null } ?: "合成失败"
+        val why = (e as? com.yousheng.live.engine.tts.FaultReportingTtsEngine)?.lastFault ?: "合成失败"
         when (e) {
             is CloudTtsEngine -> { cloudCooldownUntil = nowMs() + CLOUD_COOLDOWN_MS; cloudLastFault = why; log("TTS", "云端 TTS 合成失败，进入冷却", mapOf("error" to why, "cooldownMs" to CLOUD_COOLDOWN_MS)) }
             is ZipVoiceTtsEngine -> { zipCooldownUntil = nowMs() + ZIP_COOLDOWN_MS; zipLastFault = why; log("TTS", "ZipVoice 合成失败，进入冷却", mapOf("error" to why, "cooldownMs" to ZIP_COOLDOWN_MS)) }
             is SuxinLightTtsEngine -> { suxinCooldownUntil = nowMs() + ZIP_COOLDOWN_MS; suxinLastFault = why; log("TTS", "Suxin-Light 合成失败，进入冷却", mapOf("error" to why, "cooldownMs" to ZIP_COOLDOWN_MS)) }
             is MatchaTtsEngine -> { matchaCooldownUntil = nowMs() + ZIP_COOLDOWN_MS; matchaLastFault = why; log("TTS", "Matcha-Baker 合成失败，进入冷却", mapOf("error" to why, "cooldownMs" to ZIP_COOLDOWN_MS)) }
+            is MossTtsEngine -> { mossCooldownUntil = nowMs() + ZIP_COOLDOWN_MS; mossLastFault = why; log("TTS", "MOSS-TTS-Nano 合成失败，进入冷却", mapOf("error" to why, "cooldownMs" to ZIP_COOLDOWN_MS)) }
             else -> return false
         }
         lastSynthError = why
@@ -1066,7 +1072,7 @@ class PlaybackService : MediaSessionService() {
             // 被抢占：不再试下一个引擎（省一次云端调用），也不算故障
             if (synthGen.get() != gen) { lastSynthError = PREEMPTED; return null }
             // 音色配置问题（参考文本为空/含英文）：引擎没记故障，错误文案由 synthesizeWith 写好；本地用不了换云端是换成别人的声音，不再往下试
-            val faultAt = when (eng) { is CloudTtsEngine -> eng.lastFaultAt; is ZipVoiceTtsEngine -> eng.lastFaultAt; is SuxinLightTtsEngine -> eng.lastFaultAt; is MatchaTtsEngine -> eng.lastFaultAt; else -> 0L }
+            val faultAt = (eng as? com.yousheng.live.engine.tts.FaultReportingTtsEngine)?.lastFaultAt ?: 0L
             if (r == null && lastSynthError != null && lastSynthError != PREEMPTED && faultAt < t0) return null
             // 单条失败（异常/空结果）：按真正记了故障的引擎进冷却并释放，换下一个引擎；被抢占（session 变化）不算故障。
             // 第二音色引擎在 synthesizeWith 里失败也走 penalize（第六轮审计：此前 engine 字段已被 duo 引擎占用，engine === eng 为假 →
@@ -1077,6 +1083,7 @@ class PlaybackService : MediaSessionService() {
                 if (eng is ZipVoiceTtsEngine) zipInst = null
                 if (eng is SuxinLightTtsEngine) suxinInst = null
                 if (eng is MatchaTtsEngine) matchaInst = null
+                if (eng is MossTtsEngine) mossInst = null
                 if (engine === eng) engine = null
             }
             if (r == null && lastSynthError == null) lastSynthError = PREEMPTED
@@ -1093,17 +1100,21 @@ class PlaybackService : MediaSessionService() {
         "zipvoice" -> listOf(ZipVoiceTtsEngine.ID)
         "suxin-light" -> listOf(SuxinLightTtsEngine.ID)
         MatchaTtsEngine.ID -> listOf(MatchaTtsEngine.ID)
+        MossTtsEngine.ID -> listOf(MossTtsEngine.ID)
         "cloud" -> listOf(CloudTtsEngine.ID)
         else -> {
             val id = voice?.id ?: settings.voiceId
-            val local = listOf(ZipVoiceTtsEngine.ID, MatchaTtsEngine.ID, SuxinLightTtsEngine.ID)
+            val local = listOf(ZipVoiceTtsEngine.ID, MatchaTtsEngine.ID, MossTtsEngine.ID, SuxinLightTtsEngine.ID)
             val voiceIsCloud = id.startsWith(CloudTtsEngine.VOICE_ID_PREFIX)
-            val voiceIsLocal = id.startsWith(ZipVoiceTtsEngine.VOICE_ID_PREFIX) || FixedLocalEngines.all.any { id == it.voiceId }
+            val voiceIsLocal = id.startsWith(ZipVoiceTtsEngine.VOICE_ID_PREFIX) || FixedLocalEngines.isVoice(id)
+            // MOSS 内置音色只有 MOSS 引擎能播：别的本地引擎没有这个人的提示码，退到云端就是换成别人的声音，所以失败后不再往下试
+            val mossVoice = FixedLocalEngines.specOfVoice(id)?.id == MossTtsEngine.ID
             when {
                 voiceIsCloud -> listOf(CloudTtsEngine.ID) + local
                 id == SuxinLightTtsEngine.VOICE_ID -> listOf(SuxinLightTtsEngine.ID, CloudTtsEngine.ID, ZipVoiceTtsEngine.ID)
                 id == MatchaTtsEngine.VOICE_ID -> listOf(MatchaTtsEngine.ID, CloudTtsEngine.ID, ZipVoiceTtsEngine.ID)
-                voiceIsLocal -> listOf(ZipVoiceTtsEngine.ID, CloudTtsEngine.ID, MatchaTtsEngine.ID, SuxinLightTtsEngine.ID)
+                mossVoice -> listOf(MossTtsEngine.ID)
+                voiceIsLocal -> listOf(ZipVoiceTtsEngine.ID, CloudTtsEngine.ID, MatchaTtsEngine.ID, MossTtsEngine.ID, SuxinLightTtsEngine.ID)
                 cloudCfg?.isConfigured == true -> listOf(CloudTtsEngine.ID) + local
                 else -> local + CloudTtsEngine.ID
             }
@@ -1153,6 +1164,14 @@ class PlaybackService : MediaSessionService() {
                 else -> "Matcha-Baker 未就绪"
             }
         }
+        MossTtsEngine.ID -> {
+            val st = MossTtsEngine.modelStatus(applicationContext)
+            when {
+                !st.ready -> "MOSS-TTS-Nano 模型缺失 " + st.missing.joinToString(",") + "（" + st.dir.absolutePath + "）"
+                nowMs() < mossCooldownUntil -> "MOSS-TTS-Nano 冷却中（上次失败：" + mossLastFault + "）"
+                else -> "MOSS-TTS-Nano 未就绪"
+            }
+        }
         else -> "TTS 引擎未注册：" + id
     }
 
@@ -1178,6 +1197,7 @@ class PlaybackService : MediaSessionService() {
         ZipVoiceTtsEngine.ID -> zipEngine()
         SuxinLightTtsEngine.ID -> suxinEngine()
         MatchaTtsEngine.ID -> matchaEngine()
+        MossTtsEngine.ID -> mossEngine()
         else -> null
     }
 
@@ -1532,6 +1552,37 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
+    /** MOSS-TTS-Nano（18 个内置音色，本地备用）：与 Matcha 同一套约束——模型缺失/冷却返回 null，已就绪直接复用；线程数复用 zipThreads。 */
+    private suspend fun mossEngine(): TtsEngine? = engineMutex.withLock { mossEngineLocked() }
+
+    private suspend fun mossEngineLocked(): TtsEngine? {
+        if (nowMs() < mossCooldownUntil) return null
+        mossInst?.takeIf { it.isPrepared }?.let { engine = it; return it }
+        val st = MossTtsEngine.modelStatus(applicationContext)
+        if (!st.ready) {
+            log("TTS", "MOSS-TTS-Nano 模型缺失", mapOf("dir" to st.dir.absolutePath, "missing" to st.missing))
+            return null
+        }
+        val eng = MossTtsEngine(applicationContext, settings.zipThreads.coerceIn(1, 8))
+        return try {
+            eng.prepare()
+            mossInst = eng
+            engine = eng
+            FixedLocalEngines.syncAll(applicationContext, db.voiceProfileDao())
+            if (voice == null || sameFamily(voice!!, eng)) { voice = pickVoiceFor(eng) ?: voice; refreshReadyAudio() }
+            publish()
+            eng
+        } catch (e: Exception) {
+            mossInst = null
+            if (engine === eng) engine = null
+            mossCooldownUntil = nowMs() + ZIP_COOLDOWN_MS
+            mossLastFault = e.message.orEmpty()
+            Log.e(TAG, "MOSS-TTS-Nano 初始化失败", e)
+            eng.release()
+            null
+        }
+    }
+
     private suspend fun zipEngine(): TtsEngine? = engineMutex.withLock { zipEngineLocked() }
 
     private suspend fun zipEngineLocked(): TtsEngine? {
@@ -1603,22 +1654,25 @@ class PlaybackService : MediaSessionService() {
      *  在途合成正拿着原生模型，直接 release 会 use-after-free（第五轮审计 L1）。 */
     /** 线程数/步数改了：空闲时把本地引擎实例放掉，下次使用按新参数重建。Suxin-Light 的线程数也是构造时固定的（第六轮审计：此前只管 ZipVoice） */
     private suspend fun reloadZipIfIdle() {
-        if (!zipParamsDirty || (zipInst == null && suxinInst == null && matchaInst == null)) return
+        if (!zipParamsDirty || (zipInst == null && suxinInst == null && matchaInst == null && mossInst == null)) return
         if (onDemand.get() + bgDemand.get() > 0 || previewing.get() || preSynthing.get()) return
         if (!engineMutex.tryLock()) return
         try {
-            if (!zipParamsDirty || (zipInst == null && suxinInst == null && matchaInst == null) || onDemand.get() + bgDemand.get() > 0) return
+            if (!zipParamsDirty || (zipInst == null && suxinInst == null && matchaInst == null && mossInst == null) || onDemand.get() + bgDemand.get() > 0) return
             zipParamsDirty = false
             val oldZip = zipInst
             val oldSuxin = suxinInst
             val oldMatcha = matchaInst
+            val oldMoss = mossInst
             zipInst = null
             suxinInst = null
             matchaInst = null
-            if (engine === oldZip || engine === oldSuxin || engine === oldMatcha) engine = null
+            mossInst = null
+            if (engine === oldZip || engine === oldSuxin || engine === oldMatcha || engine === oldMoss) engine = null
             oldZip?.release()
             oldSuxin?.release()
             oldMatcha?.release()
+            oldMoss?.release()
             log("TTS", "本地引擎参数改为 " + settings.zipThreads + " 线程 / " + settings.zipSteps + " 步，下次使用时按新参数重新加载", emptyMap())
         } finally { engineMutex.unlock() }
     }
@@ -1630,10 +1684,10 @@ class PlaybackService : MediaSessionService() {
         val eng = engine ?: return
         if (eng.isPrepared) {
             // 先摘引用再在 IO 线程释放：Suxin 的 release 会持锁等正在跑的合成，主线程上等不得（第六轮审计）
-            val z = zipInst; val sx = suxinInst; val mt = matchaInst; val c = cloudInst
-            zipInst = null; suxinInst = null; matchaInst = null; cloudInst = null
+            val z = zipInst; val sx = suxinInst; val mt = matchaInst; val ms = mossInst; val c = cloudInst
+            zipInst = null; suxinInst = null; matchaInst = null; mossInst = null; cloudInst = null
             engine = null
-            scope.launch(kotlinx.coroutines.Dispatchers.IO) { runCatching { z?.release() }; runCatching { sx?.release() }; runCatching { mt?.release() }; runCatching { c?.release() } }
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) { runCatching { z?.release() }; runCatching { sx?.release() }; runCatching { mt?.release() }; runCatching { ms?.release() }; runCatching { c?.release() } }
             log("TTS", "引擎空闲释放", mapOf("idleMs" to (nowMs() - lastSynthAt)))
             publish()
         }
@@ -2046,7 +2100,7 @@ class PlaybackService : MediaSessionService() {
             refreshReadyAudio()
             // 当前条目正在按需合成：取消它，playItem 会用新音色重合成
             val resynth = onDemand.get() > 0 && !previewing.get() && currentItem?.kind == SegmentKind.SPEECH
-            if (resynth) { synthGen.incrementAndGet(); engine?.cancel(); zipInst?.cancel(); suxinInst?.cancel(); matchaInst?.cancel(); cloudInst?.cancel() }
+            if (resynth) { synthGen.incrementAndGet(); engine?.cancel(); zipInst?.cancel(); suxinInst?.cancel(); matchaInst?.cancel(); mossInst?.cancel(); cloudInst?.cancel() }
             log("VOICE", "切换音色", mapOf("voice" to v.id, "name" to v.displayName, "resynth" to resynth))
             publish()
             return "已切换音色「" + v.displayName + "」，" + (if (resynth) "本条马上用新音色" else "下一条生效")
@@ -2140,7 +2194,7 @@ class PlaybackService : MediaSessionService() {
         override suspend fun stop() {
             // 在途合成（按需，非试听）已无人要：作废这一代结果并通知引擎中止，云端请求不再白跑到底
             if (onDemand.get() > 0 && !previewing.get()) {
-                synthGen.incrementAndGet(); engine?.cancel(); zipInst?.cancel(); suxinInst?.cancel(); matchaInst?.cancel(); cloudInst?.cancel()
+                synthGen.incrementAndGet(); engine?.cancel(); zipInst?.cancel(); suxinInst?.cancel(); matchaInst?.cancel(); mossInst?.cancel(); cloudInst?.cancel()
             }
             stopSpeechOnly()
             stopBed()
@@ -2271,10 +2325,11 @@ class PlaybackService : MediaSessionService() {
     override suspend fun previewVoice(voiceId: String, text: String, force: Boolean): Pair<CommandStatus, String> {
             // 按音色所属引擎合成，不再「静默换成当前引擎的第一个音色」
             val cloud = voiceId.startsWith(CloudTtsEngine.VOICE_ID_PREFIX)
-            // 设置里固定了本地引擎（Suxin-Light / Matcha-Baker）时，别的音色播不了：主音色试听听到的就该是它会播的那条固定音色
-            val wantId = if (!cloud) FixedLocalEngines.spec(settings.ttsEngine)?.voiceId ?: voiceId else voiceId
+            // 设置里固定了本地引擎（Suxin-Light / Matcha-Baker / MOSS）时，别的音色播不了：主音色试听听到的就该是它会播的那条固定音色；
+            // MOSS 有 18 个内置音色，试听本身是 MOSS 音色就照播，不是才退到默认音色
+            val wantId = if (!cloud) FixedLocalEngines.spec(settings.ttsEngine)?.let { s -> if (s.isVoice(voiceId)) voiceId else s.defaultVoiceId } ?: voiceId else voiceId
             val profileEngine = withContext(Dispatchers.IO) { db.voiceProfileDao().byId(wantId)?.engineId }
-            val eng = when { cloud -> cloudEngine(); profileEngine == SuxinLightTtsEngine.ID -> suxinEngine(); profileEngine == MatchaTtsEngine.ID -> matchaEngine(); else -> zipEngine() }
+            val eng = when { cloud -> cloudEngine(); profileEngine == SuxinLightTtsEngine.ID -> suxinEngine(); profileEngine == MatchaTtsEngine.ID -> matchaEngine(); profileEngine == MossTtsEngine.ID -> mossEngine(); else -> zipEngine() }
                 ?: return CommandStatus.FAILED to "所选音色对应的 TTS 引擎未就绪"
             // 先有引擎再查音色：新导入的本地音色靠引擎拉起时同步进 voice_profiles
             if (com.yousheng.live.core.data.isLegacyVoiceId(voiceId)) return CommandStatus.FAILED to "这个音色来自已停用的引擎，用不了了，请换一个音色"

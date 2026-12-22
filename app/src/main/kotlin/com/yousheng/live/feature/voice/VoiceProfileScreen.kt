@@ -123,6 +123,7 @@ fun VoiceProfileScreen(onBack: () -> Unit, vm: VoiceProfileViewModel = viewModel
     val localReady = readiness.zipReady
     val suxinReady = readiness.suxinReady
     val matchaReady = readiness.matchaReady
+    val mossReady = readiness.mossReady
 
     LaunchedEffect(Unit) { vm.message.collect { snackbar.showSnackbar(it) } }
 
@@ -146,8 +147,8 @@ fun VoiceProfileScreen(onBack: () -> Unit, vm: VoiceProfileViewModel = viewModel
                 YsRows {
                     YsRow(
                         title = "播讲引擎", icon = Icons.Outlined.GraphicEq,
-                        help = when (prefs.ttsEngine) { "zipvoice" -> "只用本地 ZipVoice：离线、零流量"; "suxin-light" -> "只用本地 Suxin-Light：固定轻量音色，离线运行"; com.yousheng.live.engine.tts.MatchaTtsEngine.ID -> "只用本地 Matcha-Baker：固定中文女声，离线运行、合成快"; "cloud" -> "只用云端：需网络与 Key"; else -> "自动：云端优先（音质好、不发热），没配 Key 或云端失败时本地兜底" },
-                        value = when (prefs.ttsEngine) { "zipvoice" -> "本地 ZipVoice"; "suxin-light" -> "本地 Suxin-Light"; com.yousheng.live.engine.tts.MatchaTtsEngine.ID -> "本地 Matcha-Baker"; "cloud" -> "云端"; else -> "自动" },
+                        help = when (prefs.ttsEngine) { "zipvoice" -> "只用本地 ZipVoice：离线、零流量"; "suxin-light" -> "只用本地 Suxin-Light：固定轻量音色，离线运行"; com.yousheng.live.engine.tts.MatchaTtsEngine.ID -> "只用本地 Matcha-Baker：固定中文女声，离线运行、合成快"; com.yousheng.live.engine.tts.moss.MossTtsEngine.ID -> "只用本地 MOSS-TTS-Nano：18 个内置音色，离线运行，不做克隆"; "cloud" -> "只用云端：需网络与 Key"; else -> "自动：云端优先（音质好、不发热），没配 Key 或云端失败时本地兜底" },
+                        value = when (prefs.ttsEngine) { "zipvoice" -> "本地 ZipVoice"; "suxin-light" -> "本地 Suxin-Light"; com.yousheng.live.engine.tts.MatchaTtsEngine.ID -> "本地 Matcha-Baker"; com.yousheng.live.engine.tts.moss.MossTtsEngine.ID -> "本地 MOSS"; "cloud" -> "云端"; else -> "自动" },
                         onClick = { showEngine = true },
                     )
                     HorizontalDivider(color = LineSubtle)
@@ -174,6 +175,13 @@ fun VoiceProfileScreen(onBack: () -> Unit, vm: VoiceProfileViewModel = viewModel
                         subtitle = if (matchaReady) "固定中文女声，合成快，可离线备用" else "模型文件缺失（语音控制页可下载，或 zip 导入）",
                         help = "固定音色 mt:baker；不做克隆，中文朗读最稳",
                         value = if (matchaReady) "就绪" else "缺失",
+                    )
+                    HorizontalDivider(color = LineSubtle)
+                    YsRow(
+                        title = "本地 MOSS-TTS-Nano", icon = Icons.Outlined.RecordVoiceOver,
+                        subtitle = if (mossReady) "18 个内置音色（中 / 英 / 日），LLM 式语音模型，可离线备用" else "模型文件缺失（语音控制页可下载，约 684 MB，或 zip 导入）",
+                        help = "内置音色 moss:君浩 等；不做克隆，48 kHz 输出；100M 参数，比 Matcha 慢、比 ZipVoice 快",
+                        value = if (mossReady) "就绪" else "缺失",
                     )
                     HorizontalDivider(color = LineSubtle)
                     YsRow(
@@ -341,7 +349,7 @@ internal fun EngineDialog(current: String, onPick: (String) -> Unit, onDismiss: 
         title = { Text("播讲引擎") },
         text = {
             Column {
-                listOf("auto" to "自动（云端优先）", "zipvoice" to "只用本地 ZipVoice", "suxin-light" to "只用本地 Suxin-Light（中文优先，英文较弱）", com.yousheng.live.engine.tts.MatchaTtsEngine.ID to "只用本地 Matcha-Baker（固定中文女声）", "cloud" to "只用云端").forEach { (k, label) ->
+                listOf("auto" to "自动（云端优先）", "zipvoice" to "只用本地 ZipVoice", "suxin-light" to "只用本地 Suxin-Light（中文优先，英文较弱）", com.yousheng.live.engine.tts.MatchaTtsEngine.ID to "只用本地 Matcha-Baker（固定中文女声）", com.yousheng.live.engine.tts.moss.MossTtsEngine.ID to "只用本地 MOSS-TTS-Nano（18 个内置音色）", "cloud" to "只用云端").forEach { (k, label) ->
                     // 整行可点（真机实测只点单选圈很难命中，用户点了文字没反应）
                     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { onPick(k) }, verticalAlignment = Alignment.CenterVertically) {
                         RadioButton(selected = current == k, onClick = null)

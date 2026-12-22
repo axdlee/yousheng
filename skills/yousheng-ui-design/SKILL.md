@@ -186,3 +186,11 @@ description: 有声小筑（YouSheng）的 UI 设计规范与 Compose 实现约�
 - 排队执行的命令（AFTER_ITEM）给 snackbar 动作「立即<动作>」（apply=NOW）；分发器同一动作只留最新一条，不会在边界重复执行。
 - 诊断页需要用户去系统设置才能解决的行用 @Item(..., alwaysFix = true) { startActivity(...) }@，按钮文案「去设置」，OPLUS 专有组件打不开时回退应用详情页。
 - 首页库存卡「焕新」是四个胶囊（焕新 / 轻焕新 / 换主题 / 换一批），对应 REFRESH 的 REPLENISH / LIGHT / THEME / FRESH。
+
+## 对话框按钮与大字号（第十二轮，2026-12-22）
+1. 对话框动作一律 `CTextAction(label, onClick, danger / color)`：危险动作 `danger = true`，次要「取消」`color = MaterialTheme.colorScheme.onSurfaceVariant`；不要再写裸 `TextButton`。
+2. 并排两个 YsSecondaryButton 的卡片用 `FlowRow(horizontalArrangement = spacedBy(10.dp), verticalArrangement = spacedBy(10.dp))` 并保留 `weight(1f)`：1.0× 同行各半，1.3× 放不下自动换行占满整行，不会截成「重置全部…」。
+3. 页首帮助不要只放一个「?」：用 `YsSectionLabel("小节名", help = …)`，与其它页小节标题同款。
+4. 状态文字只出现一次：右侧已有「已就绪」就不在副标题再写一遍；名称与统计分两行（名称 onSurface，统计 bodySmall），大字号不拆词。
+5. 今日 token 等大数用 `TextNormalizer.tokens(n)`（43.6 万 / 1.2 亿 / 千分位），输入框里仍用裸数字。
+6. 时间范围同一天只写第二个时间；未结束的场次 PLAYING 叫「进行中」，暂停 / 接管叫「未结束」。

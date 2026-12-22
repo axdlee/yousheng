@@ -1,0 +1,31 @@
+# 第十二轮 1.3× 复核走查：python3 tools/testing/walk.py --serial emulator-5554 --out <dir> --script tools/testing/r12.walk
+launch
+tap=更多
+tap=AI 创作室
+shot=studio
+back
+tap=栏目管理
+shot=categories
+tap=删除
+shot=category-delete-dialog
+tap=取消
+back
+tap=播放历史
+shot=history
+back
+tap=音乐中心
+shot=music
+back
+tap=语音控制
+scroll
+shot=voice-settings-lower
+back
+tap=智能偏好
+shot=preference
+back
+scroll
+tap=数据管理
+scroll
+shot=data
+back
+back

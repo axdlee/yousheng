@@ -186,12 +186,14 @@ fun HomeScreen(
     var localTtsReady by remember { mutableStateOf(false) }
     var suxinTtsReady by remember { mutableStateOf(false) }
     var matchaTtsReady by remember { mutableStateOf(false) }
+    var mossTtsReady by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         localTtsReady = withContext(Dispatchers.IO) { com.yousheng.live.engine.tts.ZipVoiceTtsEngine.isModelReady(context) }
         suxinTtsReady = withContext(Dispatchers.IO) { com.yousheng.live.engine.tts.SuxinLightTtsEngine.isModelReady(context) }
         matchaTtsReady = withContext(Dispatchers.IO) { com.yousheng.live.engine.tts.MatchaTtsEngine.isModelReady(context) }
+        mossTtsReady = withContext(Dispatchers.IO) { com.yousheng.live.engine.tts.moss.MossTtsEngine.isModelReady(context) }
     }
-    val ttsReady = when (duo.ttsEngine) { "cloud" -> cloudTtsCfg.isConfigured; "zipvoice" -> localTtsReady; "suxin-light" -> suxinTtsReady; com.yousheng.live.engine.tts.MatchaTtsEngine.ID -> matchaTtsReady; else -> cloudTtsCfg.isConfigured || localTtsReady || suxinTtsReady || matchaTtsReady }
+    val ttsReady = when (duo.ttsEngine) { "cloud" -> cloudTtsCfg.isConfigured; "zipvoice" -> localTtsReady; "suxin-light" -> suxinTtsReady; com.yousheng.live.engine.tts.MatchaTtsEngine.ID -> matchaTtsReady; com.yousheng.live.engine.tts.moss.MossTtsEngine.ID -> mossTtsReady; else -> cloudTtsCfg.isConfigured || localTtsReady || suxinTtsReady || matchaTtsReady || mossTtsReady }
     val ttsLabel = when { cloudTtsCfg.isConfigured && localTtsReady -> "云端 CosyVoice2 + 本地 ZipVoice"; cloudTtsCfg.isConfigured && suxinTtsReady -> "云端 CosyVoice2 + 本地 Suxin-Light"; cloudTtsCfg.isConfigured -> "云端 CosyVoice2"; localTtsReady -> "本地 ZipVoice"; suxinTtsReady -> "本地 Suxin-Light"; matchaTtsReady -> "本地 Matcha-Baker"; else -> "" }
     val needsSetup = !llmCfg.isConfigured || profileUnset || !ttsReady
     // 接下来（PRD 首页「队列」）：当前会话已排队的待播条目；待命/停止时不显示
@@ -258,7 +260,7 @@ fun HomeScreen(
         title = { Text("播讲引擎") },
         text = {
             Column {
-                listOf("auto" to "自动（云端优先）", "zipvoice" to "只用本地 ZipVoice", "suxin-light" to "只用本地 Suxin-Light", com.yousheng.live.engine.tts.MatchaTtsEngine.ID to "只用本地 Matcha-Baker", "cloud" to "只用云端").forEach { (k, label) ->
+                listOf("auto" to "自动（云端优先）", "zipvoice" to "只用本地 ZipVoice", "suxin-light" to "只用本地 Suxin-Light", com.yousheng.live.engine.tts.MatchaTtsEngine.ID to "只用本地 Matcha-Baker", com.yousheng.live.engine.tts.moss.MossTtsEngine.ID to "只用本地 MOSS-TTS-Nano", "cloud" to "只用云端").forEach { (k, label) ->
                     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { scope.launch { AppGraph.settings.setTtsEngine(k) }; showEngine = false }, verticalAlignment = Alignment.CenterVertically) {
                         androidx.compose.material3.RadioButton(selected = duo.ttsEngine == k, onClick = null)
                         Text(label, style = MaterialTheme.typography.bodyLarge)
@@ -394,9 +396,9 @@ if (stages.isNotEmpty()) {
                     HorizontalDivider(color = com.yousheng.live.ui.components.LineSubtle)
                     YsRow(
                         title = "播讲引擎", icon = Icons.Filled.Science,
-                        value = when (duo.ttsEngine) { "zipvoice" -> "本地 ZipVoice"; "suxin-light" -> "本地 Suxin-Light"; com.yousheng.live.engine.tts.MatchaTtsEngine.ID -> "本地 Matcha-Baker"; "cloud" -> "云端"; else -> "自动" },
+                        value = when (duo.ttsEngine) { "zipvoice" -> "本地 ZipVoice"; "suxin-light" -> "本地 Suxin-Light"; com.yousheng.live.engine.tts.MatchaTtsEngine.ID -> "本地 Matcha-Baker"; com.yousheng.live.engine.tts.moss.MossTtsEngine.ID -> "本地 MOSS"; "cloud" -> "云端"; else -> "自动" },
                         onClick = { showEngine = true },
-                        help = when (duo.ttsEngine) { "zipvoice" -> "只用本地：离线、零流量，Ace 3 上合成本身就比实时慢"; "cloud" -> "只用云端：音质好、不发热，需要网络和 Key"; com.yousheng.live.engine.tts.MatchaTtsEngine.ID -> "只用本地固定女声：离线、零流量，合成快、不做克隆"; else -> "自动：云端优先，没配 Key 或云端失败时本地兜底" },
+                        help = when (duo.ttsEngine) { "zipvoice" -> "只用本地：离线、零流量，Ace 3 上合成本身就比实时慢"; "cloud" -> "只用云端：音质好、不发热，需要网络和 Key"; com.yousheng.live.engine.tts.MatchaTtsEngine.ID -> "只用本地固定女声：离线、零流量，合成快、不做克隆"; com.yousheng.live.engine.tts.moss.MossTtsEngine.ID -> "只用本地 MOSS-TTS-Nano：18 个内置音色，离线、零流量，不做克隆"; else -> "自动：云端优先，没配 Key 或云端失败时本地兜底" },
                     )
                 }
             }

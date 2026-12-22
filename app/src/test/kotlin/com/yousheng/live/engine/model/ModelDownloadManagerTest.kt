@@ -94,7 +94,22 @@ class ModelDownloadManagerTest {
 
     @Test fun 目录里每个条目都指向已注册的模型包() {
         for (e in ModelDownloadCatalog.entries) assertTrue(e.id, ModelPackages.byId(e.targetPackageId) != null)
-        assertEquals(setOf("zipvoice", "paraformer", "sensevoice", "x-asr", "matcha-baker"), ModelDownloadCatalog.packagesWithSource.map { it.id }.toSet())
+        assertEquals(setOf("zipvoice", "paraformer", "sensevoice", "x-asr", "matcha-baker", "moss-nano"), ModelDownloadCatalog.packagesWithSource.map { it.id }.toSet())
+    }
+
+    /** MOSS 是单文件逐条下载（不走归档）：10 条 filePath 必须与模型包 required 一一对应，缺一条引擎就起不来，多一条白下 */
+    @Test fun MOSS下载条目与模型包必需文件一一对应() {
+        val pkg = ModelPackages.byId("moss-nano")!!
+        val files = ModelDownloadCatalog.forPackage(pkg.id).map { it.filePath }
+        assertTrue(files.none { it == null })
+        assertEquals(pkg.required.toSet(), files.toSet())
+        assertEquals(pkg.required.size, files.size)
+        // 大文件在前：测速探针拿第一条
+        assertTrue(ModelDownloadCatalog.forPackage(pkg.id).first().bytes > 400_000_000L)
+        // 魔搭只给哈希一致的文件做备用源；两份 meta 魔搭是旧版，不能给 alt
+        for (e in ModelDownloadCatalog.forPackage(pkg.id)) {
+            if (e.filePath!!.endsWith(".json")) assertTrue(e.id, e.altUrls.isEmpty()) else assertTrue(e.id, e.altUrls.any { it.startsWith("https://www.modelscope.cn/") })
+        }
     }
 
     @Test fun 允许其它模型使用同一下载器() {

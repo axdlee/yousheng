@@ -306,11 +306,11 @@ fun VoiceSettingsScreen(onBack: () -> Unit, onOpenVoices: () -> Unit = {}, vm: V
         val modelTick2 by vm.modelTick.collectAsState()
         val bundle2 by com.yousheng.live.engine.model.BundledModels.progress.collectAsState()
         YsScrollColumn(padding) {
-            YsSectionLabel("播讲引擎", help = "「自动」跟随所选音色：选了云端音色先云端（音质好、延迟低）、选了本地克隆先本地；没选固定音色时云端优先。没配 Key、云端失败或选「只用本地」时由本地 ZipVoice / Matcha / Suxin 兜底（零样本克隆音色来自导入的参考音频 + 参考文本，离线可用）；全部不可用时底乐垫场。")
+            YsSectionLabel("播讲引擎", help = "「自动」跟随所选音色：选了云端音色先云端（音质好、延迟低）、选了本地克隆先本地；没选固定音色时云端优先。没配 Key、云端失败或选「只用本地」时由本地 ZipVoice / Matcha / MOSS / Suxin 兜底（零样本克隆音色来自导入的参考音频 + 参考文本，离线可用）；全部不可用时底乐垫场。")
             YsCard {
                 Text("引擎选择", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("auto" to "自动（云端优先）", "zipvoice" to "只用本地 ZipVoice", "suxin-light" to "只用本地 Suxin-Light（中文优先，英文较弱）", "matcha-baker" to "只用本地 Matcha-Baker（固定中文女声）", "cloud" to "只用云端").forEach { (k, label) ->
+                    listOf("auto" to "自动（云端优先）", "zipvoice" to "只用本地 ZipVoice", "suxin-light" to "只用本地 Suxin-Light（中文优先，英文较弱）", "matcha-baker" to "只用本地 Matcha-Baker（固定中文女声）", com.yousheng.live.engine.tts.moss.MossTtsEngine.ID to "只用本地 MOSS-TTS-Nano（18 个内置音色）", "cloud" to "只用云端").forEach { (k, label) ->
                         YsPill(text = label, selected = settings.ttsEngine == k, onClick = { vm.setTtsEngine(k) })
                     }
                 }
@@ -332,6 +332,9 @@ fun VoiceSettingsScreen(onBack: () -> Unit, onOpenVoices: () -> Unit = {}, vm: V
                 val mReady by produceState(initialValue = true, modelTick, bundle.running, bundle.finished) {
                     value = withContext(Dispatchers.IO) { com.yousheng.live.engine.tts.MatchaTtsEngine.isModelReady(context) }
                 }
+                val moReady by produceState(initialValue = true, modelTick, bundle.running, bundle.finished) {
+                    value = withContext(Dispatchers.IO) { com.yousheng.live.engine.tts.moss.MossTtsEngine.isModelReady(context) }
+                }
                 val zst = zstRaw ?: (File("") to emptyList())
                 Hairline()
                 if (bundle.running) StatusRow("内置模型释放中 " + bundle.percent + "% · " + bundle.current.substringAfterLast('/'), true)
@@ -339,6 +342,7 @@ fun VoiceSettingsScreen(onBack: () -> Unit, onOpenVoices: () -> Unit = {}, vm: V
                     StatusRow(if (zst.second.isEmpty()) "ZipVoice 本地模型就绪 · " + zst.first.name + (if (bundle.finished) "（安装包内置）" else "") else "ZipVoice 模型缺失 · " + zst.second.joinToString("、"), zst.second.isEmpty())
                     StatusRow(if (sReady) "Suxin-Light 就绪 · 中文优先，英文支持较弱" else "Suxin-Light 模型缺失（可选备用）", sReady)
                     StatusRow(if (mReady) "Matcha-Baker 就绪 · 固定中文女声，合成快" else "Matcha-Baker 模型缺失（可选备用，下方可下载）", mReady)
+                    StatusRow(if (moReady) "MOSS-TTS-Nano 就绪 · 18 个内置音色，48 kHz" else "MOSS-TTS-Nano 模型缺失（可选备用，下方可下载）", moReady)
                 }
                 Hairline()
                 ImportModelRow(vm, importing, importMsg) { importLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")) }
