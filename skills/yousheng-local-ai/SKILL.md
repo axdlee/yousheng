@@ -234,3 +234,17 @@ ddescription: 有声小筑端侧 AI 的选型结论与实测数据：TTS 云端 
 - 预期行为：开关「内置规则」时口语素材几乎都含「地 / 得 / 干」，实测 6/6 作废——这是对的，不是没生效；要验证「部分作废」用单测「改一条读法规则只让被改写到的素材变签名」，或加一条只命中一条素材的自定义规则。再打开时没有日志也是对的（行已删光）。
 - 脚本验证：python3 工具（uiautomator dump + input tap）首页 → 底栏「更多」（重名取最后一个）→「语音控制」→ 上滑到「内置规则」点两次，每次先 `logcat -c` 再看 `YS/CACHE`；证据与脚本在 docs/testing/evidence/2026-12-23/tts-eng-opt/。
 - 同批落地（ADR 0025 第 6 条）：`CloudTtsEngine` 连接失败 / 5xx / 429 重试一次（4xx 与读阶段异常不重试，Retry-After 封顶 10 秒）；云端段合成后 `AudioPost.matchLoudness` 归到与本地同口径的有效帧 −18 dBFS；ZipVoice / Matcha 取消用 `cancelGen` 代次 + `synthLock`（同一 OfflineTts 对象上不重叠两路 generate）；按需合成起手不取消在途云端请求（断开也计费，结果照样进缓存）；补货循环登记 synthesizing 前查重。
+
+## 合成链路复审修复（2026-12-23，报告 docs/testing/TTS合成链路复审-2026-12-23.md，修复记录 TTS合成链路复审-修复记录-2026-12-23.md）
+编号对应复审报告：H = 高、M = 中、L = 中低。只读复审的方法：四路子代理按「调度 / 缓存 / 文本 / 引擎」分头读码，主 Agent 逐条读码核实后再做模拟器实验复现，不复现的不写进结论。
+- 试听（H1/H2/M7）：`previewVoice` 不再在指令锁里同步等合成。命令立即返回 QUEUED「正在准备试听」，`previewVoiceNow` 在服务协程里合成，合成成功后才暂停播讲；`previewGen` 每点一次 +1，旧代次的结果直接丢弃；`pauseRequests` 记用户按的暂停次数，试听结束只恢复「自己按下的那次暂停且计数没变」的情况（用户在试听期间按过暂停就不恢复）；起手 `preemptBackgroundForPreview()` 让后台合成按 PREEMPTED 收场（不进冷却、不掐正在等的按需合成）。素材试听先查缓存、登记 synthesizing。实测：播讲中试听 + 4 s 后发「暂停」，暂停指令立即执行（此前要等试听合成完，实测等过 51 s），试听 `pausedPlayback=false`、播完不恢复。
+- 音色禁用与下标（H3/H4）：`VoiceProfile.userDisabled`（Room v12，迁移把旧行 disabled=1 的一律先当用户禁用）；`ZipVoiceProfiles.sync` 用 `disabledAfterSync(userDisabled, broken)`；`voiceFor` 对所有引擎按 id 重对下标，合成前 `refreshVoices()` 重扫 files/voices；MOSS 音色下标越界抛 TtsException，不静默换首音色。
+- 缓存可见性（H5/M3/M13/L3）：`audioRowsFor` 不看引擎冷却、按引擎优先级排序（`rowsPlayableBy`）；首选引擎冷却时回退引擎合成的行照播，恢复后按 needsResynth 重合成换回；第二音色引擎不可用按「无第二音色」降级，签名与合成侧一致；云端音色被服务商删掉时连带清行；文件不在 / 音色禁用的行顺手删。`findCached` 只读这条素材的行。
+- 失败分级（H8）：`isContentError`（合成结果为空 / 空文本 / 没有可合成的文本 / MOSS 没有生成任何音频帧…）→ 所有引擎都读不出来时直接跳过并记 `SkipReason.UNREADABLE`，不垫场、不记跳过率，本场 `contentFailed` 不再重试。纯英文引号对白此前 = 底乐 1 分钟 + 记一次跳过。
+- 异常兜底（H6/H7/M9/M10/M11/M12/M14/M2）：补货循环体抽 `replenishOnce` 并兜异常（此前一次意外异常让补货永久停摆）；按需合成 catch 后走失败分支（此前占位停在「合成中…」）；`WavIo.read` 纳入 try、写盘临时文件名带 nanoTime；等在途上限 90 s → 10 分钟；ZipVoice 加载失败进冷却；MOSS 取消改代次；`CloudTtsEngine` 不再被按需合成 / 停止掐断（结果照样进缓存、断开也计费）、.part 失败即删、下载上限 256 MB、cloneVoice 响应不截到 400 字；`InflightGuard.quiesce(onStuck)` 到点仍在途不 free，交给后台线程等它退出（最多 10 分钟）。
+- AudioPost v3（M8）：`voicedFrames` 先低通（3.3 kHz，汉明窗 sinc）再降到 8 kHz、40 ms 窗、lag = fs/400..fs/70。旧公式 `len * 70 / (sampleRate / step)` 实际测的是 1–2 kHz：轻声句尾几乎认不出（响帧判有声 3%），门限附近的噪声约 1/4 被当成语音抬起来。离线对比 6 条真机合成，与「低通后全速率算」的参考一致 99.2–99.9%。改它必须 VERSION +1（整库作废一次；本次 201 → 301）。
+- 文本（L6/L7/L9）：`SpokenText.VERSION = 1` 进缓存签名；`a/b` 只在 a<b 且 b<1000 时读分数，四位数 / 四位数按年份区间逐位读「到」；ABBR 表外英文 ≤8 字母逐字母读（上限原为 4，`"hello"` 这类会整词丢掉后合成出空音频）；`MossTextSplitter` 单块也走 prepare；`ContentGenerator` 时长按实际会朗读的文本估。
+- 签名 v4（M5/M6）：带云端合成语速（云端音色才生效）、ZipVoice 步数（ZipVoice 音色才生效）、`SpokenText.VERSION`；文本渲染与签名用同一拍设置快照。
+- 验证时新发现并修掉：停止播讲后，补货循环里已经排在 `localSynth` 锁后面的那条，在锁放开时接着合成——`live()` 为假让每个引擎瞬间失败，却把 Matcha / MOSS / Suxin 逐个加载起来（约 6 s、MOSS 约 1.5 GB）。`synthesizeMaterial` 每个引擎前先判 `onDemand + bgDemand == 0 || (session == null && !previewing && !preSynthing)`，修后停止 → 在途合成跑完 0.2 s 后「播讲已停，服务退出」。
+- 验证口径与坑：脚本试听现在立即返回 QUEUED，验证要看 `YS/PREVIEW … rtf=… pausedPlayback=…`；模拟器上边跑合成边轮询 dumpsys 会把 ZipVoice 拖慢数倍（rtf 1.0 → 3.6），计时实验不要并发 dumpsys，且 rtf 含等锁时间；冒烟四段脚本与日志在 docs/testing/evidence/2026-12-23/tts-chain-review/（fix-smoke.log、ys-fix-smoke.sh：A 安装与 Room 迁移、B 三路试听、C 清缓存开播 → 前瞻 → 停止 → 服务退出、D 播讲中试听 + 暂停）。
+- 仍未做：Ace 3 真机上以上行为都没复测；云端重试 / 不掐断云端请求没有真实 Key 路径的实测（只有单测桩）；分窗声码器与 AudioPost v3 没有人耳盲听。

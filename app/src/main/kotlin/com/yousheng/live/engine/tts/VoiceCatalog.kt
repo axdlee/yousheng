@@ -172,6 +172,9 @@ object ZipVoiceProfiles {
     /** 同步结果：被删（参考音频丢了）与被停用（参考文本为空/含英文）的克隆，调用方据此清掉主音色设置并提示用户 */
     data class SyncResult(val removed: List<VoiceProfile>, val disabled: List<VoiceProfile>) { val changed get() = removed.isNotEmpty() || disabled.isNotEmpty() }
 
+    /** 同步后的禁用态：用户手动禁用一直保留；系统停用只在参考文本不可用时成立 */
+    internal fun disabledAfterSync(userDisabled: Boolean, broken: Boolean): Boolean = userDisabled || broken
+
     suspend fun sync(context: Context, dao: VoiceProfileDao, voices: List<TtsVoice>): SyncResult {
         val existing = dao.all().filter { it.id.startsWith(ZipVoiceTtsEngine.VOICE_ID_PREFIX) }.associateBy { it.id }
         val fresh = voices.map { fv ->
@@ -190,9 +193,10 @@ object ZipVoiceProfiles {
         // 参考文本为空/含英文的克隆：录音是用户辛苦录的，行保留并标 disabled（音色管理页显示原因、可编辑修正），只是不参与选音色
         // 2026-12-21 事故：这里原来直接删行，主音色悄悄变成女声示例（pickVoiceFor 退回列表第一个），界面却没有任何提示
         val broken = fresh.filter { !it.builtin && it.id !in lost && !ZipVoiceTtsEngine.voiceUsable(context, it.id) }
-        // broken 之外的克隆一律恢复可用：用户修好参考文本后再同步，不该还挂着「已禁用」（12-22 复测发现：disabled 一旦置 true 没人清）
+        // 禁用态 = 用户手动禁用 ∪ 系统停用。系统停用跟着参考文本现状走：修好后不该还挂着「已禁用」（12-22 复测发现 disabled 一旦置 true 没人清）；
+        // 用户手动禁用的不归同步管——此前 broken 之外一律恢复，用户禁用的克隆下次启动自己回来、重回随机池（2026-12-23 复审 H3）
         val brokenIds = broken.map { it.id }.toSet()
-        fresh.filter { it.id !in lost }.forEach { fv -> dao.upsert(fv.copy(disabled = fv.id in brokenIds)) }
+        fresh.filter { it.id !in lost }.forEach { fv -> dao.upsert(fv.copy(disabled = disabledAfterSync(fv.userDisabled, fv.id in brokenIds))) }
         if (lost.isNotEmpty()) android.util.Log.i("YS/Model", "清理参考音频已丢的本地克隆 " + lost.joinToString(","))
         if (broken.isNotEmpty()) android.util.Log.i("YS/Model", "本地克隆参考文本不可用，已停用待修正 " + broken.joinToString(",") { it.id })
         (existing.keys + lost).filter { k -> fresh.none { it.id == k } || k in lost }.distinct().forEach { k -> dao.deleteById(k) }

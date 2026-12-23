@@ -100,4 +100,42 @@ class AudioPostTest {
         val x = shorts(tone(1f, Triple(0f, 1f, db(-15f))))
         assertTrue(AudioPost.matchLoudness(x, sr) === x)
     }
+
+    /** 谐波复合音（能量集中在 centerHz 附近，模拟共振峰）：真正的浊音。旧实现在 1–2 kHz 找周期，这类信号几乎全判无声 */
+    private fun formantTone(samples: Int, rate: Int, f0: Double, centerHz: Double, seed: Long): FloatArray {
+        val rnd = java.util.Random(seed)
+        val hs = (1..60).filter { f0 * it < rate / 2.0 - 500 }
+        val amp = hs.map { Math.exp(-Math.pow(f0 * it - centerHz, 2.0) / (2 * 600.0 * 600.0)) }
+        val phase = hs.map { rnd.nextDouble() * 2 * PI }
+        return FloatArray(samples) { i -> hs.indices.sumOf { k -> amp[k] * sin(2 * PI * f0 * hs[k] * i / rate + phase[k]) }.toFloat() }
+    }
+
+    private fun noise(samples: Int, seed: Long): FloatArray {
+        val rnd = java.util.Random(seed)   // 在外面建：写进 lambda 的话每个样本都是同一个数（直流），会被判成「周期性」
+        return FloatArray(samples) { (rnd.nextGaussian() * 0.002).toFloat() }
+    }
+
+    @Test
+    fun 有声判定_共振峰在1到2kHz的浊音算有声_白噪不算() {
+        val fl = sr / 50
+        val x = noise(80 * fl, 1L) + formantTone(60 * fl, sr, 100.0, 1400.0, 2L) + noise(60 * fl, 3L)
+        val v = AudioPost.voicedFrames(x, fl, 200, sr)
+        val tone = (80 until 140).count { v[it] } / 60f
+        val hiss = (v.slice(0 until 80) + v.slice(140 until 200)).count { it } / 120f
+        assertTrue("浊音帧判有声 $tone", tone > 0.9f)
+        assertTrue("白噪帧判有声 $hiss", hiss < 0.1f)
+    }
+
+    @Test
+    fun 有声判定_48kHz与低至90Hz同样成立() {
+        val rate = 48000
+        val fl = rate / 50
+        val x = noise(60 * fl, 4L) + formantTone(60 * fl, rate, 90.0, 1000.0, 5L) + noise(60 * fl, 6L)
+        val v = AudioPost.voicedFrames(x, fl, 180, rate)
+        val tone = (60 until 120).count { v[it] } / 60f
+        val hiss = (v.slice(0 until 60) + v.slice(120 until 180)).count { it } / 120f
+        assertTrue("48 kHz 浊音帧判有声 $tone", tone > 0.9f)
+        assertTrue("48 kHz 白噪帧判有声 $hiss", hiss < 0.1f)
+    }
 }
+

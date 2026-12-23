@@ -73,7 +73,13 @@ class MatchaTtsEngine(private val context: Context, private val numThreads: Int 
     override fun cancel() { cancelGen.incrementAndGet() }
     override fun release() {
         // 先摘实例、置取消、等在途合成退出原生调用再 free，最多等 3 s（与 ZipVoice 相同）
-        val old = inflight.quiesce(RELEASE_WAIT_MS, cancel = { cancelGen.incrementAndGet() }) { val t = tts; tts = null; t }
+        // 到点仍在途不能 free（对正在生成的对象 free 是 use-after-free）：交给后台线程等它退出再 free，最多再等 10 分钟（复审 M14）
+        val old = inflight.quiesce(RELEASE_WAIT_MS, cancel = { cancelGen.incrementAndGet() }, onStuck = { t ->
+            Log.w(TAG, "释放时合成仍在途，等它退出再释放模型")
+            kotlin.concurrent.thread(name = "tts-release", isDaemon = true) {
+                if (inflight.awaitIdle(STUCK_RELEASE_WAIT_MS)) t.free() else Log.e(TAG, "合成 10 分钟仍未退出，放弃释放这份模型内存")
+            }
+        }) { val t = tts; tts = null; t }
         old?.free()
     }
 
@@ -85,6 +91,8 @@ class MatchaTtsEngine(private val context: Context, private val numThreads: Int 
         const val SAMPLE_RATE = 22050
         const val DEFAULT_THREADS = 4
         const val RELEASE_WAIT_MS = 3_000L
+        // 释放到点仍在途：后台线程最多再等这么久，还不退出就放弃（这份模型内存留给进程回收）
+        private const val STUCK_RELEASE_WAIT_MS = 10 * 60_000L
         private const val TAG = "YS/TTS"
 
         fun modelStatus(context: Context) = ModelStore.poc09Status(context, ModelStore.Poc09Model.MATCHA)

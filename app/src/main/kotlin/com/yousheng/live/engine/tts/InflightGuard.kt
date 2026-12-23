@@ -21,15 +21,26 @@ internal class InflightGuard {
 
     /**
      * 释放用：[detach] 在锁内把实例摘掉并返回旧实例（之后的合成直接报「未加载」），[cancel] 让在途合成尽快退出原生调用，
-     * 最多等 [maxMs]；到点无论在途与否都返回旧实例，由调用方 free。
+     * 最多等 [maxMs]。在途退出了才把旧实例交给调用方 free；到点仍在途就返回 null、把旧实例交给 [onStuck]——
+     * 这时 free 等于对正在生成的对象释放内存（sherpa 的取消只在句边界生效，长句 3 s 内退不出来），由调用方决定怎么收尾。
      */
-    fun <T> quiesce(maxMs: Long, cancel: () -> Unit, detach: () -> T?): T? {
+    fun <T> quiesce(maxMs: Long, cancel: () -> Unit, onStuck: (T) -> Unit = {}, detach: () -> T?): T? {
         val old = synchronized(lock) { detach() }
         cancel()
         val deadline = System.nanoTime() + maxMs * 1_000_000
         while (true) {
             val idle = synchronized(lock) { if (count == 0) true else { (lock as java.lang.Object).wait(20); false } }
-            if (idle || System.nanoTime() >= deadline) return old
+            if (idle) return old
+            if (System.nanoTime() >= deadline) { if (old != null) onStuck(old); return null }
         }
     }
-}
+
+    /** 等在途全部退出（实例已摘掉后没有新的登记，计数只会降）；到点仍在途返回 false */
+    fun awaitIdle(maxMs: Long): Boolean {
+        val deadline = System.nanoTime() + maxMs * 1_000_000
+        while (true) {
+            val idle = synchronized(lock) { if (count == 0) true else { (lock as java.lang.Object).wait(20); false } }
+            if (idle) return true
+            if (System.nanoTime() >= deadline) return false
+        }
+    }}

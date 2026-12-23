@@ -8,9 +8,11 @@ import java.util.Locale
  * - [clean]：所有引擎都走——去 Markdown 符号、emoji、网址，西文破折号/省略号归一为中文标点，保留换行（段落切分靠它）。
  * - [localize]：只给本地词典引擎（ZipVoice / Suxin-Light 的词典里没有数字、字母、%、℃）——数字翻成中文读法，常见缩写与字母翻成读音。
  * 真机回识别实测：未归一时「2024年他50岁，卖25%」被 ZipVoice 念成「年他岁，卖」，数字全部无声消失。
- * 规则改动要 `PolyphoneFixer.VERSION` +1 让旧音频缓存作废。
+ * 改 [clean] / [localize] 任何规则必须 [VERSION] +1：缓存签名带着它（ADR 0025），旧音频才会作废。
  */
 object SpokenText {
+    /** 文本归一规则版本：改 clean / localize 任何规则必须 +1（缓存签名带它，旧音频才作废；此前只写在注释里，没有版本号进签名） */
+    const val VERSION = 1
     private const val TAG = "YS/TTS"
     private val URL = Regex("(?:https?|ftp)://\\S+|www\\.\\S+", RegexOption.IGNORE_CASE)
     // 增补平面（emoji）在 Java 正则里必须写 \x{...}：\u1F000 这种五位写法会被解析成「\u1F00 到 0」的大区间，把数字字母全吃掉（首版单测抓到）
@@ -31,7 +33,7 @@ object SpokenText {
 
     private val DIGITS = "零一二三四五六七八九"
     private val LETTERS = mapOf('a' to "诶", 'b' to "比", 'c' to "西", 'd' to "迪", 'e' to "衣", 'f' to "夫", 'g' to "鸡", 'h' to "尺", 'i' to "爱", 'j' to "街", 'k' to "开", 'l' to "勒", 'm' to "姆", 'n' to "恩", 'o' to "欧", 'p' to "批", 'q' to "扣", 'r' to "儿", 's' to "丝", 't' to "提", 'u' to "优", 'v' to "维", 'w' to "达不溜", 'x' to "艾克斯", 'y' to "歪", 'z' to "贼")
-    /** 常见缩写与单位的读法（键小写）；不在表里的英文 ≤4 个字母逐字母读，更长的整词丢弃（本地词典没有英文） */
+    /** 常见缩写与单位的读法（键小写）；不在表里的英文 ≤8 个字母逐字母读，更长的整词丢弃（本地词典没有英文；上限原为 4，常见短词被整词吞掉，复审 L9） */
     private val ABBR = mapOf("ai" to "诶爱", "app" to "诶批批", "ppt" to "批批提", "ok" to "欧凯", "cv" to "西维", "gdp" to "鸡迪批", "ufo" to "优艾夫欧", "tv" to "提维", "ceo" to "西衣欧", "usb" to "优艾丝比", "wifi" to "无线", "cpu" to "西批优", "gpu" to "鸡批优", "pdf" to "批迪艾夫", "bgm" to "比吉艾姆", "mv" to "艾姆维", "diy" to "迪艾歪", "ui" to "优艾", "id" to "艾迪", "vip" to "维艾批", "pc" to "批西", "vr" to "维儿", "km" to "公里", "kg" to "公斤", "cm" to "厘米", "mm" to "毫米", "ml" to "毫升", "kb" to "千字节", "mb" to "兆字节", "gb" to "吉字节")
     // 第七轮审计：LLM 常输出 Unicode 负号（−5℃）与「≈ ≠ ∞ × ÷」，先归一成能读的形式，再剥 emoji（EMOJI 区间含 U+2212，不先归一就把负号删掉）
     private val MINUS = Regex("[\\u2212\\uFE63\\uFF0D]")
@@ -79,7 +81,18 @@ object SpokenText {
         out = Regex("(\\d+(?:\\.\\d+)?)\\s*°").replace(out) { m -> readNum(m.groupValues[1]) + "度" }
         out = PERCENT.replace(out) { m -> "百分之" + readNum(m.groupValues[1]) }
         out = RANGE.replace(out) { m -> readNum(m.groupValues[1]) + "到" + readNum(m.groupValues[2]) }
-        out = FRACTION.replace(out) { m -> cn(m.groupValues[2].toLong()) + "分之" + cn(m.groupValues[1].toLong()) }
+        // 「3/4」「1/10」是分数；「2024/2025」是年份区间（逐位读），「10/9」这类前数不小于后数的按「到」读——此前一律当分数，年份区间读成「二千零二十五分之二千零二十四」（复审 L6）
+        out = FRACTION.replace(out) { m ->
+            val top = m.groupValues[1]
+            val bottom = m.groupValues[2]
+            val a = top.toLong()
+            val b = bottom.toLong()
+            when {
+                a < b && b < 1000L -> cn(b) + "分之" + cn(a)
+                top.length == 4 && bottom.length == 4 -> digits(top) + "到" + digits(bottom)
+                else -> cn(a) + "到" + cn(b)
+            }
+        }
         out = PHONE.replace(out) { m -> digits(m.value) }
         out = YEAR.replace(out) { m -> digits(m.groupValues[1]) }
         out = DECIMAL.replace(out) { m -> cn(m.groupValues[1].toLong()) + "点" + digits(m.groupValues[2]) }
@@ -87,7 +100,7 @@ object SpokenText {
         out = NUMBER.replace(out) { m -> readNum(m.value) }
         out = WORD.replace(out) { m ->
             val w = m.value.replace("-", "")
-            ABBR[w.lowercase(Locale.ROOT)] ?: if (w.length <= 4) w.map { LETTERS[it.lowercaseChar()].orEmpty() }.joinToString("")
+            ABBR[w.lowercase(Locale.ROOT)] ?: if (w.length <= 8) w.map { LETTERS[it.lowercaseChar()].orEmpty() }.joinToString("")
             else { Log.w(TAG, "本地引擎读不了英文词，已跳过：$w"); "" }
         }
         out = LEFTOVER.replace(out, "").replace("℃", "摄氏度").replace("%", "")

@@ -226,6 +226,8 @@ data class VoiceProfile(
     val favorite: Boolean = false,
     /** 用户禁用（12-20 要求）：不删除但不参与固定音色 / 随机池 / AI 搭配 / 遥控选音色，随时可启用 */
     val disabled: Boolean = false,
+    /** 用户手动点的禁用，与 disabled 分开记：同步只管系统停用（参考文本不可用），不会把用户禁用的音色恢复回来（2026-12-23 复审 H3） */
+    val userDisabled: Boolean = false,
 )
 
 @Entity(tableName = "music_assets")

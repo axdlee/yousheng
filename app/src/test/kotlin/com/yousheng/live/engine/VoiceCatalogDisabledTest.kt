@@ -2,8 +2,11 @@ package com.yousheng.live.engine
 
 import com.yousheng.live.core.model.VoiceProfile
 import com.yousheng.live.engine.tts.VoiceCatalog
+import com.yousheng.live.engine.tts.ZipVoiceProfiles
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** 音色禁用态（用户 12-20：不想用但不想删）：禁用优先于一切引擎条件 */
@@ -33,6 +36,14 @@ class VoiceCatalogDisabledTest {
     @Test fun fixedClone_recoversOnceReferenceTextIsUsable() {
         assertNull(VoiceCatalog.unavailableReason(clone(false), "zipvoice", localReady = true, cloudReady = false, localUsable = true))
         assertNull(VoiceCatalog.localProblem(clone(false), localReady = true, localUsable = true))
+    }
+
+    /** 2026-12-23 复审 H3：同步只管系统停用——用户手动禁用的不被恢复；系统停用的修好参考文本即恢复 */
+    @Test fun syncKeepsManualDisable_andLiftsSystemDisableOnceUsable() {
+        assertFalse(ZipVoiceProfiles.disabledAfterSync(userDisabled = false, broken = false))
+        assertTrue(ZipVoiceProfiles.disabledAfterSync(userDisabled = false, broken = true))
+        assertTrue(ZipVoiceProfiles.disabledAfterSync(userDisabled = true, broken = false))
+        assertTrue(ZipVoiceProfiles.disabledAfterSync(userDisabled = true, broken = true))
     }
 
     @Test fun cloudVoice_hasNoLocalProblem() {

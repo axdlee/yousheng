@@ -126,3 +126,12 @@ description: 有声小筑的 Android 音频实现事实：Media3 MediaSessionSer
 - 模拟器验证法：`adb -s emulator-5554 emu gsm call 5551234` → `gsm accept` → `gsm cancel`，配 `dumpsys audio` 焦点栈与 play_events（拉 db 用 Mac 端 sqlite3，设备没有 sqlite3）。首个来电有时不触发（telephony 未就绪），以焦点栈出现 telecom GAIN_TRANSIENT 为准。
 
 ---
+
+## 合成链路复审修复后的播放服务行为（2026-12-23）
+- 试听是异步的：命令立即返回「正在准备试听」，合成好才暂停播讲；`pauseRequests` 记用户按的暂停，试听结束的自动恢复不会顶掉它。实测播讲中试听 + 4 s 后「暂停」，暂停立即执行，试听 `pausedPlayback=false`、播完不恢复。
+- 前台服务：`retireIfIdle` 遇在途后台合成 / 试听 / 预合成时起 `retireWatch`，收尾后即退出（实测停止后在途合成跑完 0.2 s 后「播讲已停，服务退出」，ServiceRecord 归零；修前服务会一直留着）。
+- 停止不掐在途合成：让当前这条合完进缓存；锁后面排队的补货在锁放开时判「没人要了」直接退出，不再逐个加载引擎。
+- 顶替期间的后台合成走 bgDemand + `synthSerialized`（不再冒充按需合成）；补货与焕新首批合成每条合成前现查温控。
+- `cacheWriteMutex`：「写文件 + 写行」与整库作废 / 按签名巡检互斥，巡检不会把正写着的行当孤儿。
+- 按需合成等在途上限 10 分钟（原 90 s 会掐掉重来）；按需合成抛异常不再永久停在「合成中…」；所有引擎都读不出来的内容直接跳过并记 `SkipReason.UNREADABLE`，不垫场。
+- 冒烟四段脚本（A 安装迁移 / B 三路试听 / C 清缓存开播 → 前瞻 → 停止 → 服务退出 / D 播讲中试听 + 暂停）与日志在 docs/testing/evidence/2026-12-23/tts-chain-review/fix-smoke.log；C 段停止前要等首条合成完并进入前瞻（sleep 82，首条合成 47–56 s），否则走不到在途路径。

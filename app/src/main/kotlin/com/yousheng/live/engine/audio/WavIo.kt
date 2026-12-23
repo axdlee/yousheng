@@ -21,7 +21,7 @@ object WavIo {
         samples.forEach { buf.putShort(it) }
         file.parentFile?.mkdirs()
         // 先写 .tmp 再改名：写到一半被杀/断电不会留下半个 WAV 被当成完整缓存（第十一轮审计）
-        val tmp = File(file.parentFile, file.name + ".tmp")
+        val tmp = File(file.parentFile, file.name + "." + System.nanoTime() + ".tmp")   // 带唯一后缀：同名的两路并发写不共用一个临时文件
         try {
             tmp.writeBytes(buf.array())
             if (!tmp.renameTo(file)) { tmp.copyTo(file, overwrite = true); tmp.delete() }

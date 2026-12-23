@@ -43,6 +43,8 @@ data class CloudTtsConfig(
  * 合成是整段一次请求、整段返回，不走流水线；speakerId 对应 [voices] 下标（0 = 设置里选定的音色）。
  */
 class CloudTtsEngine(val cfg: CloudTtsConfig, customVoices: List<TtsVoice> = emptyList(), private val retryDelayMs: Long = 1_000L) : TtsEngine {
+    /** 一次合成允许写盘的最大字节数：24 kHz 16-bit 单声道约合 93 分钟，超出说明服务商返回了异常内容 */
+    private val maxAudioBytes = 256L * 1024 * 1024
     override val id: String = ID
     override val modelVersion: String = cfg.model
     @Volatile private var prepared = false
@@ -133,11 +135,28 @@ class CloudTtsEngine(val cfg: CloudTtsConfig, customVoices: List<TtsVoice> = emp
                 throw TtsException("云端 TTS 失败 HTTP " + code + " " + msg)
             }
             target.parentFile?.mkdirs()
+            // .part 只在本函数里存在：成功改名，失败 / 取消一律删掉，不留半截文件占存储（复审 M12）
             val tmp = File(target.parentFile, target.name + ".part")
-            c.inputStream.use { ins -> tmp.outputStream().use { ins.copyTo(it) } }
-            if (cancelGen.get() != gen) { tmp.delete(); throw TtsException("已取消") }
-            val head = WavHeader.read(tmp) ?: run { tmp.delete(); throw TtsException("云端 TTS 返回的不是 wav") }
-            if (!tmp.renameTo(target)) { tmp.copyTo(target, overwrite = true); tmp.delete() }
+            val head = try {
+                c.inputStream.use { ins ->
+                    tmp.outputStream().use { sink ->
+                        val buf = ByteArray(64 * 1024)
+                        var total = 0L
+                        while (true) {
+                            val n = ins.read(buf)
+                            if (n < 0) break
+                            total += n
+                            // 一条素材的音频正常几十 MB 以内：服务商出错还回 200、给了异常大的内容时，不把它整份写进存储
+                            if (total > maxAudioBytes) throw TtsException("云端 TTS 返回的音频超过 " + maxAudioBytes / (1024 * 1024) + " MB，已放弃")
+                            sink.write(buf, 0, n)
+                        }
+                    }
+                }
+                if (cancelGen.get() != gen) throw TtsException("已取消")
+                val parsed = WavHeader.read(tmp) ?: throw TtsException("云端 TTS 返回的不是 wav")
+                if (!tmp.renameTo(target)) { tmp.copyTo(target, overwrite = true); tmp.delete() }
+                parsed
+            } finally { tmp.delete() }
             val wall = System.currentTimeMillis() - t0
             val durationMs = head.durationMs
             SynthesisResult(target, durationMs, head.sampleRate, wall, if (durationMs > 0) wall / durationMs.toFloat() else 0f)
@@ -222,7 +241,8 @@ class CloudTtsEngine(val cfg: CloudTtsConfig, customVoices: List<TtsVoice> = emp
                 val code = c.responseCode
                 val rawTxt = (if (code == 200) c.inputStream else c.errorStream)?.bufferedReader()?.readText() ?: ""
                 // 失败体可能回显 Key：脱敏后再拼进异常；成功体要取 uri，不脱敏
-                val txt = if (code == 200) rawTxt.take(400) else com.yousheng.live.engine.ai.LlmClient.redact(rawTxt, cfg.apiKey)
+                // 成功体要完整解析出 uri：只取前 400 字可能把 uri 截掉，调用方报失败、用户再点一次就是重复克隆（复审 M12）
+                val txt = if (code == 200) rawTxt.take(65_536) else com.yousheng.live.engine.ai.LlmClient.redact(rawTxt, cfg.apiKey)
                 if (code != 200) throw TtsException("上传克隆音色失败 HTTP " + code + " " + txt)
                 val uri = Json.parseToJsonElement(txt).jsonObject["uri"]?.jsonPrimitive?.content ?: throw TtsException("上传克隆音色：服务商没有返回 uri")
                 Log.i(TAG, "云端克隆音色已上传 model=" + model + " bytes=" + audio.size + " uri=" + uri)

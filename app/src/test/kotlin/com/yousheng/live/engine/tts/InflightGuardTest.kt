@@ -27,17 +27,21 @@ class InflightGuardTest {
         assertTrue(returned.get())
     }
 
-    @Test fun 在途超过上限也返回旧实例且计数最终归零() {
+    @Test fun 在途超过上限时不交出旧实例_告知调用方_计数最终归零() {
         val g = InflightGuard()
         val entered = CountDownLatch(1); val finish = CountDownLatch(1)
         val worker = thread { g.enter { entered.countDown(); finish.await(5, TimeUnit.SECONDS) } }
         assertTrue(entered.await(5, TimeUnit.SECONDS))
         val t0 = System.nanoTime()
         val old = "obj"
-        assertEquals(old, g.quiesce(200, {}) { old })
+        val stuck = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        assertEquals("到点仍在途：旧实例不能交给调用方 free", null, g.quiesce<String>(200, {}, { stuck.set(it) }) { old })
         assertTrue("到点才返回", System.nanoTime() - t0 >= 150_000_000L)
+        assertEquals("要把没释放的旧实例告知调用方", old, stuck.get())
+        assertFalse("在途没退出时不能当成空闲", g.awaitIdle(20))
         finish.countDown(); worker.join(5_000)
-        // 在途退出后计数归零：再释放立即返回
+        // 在途退出后计数归零：再释放立即返回，等在途也立即返回
         assertEquals(null, g.quiesce<String>(1_000, {}) { null })
+        assertTrue(g.awaitIdle(1_000))
     }
 }

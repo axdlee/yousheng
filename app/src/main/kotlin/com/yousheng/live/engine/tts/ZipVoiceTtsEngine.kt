@@ -49,7 +49,7 @@ class ZipVoiceTtsEngine(private val context: Context, private val numThreads: In
         private set
     @Volatile var lastAudioMs = 0L
         private set
-    private var voicesCache: List<TtsVoice> = emptyList()
+    @Volatile private var voicesCache: List<TtsVoice> = emptyList()
 
     override suspend fun prepare() = withContext(Dispatchers.IO) {
         if (tts != null) return@withContext
@@ -64,7 +64,7 @@ class ZipVoiceTtsEngine(private val context: Context, private val numThreads: In
 
     override fun listVoices(): List<TtsVoice> = voicesCache.ifEmpty { scanVoices(context).also { voicesCache = it } }
 
-    /** 音色目录变化（导入/删除）后刷新 */
+    /** 按 files/voices 现状重扫音色表（要读盘，调用方放 IO）：导入 / 改名 / 删除后下标会重排，合成前对一次 */
     fun refreshVoices() { voicesCache = scanVoices(context) }
 
     override fun capabilities() = TtsCapabilities(
@@ -125,8 +125,14 @@ class ZipVoiceTtsEngine(private val context: Context, private val numThreads: In
     override fun cancel() { cancelGen.incrementAndGet() }
 
     override fun release() {
-        // 先摘实例（之后的合成直接报「未加载」）、置取消、等在途合成退出原生调用再 free，最多等 3 s
-        val old = inflight.quiesce(RELEASE_WAIT_MS, cancel = { cancelGen.incrementAndGet() }) { val t = tts; tts = null; t }
+        // 先摘实例（之后的合成直接报「未加载」）、置取消、等在途合成退出原生调用再 free，最多等 3 s。
+        // 到点仍在途不能 free（对正在生成的对象 free 是 use-after-free）：交给后台线程等它退出再 free，最多再等 10 分钟（复审 M14）
+        val old = inflight.quiesce(RELEASE_WAIT_MS, cancel = { cancelGen.incrementAndGet() }, onStuck = { t ->
+            Log.w(TAG, "释放时合成仍在途，等它退出再释放模型")
+            kotlin.concurrent.thread(name = "tts-release", isDaemon = true) {
+                if (inflight.awaitIdle(STUCK_RELEASE_WAIT_MS)) t.free() else Log.e(TAG, "合成 10 分钟仍未退出，放弃释放这份模型内存")
+            }
+        }) { val t = tts; tts = null; t }
         old?.free()
     }
 
@@ -158,6 +164,8 @@ class ZipVoiceTtsEngine(private val context: Context, private val numThreads: In
         const val DEFAULT_STEPS = 3
         /** release() 等在途合成退出的上限：ZipVoice 一句 1–2 s，原生 generate 本身只按句取消 */
         const val RELEASE_WAIT_MS = 3_000L
+        // 释放到点仍在途：后台线程最多再等这么久，还不退出就放弃（这份模型内存留给进程回收）
+        private const val STUCK_RELEASE_WAIT_MS = 10 * 60_000L
         /** 参考音频上限：ZipVoice 建议短参考（单说话人 <3 s 最佳，过长会拖慢并劣化），超过部分截断 */
         const val MAX_REF_SECONDS = 12
         private val REQUIRED = listOf("encoder.int8.onnx", "decoder.int8.onnx", "vocos_24khz.onnx", "lexicon.txt", "tokens.txt")

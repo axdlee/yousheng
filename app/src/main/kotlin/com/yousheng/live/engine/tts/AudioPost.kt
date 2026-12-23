@@ -13,7 +13,7 @@ import kotlin.math.tanh
  * 纯 Kotlin、无依赖，便于单测；输入输出采样率不变。
  */
 object AudioPost {
-    const val VERSION = 2
+    const val VERSION = 3   // 3：有声判定频段修正（M8），整库按后处理版本作废一次
     /** 云端段响度归一的版本：改了 [matchLoudness] 的算法要 +1，缓存签名跟着变、旧音频按签名作废重合成 */
     const val CLOUD_NORM_VERSION = 1
 
@@ -55,7 +55,7 @@ object AudioPost {
         // 这就是「越说越远」；短语内部再做慢速自动增益，把句中下坠的 1–2 s 抬回来。纯停顿/底噪按扩张器压下去。
         // 有声判定不能只看电平：模型输出里句中「越说越远」的 1–2 s 低到 -35 dB，但仍是周期性的浊音。
         // 只看电平会把它们当成停顿，扩张器反而把这段压得更小（用户听到「声音突然没了」）。
-        // 所以按 8 kHz 降采样做自相关周期性检测（70–400 Hz）：周期性强的帧即使很轻也算语音，只抬不压。
+        // 所以做自相关周期性检测（70–400 Hz，先低通再降到 8 kHz）：周期性强的帧即使很轻也算语音，只抬不压。
         val voiced = voicedFrames(x, fl, n, sampleRate)
         val active = BooleanArray(n) { db[it] > gateDb || (voiced[it] && db[it] > noise + 8f) }
         val gapFrames = max(2, (0.24f * sampleRate / fl).toInt())
@@ -126,29 +126,68 @@ object AudioPost {
         return toShort(out)
     }
 
-    /** 每帧归一化自相关峰值（0..1）：浊音元音 > 0.5，白噪/底噪 < 0.35。帧内按 3 取一降到 8 kHz 省算力。 */
-    private fun voicedFrames(x: FloatArray, fl: Int, n: Int, sampleRate: Int): BooleanArray {
+    /**
+     * 每帧归一化自相关峰值（0..1）：浊音元音 > 0.5，白噪/底噪 < 0.35。lag 范围 = 基频 70–400 Hz。
+     * 2026-12-23 复审 M8 重写：
+     *  - 此前 lag 的公式写成 len × 70 / 8000，实际算的是 1–2 kHz——对语音等于「低频占得多就算有声」：离线量 6 条真机合成，
+     *    响的语音帧只有 3–5% 判有声（Matcha 46%），停顿里的低频底噪反有 13–31% 判有声；「轻声句尾只抬不压」这条设计基本没生效。
+     *  - 分析窗取 40 ms（以该帧为中心，两端不够就贴边）：20 ms 的窗对 70–150 Hz 的男声重叠太短，48 kHz 输出上只有全速率结果的两成。
+     *  - 先低通（3.3 kHz，过渡到 4 kHz）再抽取到 8 kHz：直接抽取会把 4 kHz 以上的成分折叠进来，和全速率结果只有 80% 一致。
+     * 改后与「不抽取、全速率算」的参考实现 99.2–99.9% 一致（24 / 22.05 / 48 kHz 各 2 条）。
+     */
+    internal fun voicedFrames(x: FloatArray, fl: Int, n: Int, sampleRate: Int): BooleanArray {
+        val out = BooleanArray(n)
         val step = max(1, sampleRate / 8000)
         val len = fl / step
-        if (len < 40) return BooleanArray(n)
-        val lo = max(4, len * 70 / (sampleRate / step))
-        val hi = min(len - 2, len * 400 / (sampleRate / step))
-        if (hi <= lo) return BooleanArray(n)
-        val fr = FloatArray(len)
-        val out = BooleanArray(n)
+        if (len < 40) return out
+        val fs = sampleRate / step
+        val lo = max(2, (fs + 399) / 400)
+        val hi = min(2 * len - 2, fs / 70)
+        if (hi <= lo) return out
+        val d = decimate(x, sampleRate, step)
+        val w = 2 * len
+        if (d.size < w) return out
         for (i in 0 until n) {
-            val base = i * fl
+            val s = ((i * fl) / step - len / 2).coerceIn(0, d.size - w)
             var e = 0.0
-            for (j in 0 until len) { val v = x[base + j * step]; fr[j] = v; e += v * v }
+            for (j in 0 until w) { val v = d[s + j]; e += v * v }
             if (e < 1e-9) continue
             var best = 0.0
             for (lag in lo..hi) {
                 var acc = 0.0
-                for (j in 0 until len - lag) acc += (fr[j] * fr[j + lag]).toDouble()
+                for (j in 0 until w - lag) acc += (d[s + j] * d[s + j + lag]).toDouble()
                 val r = acc / e
                 if (r > best) best = r
             }
             out[i] = best > 0.5
+        }
+        return out
+    }
+
+    /** 抽取前的低通：窗 sinc + 汉明窗，截止 3.3 kHz、过渡带 700 Hz（taps ≈ 3.3·fs/700，与 Mac 端离线对比脚本同一设计）；只在抽取点上算输出，省 step 倍算力 */
+    private fun decimate(x: FloatArray, sampleRate: Int, step: Int): FloatArray {
+        var taps = Math.ceil(3.3 * sampleRate / 700.0).toInt() or 1
+        if (taps < 15) taps = 15
+        val m = taps / 2
+        val h = DoubleArray(taps)
+        var sum = 0.0
+        for (k in 0 until taps) {
+            val i = k - m
+            val sinc = if (i == 0) 2 * 3300.0 / sampleRate else Math.sin(2 * Math.PI * 3300.0 * i / sampleRate) / (Math.PI * i)
+            val win = 0.54 - 0.46 * Math.cos(2 * Math.PI * k / (taps - 1))
+            h[k] = sinc * win
+            sum += h[k]
+        }
+        for (k in 0 until taps) h[k] /= sum
+        val out = FloatArray(x.size / step)
+        for (o in out.indices) {
+            val t = o * step
+            var acc = 0.0
+            for (k in 0 until taps) {
+                val idx = t + m - k
+                if (idx >= 0 && idx < x.size) acc += h[k] * x[idx]
+            }
+            out[o] = acc.toFloat()
         }
         return out
     }

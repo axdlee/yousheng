@@ -323,6 +323,9 @@ ${if (req.duoHost) "本档节目是双主持（主播 = 主音色，搭档 = 第
         val segments = item.segments.filter { it.text.isNotBlank() }
         val segmentsJson = if (segments.isEmpty()) null else PlanCodec.encodeMaterialSegments(segments.map { MaterialSegment(it.speaker, it.text.trim(), it.pauseAfterMs.toLong()) })
         val script = item.soundScript ?: deriveScript(req.categoryId, d, segments, speech)
+        // 时长按实际会朗读的文本估：有剧本用剧本台词，其次分段，最后整段（播放服务合成时的优先级相同；此前只按整段估，复审 L9）
+        val spokenEstimateText = script.segments.filterIsInstance<SoundScriptSegment.Speech>().takeIf { it.isNotEmpty() }?.joinToString("") { it.text }
+            ?: segments.takeIf { it.isNotEmpty() }?.joinToString("") { it.text } ?: speech
         val norm = TextNormalizer.normalize(title + speech)
         return Material(
             id = "ai-" + UUID.randomUUID().toString(),
@@ -336,7 +339,7 @@ ${if (req.duoHost) "本档节目是双主持（主播 = 主音色，搭档 = 第
             factRefs = (item.sourceRefs + item.factClaims).filter { it.isNotBlank() }.joinToString("；").ifBlank { null },
             emotion = item.emotion.ifBlank { d.delivery.emotion },
             tone = d.delivery.style,
-            durationMs = TextNormalizer.estimateSpeechMs(speech),
+            durationMs = TextNormalizer.estimateSpeechMs(spokenEstimateText),
             voiceHint = req.voiceHints.firstOrNull(),
             themeIds = req.theme,
             normalizedHash = TextNormalizer.sha256(norm),

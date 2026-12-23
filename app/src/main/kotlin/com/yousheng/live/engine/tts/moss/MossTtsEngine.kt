@@ -38,7 +38,8 @@ class MossTtsEngine(private val context: Context, private val numThreads: Int = 
     // 原生侧的图输出跨调用共享（prefill → decode 直通、KV cache 留在原生），加载 / 合成 / 释放必须串行，否则两路合成会互相释放对方在用的张量
     private val nativeLock = Any()
     override val isPrepared: Boolean get() = graph != 0L && tokenizer != null && manifest != null
-    @Volatile private var cancelRequested = false
+    // 取消用代次而不是布尔（与 ZipVoice / Matcha 相同）：布尔得在每次合成开头复位，等原生锁的那一路会把前一路刚收到的取消清掉（复审 M11）
+    private val cancelGen = java.util.concurrent.atomic.AtomicLong(0)
     @Volatile override var lastFaultAt = 0L
         private set
     @Volatile override var lastFault: String? = null
@@ -86,7 +87,7 @@ class MossTtsEngine(private val context: Context, private val numThreads: Int = 
         if (clean.isEmpty()) throw TtsException("空文本")
         // 帧循环里没有挂起点：协程取消只能靠 isActive 每步检查，抛 CancellationException 原样上抛（不算引擎故障）
         val job = coroutineContext[Job]
-        cancelRequested = false
+        val myGen = cancelGen.get()
         val t0 = SystemClock.elapsedRealtime()
         try {
             val parts = synchronized(nativeLock) {
@@ -95,12 +96,15 @@ class MossTtsEngine(private val context: Context, private val numThreads: Int = 
                 val tk = tokenizer
                 val m = manifest
                 if (g == 0L || tk == null || m == null) throw TtsException("MOSS-TTS-Nano 未加载")
-                val voice = voices.getOrNull(params.speakerId) ?: voices.firstOrNull() ?: throw TtsException("没有可用的内置音色")
+                // 等锁期间被 cancel() 过：不再开跑
+                if (cancelGen.get() != myGen) throw CancellationException("已取消")
+                // 下标越界直接报错，不静默退回第一个音色（那是另一个人的声音，2026-12-23 复审 H4）
+                val voice = voices.getOrNull(params.speakerId) ?: throw TtsException("MOSS-TTS-Nano 音色 #" + params.speakerId + " 不存在（内置音色 " + voices.size + " 个）")
                 val splitter = MossTextSplitter({ tk.encodeIds(it).size })
                 val chunks = splitter.split(clean)
                 val acc = ArrayList<FloatArray>()
                 for ((ci, chunk) in chunks.withIndex()) {
-                    val pcm = synthesizeChunk(g, tk, m, voice, chunk) { job?.isActive != false }
+                    val pcm = synthesizeChunk(g, tk, m, voice, chunk) { job?.isActive != false && cancelGen.get() == myGen }
                     if (pcm.isNotEmpty()) acc += pcm
                     // 块间停顿按官方口径补静音，交给后处理统一压底噪
                     if (ci < chunks.lastIndex) acc += FloatArray((splitter.pauseSeconds(chunk) * SAMPLE_RATE).toInt())
@@ -170,7 +174,7 @@ class MossTtsEngine(private val context: Context, private val numThreads: Int = 
         val frames = ArrayList<IntArray>()
         var pastLength = seq
         for (step in 0 until m.generationDefaults.maxNewFrames) {
-            if (cancelRequested || !active()) throw CancellationException("已取消")
+            if (!active()) throw CancellationException("已取消")
             val seenMask = IntArray(cfg.nVq * codebook)
             for (q in 0 until cfg.nVq) {
                 val base = q * codebook
@@ -273,7 +277,7 @@ class MossTtsEngine(private val context: Context, private val numThreads: Int = 
         meta?.onnx?.decodeInputNames?.takeIf { it.size >= 3 }?.toTypedArray()
             ?: (listOf("input_ids", "past_valid_lengths") + (0 until LAYERS).flatMap { listOf("past_key_$it", "past_value_$it") }).toTypedArray()
 
-    override fun cancel() { cancelRequested = true }
+    override fun cancel() { cancelGen.incrementAndGet() }
 
     override fun release() {
         // 全程在原生锁内：合成在锁内读 handle，锁外清字段会让等锁的那一路拿着已 close 的 handle 进原生

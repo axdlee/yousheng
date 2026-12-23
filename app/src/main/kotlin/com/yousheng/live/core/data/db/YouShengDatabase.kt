@@ -35,7 +35,7 @@ import com.yousheng.live.core.model.VoiceProfile
         BlockedMaterial::class, CommandLog::class, PlanRevision::class, MaterialFts::class,
         AiCallLog::class, GenerationJob::class, KnowledgeItem::class, com.yousheng.live.core.model.PlatformMetric::class,
     ],
-    version = 11, // 与 companion VERSION 同步（注解参数不能用伴生常量）
+    version = 12, // 与 companion VERSION 同步（注解参数不能用伴生常量）
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -85,7 +85,7 @@ abstract class YouShengDatabase : RoomDatabase() {
             }
         }
         const val NAME = "yousheng.db"
-        const val VERSION = 11
+        const val VERSION = 12
 
         /** v7→v8：音色禁用态（用户要求「不想用但不想删」），旧行默认启用。 */
         val MIGRATION_7_8 = object : Migration(7, 8) {
@@ -116,6 +116,14 @@ abstract class YouShengDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE play_events ADD COLUMN reason TEXT")
                 // 用户导入的音乐只存文件名：去掉目录前缀（rtrim 掉所有非 / 字符得到目录前缀，再整段替换掉），内置底乐的 asset:/// 路径不动
                 db.execSQL("UPDATE music_assets SET path = replace(path, rtrim(path, replace(path, '/', '')), '') WHERE builtin = 0 AND path LIKE '/%'")
+            }
+        }
+
+        /** v11→v12（2026-12-23 复审 H3）：voice_profiles 加 userDisabled = 用户手动禁用，与同步写的系统停用分开。旧行按现状继承（禁用的一律先当用户禁用：宁可修好参考文本后要手点一次「启用」，也不能让用户禁用的音色悄悄回到随机池） */
+        val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE voice_profiles ADD COLUMN `userDisabled` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("UPDATE voice_profiles SET userDisabled = disabled")
             }
         }
 
@@ -156,6 +164,6 @@ abstract class YouShengDatabase : RoomDatabase() {
 
         fun build(context: Context): YouShengDatabase =
             Room.databaseBuilder(context.applicationContext, YouShengDatabase::class.java, NAME)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11).build()
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12).build()
     }
 }

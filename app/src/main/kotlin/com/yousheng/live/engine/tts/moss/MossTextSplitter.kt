@@ -45,7 +45,8 @@ internal class MossTextSplitter(private val countTokens: (String) -> Int, privat
             }
         }
         if (current.isNotEmpty()) chunks += current.trim()
-        return if (chunks.size > 1) chunks else listOf(normalized)
+        // 单块也用 prepare 之后的文本：补上句末标点、英文短句的引导空格（此前单块直接返回原文，没有收尾标点的短句读起来生硬，复审 L7）
+        return if (chunks.size == 1) listOf(prepared) else chunks
     }
 
     /** 块间静音：官方口径，空白分词 ≤4 个词（中文整块算 1）用 0.40 s，否则 0.24 s */

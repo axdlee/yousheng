@@ -246,7 +246,7 @@ interface VoiceProfileDao {
     @androidx.room.Delete suspend fun delete(item: VoiceProfile)
     @Query("DELETE FROM voice_profiles WHERE id = :id") suspend fun deleteById(id: String)
     @Query("UPDATE voice_profiles SET favorite = :on WHERE id = :id") suspend fun setFavorite(id: String, on: Boolean)
-    @Query("UPDATE voice_profiles SET disabled = :on WHERE id = :id") suspend fun setDisabled(id: String, on: Boolean)
+    @Query("UPDATE voice_profiles SET disabled = :on, userDisabled = :on WHERE id = :id") suspend fun setDisabled(id: String, on: Boolean)
     /** 启用中的音色：选音色、随机池、AI 搭配、遥控都只从这里取 */
     @Query("SELECT * FROM voice_profiles WHERE disabled = 0 ORDER BY builtin DESC, speakerId") suspend fun allActive(): List<VoiceProfile>
     @Query("SELECT * FROM voice_profiles WHERE disabled = 0 ORDER BY builtin DESC, speakerId") fun observeActive(): Flow<List<VoiceProfile>>

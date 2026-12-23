@@ -17,8 +17,16 @@ class SpokenTextTest {
     }
 
     @Test fun localize_spellsLettersAndAbbreviations() {
-        assertEquals("诶爱、诶批批、欧凯、无线、", SpokenText.localize("AI、APP、ok、Wi-Fi、Sherpa"))
+        // 表外英文 ≤8 个字母逐字母读（复审 L9：此前超过 4 个字母整词丢弃，本地引擎直接少读一个词）；更长的仍丢弃
+        assertEquals("诶爱、诶批批、欧凯、无线、丝尺衣儿批诶", SpokenText.localize("AI、APP、ok、Wi-Fi、Sherpa"))
         assertEquals("诶比肝", SpokenText.localize("AB肝"))
+        assertEquals("开始，结束", SpokenText.localize("开始，sherpa-onnx结束"))
+    }
+
+    @Test fun slash_betweenYears_readsDao_notFraction() {
+        // 「2024/2025」是年份范围不是分数（复审 L6）；真分数仍读「几分之几」
+        assertEquals("二零二四到二零二五年", SpokenText.localize("2024/2025年"))
+        assertEquals("二分之一，五分之二", SpokenText.localize("1/2，2/5"))
     }
 
     @Test fun localize_readsTimeAndPhoneNumbers() {
