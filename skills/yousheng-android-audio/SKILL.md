@@ -62,7 +62,10 @@ description: 有声小筑的 Android 音频实现事实：Media3 MediaSessionSer
 
 ## 前瞻合成与后台合成计数（2026-12-20，ADR 0013 补充 7/8）
 
-- `PlaybackService.prefetchUpcoming()`：每次 `startSpeech` 后 2 s，沿 `scheduler.next()` 在副本状态上往前看 4 条，缺当前音色音频（缓存行缺失 **或文件不存在**，「清理缓存」后缓存行仍在的情形）的素材后台合成；云端 2 路并行，本地串行（`localSynth`）。日志 `YS/PREFETCH 前瞻：接下来几条都已有音频` / `前瞻合成 count=N …` / `前瞻合成完成`。
+- `PlaybackService.prefetchUpcoming()`：每次 `startSpeech` 后 2 s，用 `scheduler.lookahead()`（纯函数，可单测）逐条模拟「每条都播完」往后看 4 条语音（最多 16 步，音乐/留白段也占步数；正在播的那条先标记播完；被顶替的 `wanted` 紧跟在顶替条后面），缺当前音色音频（`findCached == null`：缓存行缺失 / 签名不符 / **文件不存在**）的素材后台合成；云端 2 路并行，本地串行（`localSynth`）。日志 `YS/PREFETCH 前瞻：接下来 N 条语音都已有音频` / `前瞻合成 count=N …` / `前瞻合成完成`。
+- 2026-12-23 修复的两个坑：① 旧实现手写 `repeat(4) { scheduler.next(st…) }` 却不调 `onItemFinished`，`playedThisSession` 不推进 → 调度器「已合成音频优先」每步把同一条再挑一遍 → 4 步全是它 → 记「都已有音频」；实际是会话里只要有一条现成音频（开场按需合成的那条）就再也不前瞻，每条都到边界才现合成。② `pool.readyAudio` 只在会话开始/换引擎/合成完成时刷新，「清理缓存」或外部删文件后调度一直优先挑放不出来的条目 → 现在每个条目边界（`advance()`）与每次前瞻前都 `refreshReadyAudio()`（IO 读表 + File.exists，开销可忽略）。
+- 边界不 `cancel` 上一轮前瞻：正在合成的那条做完（取消会白扔几十秒 CPU），剩余条目按 `prefetchGen` 代数跳过；云端并发上限跨轮共用 `prefetchCloudSem`(2)，本地靠 `localSynth` 串行。RANDOM/SMART 顺序下预判的 4 条与实际选条可能不同，靠调度器的顶替机制（没音频的先用现成的顶替 + `advance()` 里「顶替期间后台合成」）兜底。
+- 模拟器验证法：`adb shell "run-as com.yousheng.live.debug find files/audio -name '*.wav' -delete"` 清缓存 → `am start … --es debugCommand '开始播讲'` → 看 `YS/PREFETCH`：实测（ZipVoice，rtf 0.3）起播 2 s 后「前瞻合成 count=4」，第一条播完到下一条「开始播讲」只隔 1.0 s（段间隔），此前这里会多一次 47 s 的按需合成。
 - 计数口径：`onDemand` 只给用户正在等的合成（按需播放 / 试听），`bgDemand` 给补货循环、焕新首批、前瞻；`live()` 看两者之和。后台合成之间不再互相让路，只有前台在等、PTT 按住、温控（本地优先且 ≥ SEVERE）时让路。
 - 真机边界数据（云端，缓存命中）：播完 → 10.08 s（段间隔设计值 10 s）→ 开始播讲；笑话段 5.1 s（gap 5 s）。**用户听到的「一段段之间的停顿」大部分是段间隔底乐，不是卡顿**；要更连贯改方案段 gap（编排页）即可。
 - 本地引擎真机 12-20 14:28（只用本地 + 本地克隆）：108 s 音频合成 196 s（RTF 1.81）、125 s 合成 253 s（RTF 2.03），CPU 405%，两分钟 Thermal Status 3——预取深度再大也追不上实时，这是「自动 = 云端优先」的直接证据。排查「播讲卡住」先看 `YS/TTS 合成完成 engine=` 是 cloud 还是 zipvoice。

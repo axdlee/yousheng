@@ -209,6 +209,29 @@ class ProgramScheduler(
     }
 
     /**
+     * 前瞻预判：从 [state] 起按「每条都正常播完」往后模拟，按播出顺序返回会播到的语音素材 id（最多 [count] 条，最多走 [maxSteps] 步，
+     * 音乐 / 留白段也占步数）。[current] 是正在播的那条：它播完才算跨过去。被顶替的那条（调度器想播、但还没合成）紧跟在顶替它的那条后面。
+     * 每一步都必须像真播完一样推进状态（计入本场去重与段内进度）：否则下一步会把刚挑中的那条再挑一遍，
+     * 预判全落在同一条现成音频上，缺音频的永远排不进来（2026-12-23 模拟器复现：缓存清空后整场都是到边界才现合成）。
+     */
+    fun lookahead(state: ScheduleState, pool: MaterialPool, now: Long, sessionId: String, position: Int, minuteOfDay: Int?, count: Int, maxSteps: Int, current: QueueItem? = null): List<String> {
+        var st = current?.let { onItemFinished(state, false, it, it.durationMs ?: it.plannedMs ?: 0L, pool) } ?: state
+        var pos = position
+        val out = ArrayList<String>()
+        repeat(maxSteps) {
+            if (out.size >= count) return out
+            val step = next(st, pool, now, sessionId, pos, minuteOfDay)
+            if (step !is Step.Next) return out
+            st = onItemFinished(step.state, false, step.item, step.item.durationMs ?: step.item.plannedMs ?: 0L, pool); pos++
+            val id = step.item.materialId
+            if (step.item.kind == SegmentKind.SPEECH && id != null && id !in out) out += id
+            val wanted = st.wanted
+            if (wanted != null && wanted !in out) out += wanted
+        }
+        return out
+    }
+
+    /**
      * 条目结束后服务调用：回写完成/跳过与时长。跳过不计完成，但进入本场去重。
      * 成功播出的素材按播前状态归入象限写入滚动窗口（pool 用于查素材来源与播前状态）。
      */

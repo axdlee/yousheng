@@ -93,6 +93,26 @@ class SchedulerTest {
     }
 
     @Test
+    fun 前瞻预判逐条推进_现成的一条不会重复占满几步() {
+        // a1 有音频、正在播；a2 / a3 还没有。旧前瞻不推进状态，每一步都把 a1 再挑一遍，得出「接下来都已有音频」，a2 / a3 到边界才现合成
+        val a = listOf(mat("a1", "a", 1), mat("a2", "a", 2), mat("a3", "a", 3))
+        val seg = ProgramSegment(id = "a9", categoryId = "a", value = 9, orderMode = OrderMode.LOOP)
+        val pool = MaterialPool(mapOf("a" to a), readyAudio = setOf("a1"))
+        val cur = scheduler.next(ScheduleState.of(plan(), listOf(seg)), pool, now, "s", 0) as Step.Next
+        assertEquals("a1", cur.item.materialId)
+        val ids = scheduler.lookahead(cur.state, pool, now, "s", 1, null, count = 4, maxSteps = 16, current = cur.item)
+        assertEquals(setOf("a2", "a3"), ids.take(2).toSet())   // 先把缺音频的两条排进来
+        assertEquals("a1", ids.last())                          // 一轮播完才回头播现成的
+        assertEquals(3, ids.size)                               // 不重复
+        // 音乐 / 留白段也占步数：步数不够时看不到后面的语音
+        val segs = listOf(segMusic, ProgramSegment(id = "a1x", categoryId = "a", value = 1, orderMode = OrderMode.LOOP))
+        assertTrue(scheduler.lookahead(ScheduleState.of(plan(), segs), pool, now, "s", 0, null, count = 4, maxSteps = 1).isEmpty())
+        val ids2 = scheduler.lookahead(ScheduleState.of(plan(), segs), pool, now, "s", 0, null, count = 4, maxSteps = 16)
+        assertEquals("a1", ids2.first())                         // 先播现成的
+        assertTrue(ids2[1] in setOf("a2", "a3"))                  // 再排缺音频的
+    }
+
+    @Test
     fun 必播仍高于已合成音频() {
         val a = listOf(mat("a1", "a", 1), mat("a2", "a", 2, pinned = true), mat("a3", "a", 3))
         val pool = MaterialPool(mapOf("a" to a), readyAudio = setOf("a3"))
