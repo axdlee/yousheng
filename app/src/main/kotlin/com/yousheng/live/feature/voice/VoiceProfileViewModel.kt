@@ -48,7 +48,7 @@ class VoiceProfileViewModel(private val db: YouShengDatabase, private val settin
     val message = MutableSharedFlow<String>(extraBufferCapacity = 8)
 
     /** 试听结果：null=关闭对话框；否则展示消息并提供「仍然试听」 */
-    val previewResult = MutableStateFlow<CommandResult?>(null)
+
 
     init {
         // 打开页面就按 files/voices 现状对一次账：早期导入的不可用克隆（参考文本含英文/音频丢失）在这里自动清掉
@@ -130,14 +130,14 @@ class VoiceProfileViewModel(private val db: YouShengDatabase, private val settin
     }
 
     fun preview(v: VoiceProfile, text: String, force: Boolean = false) = viewModelScope.launch {
-        // 服务没在跑会自动拉起；播讲中会自动暂停、试听完继续
-        previewResult.value = PlaybackLink.send(AppGraph.appCtx, Command(CommandAction.PREVIEW, CommandSource.UI, ApplyMode.NOW, mapOf("voiceId" to v.id, "text" to text, "force" to force.toString())))
+        // 服务没在跑会自动拉起；播讲中会自动暂停、试听完继续；结果由全局 PlaybackLink.snackbar 单条展示
+        PlaybackLink.send(AppGraph.appCtx, Command(CommandAction.PREVIEW, CommandSource.UI, ApplyMode.NOW, mapOf("voiceId" to v.id, "text" to text, "force" to force.toString())))
     }
-
-    fun dismissPreview() { previewResult.value = null }
 
     // ---------------------------------------------------------------- 本地克隆（ZipVoice 零样本）
     val cloneMsg = MutableStateFlow("")
+    /** 克隆成功事件（新音色 id）：面板据此切到「完成」结果卡，失败仍走 cloneMsg */
+    val cloneSuccess = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val recording = MutableStateFlow(false)
     val cloning = MutableStateFlow(false)
     private var recorder: PttRecorder? = null
@@ -155,7 +155,7 @@ class VoiceProfileViewModel(private val db: YouShengDatabase, private val settin
     fun importVoice(uri: Uri, name: String, text: String) = viewModelScope.launch {
         cloneMsg.value = "导入中…"
         cloneMsg.value = withContext(Dispatchers.IO) {
-            runCatching { val notes = ArrayList<String>(); val v = ZipVoiceTtsEngine.importVoice(AppGraph.appCtx, uri, name, text) { notes += it }; "已导入「" + v.displayName + "」" + notesText(notes) + "，点「试听」听听像不像" }
+            runCatching { val notes = ArrayList<String>(); val v = ZipVoiceTtsEngine.importVoice(AppGraph.appCtx, uri, name, text) { notes += it }; cloneSuccess.tryEmit(v.id); "已导入「" + v.displayName + "」" + notesText(notes) + "，点「试听」听听像不像" }
                 .getOrElse { "导入失败：" + (it.message ?: it.toString()) }
         }
         refreshLocal()
@@ -195,7 +195,7 @@ class VoiceProfileViewModel(private val db: YouShengDatabase, private val settin
         if (cloudModel != null) { uploadClone(CloudTtsEngine.wavBytes(res.samples, res.sampleRate), "audio/wav", "ref.wav", name, text, cloudModel); return@launch }
         val pcm = PcmDecoder.resample(res.samples, res.sampleRate, ZipVoiceTtsEngine.SAMPLE_RATE)
         cloneMsg.value = withContext(Dispatchers.IO) {
-            runCatching { val notes = ArrayList<String>(); val v = ZipVoiceTtsEngine.saveVoicePcm(AppGraph.appCtx, pcm, name, text) { notes += it }; "已导入「" + v.displayName + "」（录了 " + res.durationMs / 1000.0 + " 秒）" + notesText(notes) + "，点「试听」听听像不像" }
+            runCatching { val notes = ArrayList<String>(); val v = ZipVoiceTtsEngine.saveVoicePcm(AppGraph.appCtx, pcm, name, text) { notes += it }; cloneSuccess.tryEmit(v.id); "已导入「" + v.displayName + "」（录了 " + res.durationMs / 1000.0 + " 秒）" + notesText(notes) + "，点「试听」听听像不像" }
                 .getOrElse { "导入失败：" + (it.message ?: it.toString()) }
         }
         refreshLocal()
@@ -207,7 +207,7 @@ class VoiceProfileViewModel(private val db: YouShengDatabase, private val settin
         cloneMsg.value = "正在让云端「" + presetOriginal + "」念参考句…"
         val cfg = settings.cloudTts.first()
         cloneMsg.value = withContext(Dispatchers.IO) {
-            runCatching { val v = VoiceClone.fromCloudPreset(AppGraph.appCtx, cfg, presetOriginal, VoiceCatalog.cloudPresetName(presetOriginal.lowercase()) ?: presetOriginal); "已借到「" + v.displayName + "」的声音，点「试听」对比像不像" }
+            runCatching { val v = VoiceClone.fromCloudPreset(AppGraph.appCtx, cfg, presetOriginal, VoiceCatalog.cloudPresetName(presetOriginal.lowercase()) ?: presetOriginal); cloneSuccess.tryEmit(v.id); "已借到「" + v.displayName + "」的声音，点「试听」对比像不像" }
                 .getOrElse { "借声音失败：" + (it.message ?: it.toString()) }
         }
         cloning.value = false
@@ -247,6 +247,7 @@ class VoiceProfileViewModel(private val db: YouShengDatabase, private val settin
                 val v = CloudTtsEngine.cloneVoice(cfg, audio, mime, fileName, name.trim(), text.trim(), model)
                 // 先把新音色写进库，页面马上能看到；speakerId 由播放服务重新拉取 voice/list 后对齐
                 db.voiceProfileDao().upsert(VoiceProfile(id = v.id, engineId = CloudTtsEngine.ID, modelVersion = v.model ?: cfg.model, speakerId = 0, displayName = v.displayName, tags = "zh,云端", speed = cfg.speed, builtin = true, params = v.ref ?: "", capabilities = ""))
+                cloneSuccess.tryEmit(v.id)
                 "已克隆到云端「" + v.displayName + "」（" + modelName + "），点「试听」听听像不像"
             }.getOrElse { "云端克隆失败：" + (it.message ?: it.toString()) }
         }

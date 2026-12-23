@@ -135,3 +135,9 @@ description: 有声小筑的 Android 音频实现事实：Media3 MediaSessionSer
 - `cacheWriteMutex`：「写文件 + 写行」与整库作废 / 按签名巡检互斥，巡检不会把正写着的行当孤儿。
 - 按需合成等在途上限 10 分钟（原 90 s 会掐掉重来）；按需合成抛异常不再永久停在「合成中…」；所有引擎都读不出来的内容直接跳过并记 `SkipReason.UNREADABLE`，不垫场。
 - 冒烟四段脚本（A 安装迁移 / B 三路试听 / C 清缓存开播 → 前瞻 → 停止 → 服务退出 / D 播讲中试听 + 暂停）与日志在 docs/testing/evidence/2026-12-23/tts-chain-review/fix-smoke.log；C 段停止前要等首条合成完并进入前瞻（sleep 82，首条合成 47–56 s），否则走不到在途路径。
+
+## 音乐/留白段进度与计时（2026-12-24 修复）
+- 症状：只听音乐 / 方案内音乐段在首页进度永远 `0:00` 不走、到点不推进下一段（尤其暂停过一次后永远卡死）。
+- 根因两条：① `finishItem` 里调了 `tickerJob?.cancel()` 杀掉常驻进度 ticker，而 `playItem` 的 MUSIC/SILENCE 分支与 `bedOnly` 只起 `startPhaseTimer` 不重启 `startTicker()`（只有起播/播讲分支重启了 ticker）；② `startPhaseTimer(ms)` 旧写法是一次性 `delay(ms)`——暂停期间照计时，到点时若状态是 PAUSED 会跳过推进且协程退出，恢复后再也没人结束这一段。
+- 修法（`PlaybackService.kt`）：① 常驻 `tickerJob` 只在服务 `onDestroy` 取消（`startTicker()` 本身幂等会取消旧 job 重启），`bedOnly` / `playItem` 确保已启动；② `startPhaseTimer` 改成 `while (isActive)` 每 500 ms 检查当前项与播放态（PLAYING / MUSIC_ONLY / SILENCE 且未暂停），用常驻 ticker 累计的「实际播放时长」`nonSpeechAccumMs >= (plannedMs ?: ms)` 判定结束 → `finishItem(skipped = false)`，暂停不累计、恢复接着算。
+- 克隆/音色试听验证口径（防假通过）：试听成功本地会立刻显示「已请求用「X」念试听句」，这**不代表合成完成**。必须查 `files/cache/preview`（实际目录 `cacheDir/preview/voice_<voiceId>.wav`，mtime 为本次点击后且 size > 50 KB）与 logcat `YS/PREVIEW` 的 `音色试听 voice=... engine=zipvoice chars=... rtf=... pausedPlayback=...`（`PlaybackService.log("PREVIEW", ...)`）。模拟器首次加载 ZipVoice 模型后合成 24 字约需 8–12 s（rtf≈0.56），自动化测试点完试听立刻退出 Activity 会让空闲服务 `retireIfIdle()` 销毁并取消合成，导致 preview 目录为空；测试必须轮询等产物（上限 90 s）。

@@ -251,19 +251,18 @@ private fun AiStep(vm: OnboardingViewModel) {
         YsField(ai.model, { v -> vm.ai.value = ai.copy(model = v, preset = "") }, placeholder = "模型名，如 glm-5.3-flash", label = "模型", trailing = if (models.isEmpty()) null else ({ TextAction("选", { picking = true }) }))
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             YsSecondaryButton(if (fetching) "拉取中…" else "拉取模型列表", onClick = vm::fetchModels, enabled = !fetching)
-            modelMsg?.let { Text(it, fontSize = 12.sp, lineHeight = 17.sp, color = if (it.startsWith("已拉取")) GoldPrimary else CandleAccent, modifier = Modifier.weight(1f)) }
         }
+        modelMsg?.let { Text(it, fontSize = 12.sp, lineHeight = 18.sp, color = if (it.startsWith("已拉取")) GoldPrimary else CandleAccent, modifier = Modifier.padding(top = 6.dp)) }
         if (picking) ModelPickerSheet(models = models, current = ai.model, title = "选模型", onPick = { m -> vm.ai.value = ai.copy(model = m); picking = false }, onDismiss = { picking = false })
         YsField(ai.path, { v -> vm.ai.value = ai.copy(path = v) }, placeholder = ai.protocol.defaultPath, label = "接口路径（一般不用改）")
         Row(verticalAlignment = Alignment.CenterVertically) {
             YsSecondaryButton(if (testing) "测试中…" else "测试连接", onClick = vm::testConnection, enabled = !testing)
-            Spacer(Modifier.width(12.dp))
-            if (test != null) Text(
-                test?.second ?: "", fontSize = 12.sp, lineHeight = 17.sp,
-                color = if (test?.first == true) GoldPrimary else Danger,
-                modifier = Modifier.weight(1f),
-            )
         }
+        if (test != null) Text(
+            test?.second ?: "", fontSize = 12.sp, lineHeight = 18.sp,
+            color = if (test?.first == true) GoldPrimary else Danger,
+            modifier = Modifier.padding(top = 6.dp),
+        )
     }
 }
 
@@ -497,7 +496,6 @@ private fun DoneStep(vm: OnboardingViewModel, onOpenVoices: (() -> Unit)?) {
                 Box(
                     Modifier.size(44.dp).clip(CircleShape).clickable {
                         scope.launch {
-                            AppGraph.settings.setVoice(v.id)
                             PlaybackLink.send(context, Command(action = CommandAction.PREVIEW, source = CommandSource.UI, args = mapOf("voiceId" to v.id, "text" to "你好呀，这里是你的有声小筑。夜深了，泡杯热茶，慢慢听。")))
                         }
                     }.semantics { contentDescription = "试听" + meta.name },

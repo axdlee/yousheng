@@ -1,5 +1,38 @@
 package com.yousheng.live.feature.voice
 
+import android.net.Uri
+import android.os.SystemClock
+import android.provider.OpenableColumns
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Cloud
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.semantics.Role
+import com.yousheng.live.ui.components.LocalYsFieldDesc
+import com.yousheng.live.ui.components.YsButtonRow
+import com.yousheng.live.ui.components.YsHelpTitle
+import com.yousheng.live.ui.components.YsIconButton
+import com.yousheng.live.ui.components.YsPillFit
+import com.yousheng.live.ui.components.YsShape
+import com.yousheng.live.ui.theme.Danger
+import com.yousheng.live.ui.theme.GoldInk
+import com.yousheng.live.ui.theme.GoldPrimary
+
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -103,14 +136,12 @@ fun VoiceProfileScreen(onBack: () -> Unit, vm: VoiceProfileViewModel = viewModel
     val snackbar = remember { SnackbarHostState() }
     var editing by remember { mutableStateOf<VoiceProfile?>(null) }
     var previewing by remember { mutableStateOf<VoiceProfile?>(null) }
-    var pending by remember { mutableStateOf<Pair<VoiceProfile, String>?>(null) }
     var confirmDelete by remember { mutableStateOf<VoiceProfile?>(null) }
     var showClone by remember { mutableStateOf(false) }
     var showCloud by remember { mutableStateOf(false) }
     if (showCloud) CloudTtsSheet(onDismiss = { showCloud = false })
     var pickingFixed by remember { mutableStateOf(false) }
     var showEngine by remember { mutableStateOf(false) }
-    val preview by vm.previewResult.collectAsStateWithLifecycle()
     val entries = rememberVoiceEntries(voices, prefs.ttsEngine)
     // 禁用的音色单独放最后一组：上面的组与选音色面板只列启用中的
     val enabledEntries = entries.filterNot { it.profile.disabled }
@@ -220,9 +251,9 @@ fun VoiceProfileScreen(onBack: () -> Unit, vm: VoiceProfileViewModel = viewModel
             }
             item {
                 YsCard {
-                    Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("停顿倍率：" + prefs.pauseScale + "%", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium))
-                        YsHelpTip("控制剧本停顿与段落间静音的时长", modifier = Modifier.align(Alignment.CenterVertically))
+                        YsHelpTip("控制剧本停顿与段落间静音的时长")
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("50%", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -295,8 +326,8 @@ fun VoiceProfileScreen(onBack: () -> Unit, vm: VoiceProfileViewModel = viewModel
                 }
                 Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
                     sentences.forEachIndexed { i, (label, text) ->
-                        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable { choice = i }.padding(vertical = 8.dp), verticalAlignment = Alignment.Top) {
-                            RadioButton(selected = choice == i, onClick = null, modifier = Modifier.padding(top = 2.dp))
+                        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable { choice = i }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            RadioButton(selected = choice == i, onClick = null)
                             Column(Modifier.padding(start = 12.dp)) {
                                 Text(label, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium))
                                 Text(text, style = MaterialTheme.typography.labelSmall.copy(lineHeight = 19.sp), color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp))
@@ -310,32 +341,14 @@ fun VoiceProfileScreen(onBack: () -> Unit, vm: VoiceProfileViewModel = viewModel
                     YsSecondaryButton("取消", { previewing = null })
                     YsPrimaryButton("试听", {
                         val text = custom.ifBlank { sentences[choice.coerceAtLeast(0)].second }
-                        pending = v to text; vm.preview(v, text); previewing = null
+                        vm.preview(v, text); previewing = null
                     }, fill = false)
                 }
             }
         }
     }
 
-    // 试听成功不弹对话框（声音本身就是反馈），失败/需确认才弹
-    // APPLIED 与 QUEUED（已接单、合成好自动开播）都用 snackbar；只有失败/需确认才弹对话框
-    preview?.let { r -> if (r.status == CommandStatus.APPLIED || r.status == CommandStatus.QUEUED) LaunchedEffect(r) { snackbar.showSnackbar(r.message); vm.dismissPreview() } }
-    preview?.takeIf { it.status != CommandStatus.APPLIED && it.status != CommandStatus.QUEUED }?.let { r ->
-        AlertDialog(
-            onDismissRequest = { vm.dismissPreview() },
-            title = { Text(if (r.status == CommandStatus.NEED_CONFIRM) "直播进行中" else "试听") },
-            text = { Text(r.message) },
-            confirmButton = {
-                if (r.status == CommandStatus.NEED_CONFIRM) {
-                    TextAction("仍然试听", {
-                        pending?.let { (pv, pt) -> vm.preview(pv, pt, force = true) }
-                        vm.dismissPreview()
-                    })
-                } else TextAction("好", { vm.dismissPreview() })
-            },
-            dismissButton = { if (r.status == CommandStatus.NEED_CONFIRM) TextAction("取消", { vm.dismissPreview() }, color = MaterialTheme.colorScheme.onSurface) },
-        )
-    }
+    // 试听回执统一走全局 PlaybackLink.snackbar（YsSnackbarStack 单条轮换，不再叠弹窗/叠本地条）
 
     editing?.let { v ->
         VoiceEditDialog(v, onSaveRef = { vm.saveReferenceText(v.id, it) }, onRename = { vm.rename(v.id, it) }, onDismiss = { editing = null }) { vm.save(it); editing = null }
@@ -364,71 +377,513 @@ internal fun EngineDialog(current: String, onPick: (String) -> Unit, onDismiss: 
     )
 }
 
-/** 克隆音色：录 12 秒 / 选音频文件 → 本地 ZipVoice 零样本克隆，或直接上传到云端（CosyVoice2 / MOSS-TTSD 都支持克隆）；本地目标还能借云端预设的声音 */
+/** 克隆面板用的纯中文例句：正常语速 7–9 秒念完，不含英文（本地 ZipVoice 参考文本含英文会失控） */
+private val CLONE_SAMPLES = listOf(
+    "晚风吹过窗台，桌上的茶正温着。坐下来歇一歇，听我慢慢读一段好文字。",
+    "清晨的阳光落进小院，树上的叶子轻轻晃。搬把椅子坐下来，慢慢喝一杯热茶。",
+    "今天去菜市场买了新鲜的青菜和豆腐，晚上炖一锅热汤。家里的味道，总是让人安心。",
+    "书翻到一半，窗外下起了小雨。雨点打在瓦片上，声音轻轻的，正适合听一段故事。",
+)
+
+private fun formatCloneBytes(size: Long?): String = when {
+    size == null || size <= 0L -> ""
+    size >= 1024L * 1024L -> "%.1f MB".format(size / 1048576.0)
+    size >= 1024L -> "%d KB".format(size / 1024L)
+    else -> "$size B"
+}
+
+private fun queryCloneFileMeta(context: android.content.Context, uri: Uri): Pair<String, Long?> {
+    var display = ""
+    var size: Long? = null
+    runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+            if (c.moveToFirst()) {
+                val ni = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                val si = c.getColumnIndex(OpenableColumns.SIZE)
+                if (ni >= 0 && !c.isNull(ni)) display = c.getString(ni).orEmpty()
+                if (si >= 0 && !c.isNull(si)) size = c.getLong(si)
+            }
+        }
+    }
+    return display to size
+}
+
+/**
+ * 克隆声音抽屉（对齐 design/voices.html 的 5 态：开始录音 / 录音中 / 完成结果 / 借云端好声音 / 已选文件）：
+ * - 只调用 VM 既有的克隆方法（importVoice / toggleRecord / cloneToCloud / cloneFromCloud），不改克隆链路本身；
+ * - 选音频先落「文件卡」，填好参考文本再点主按钮导入，不再一选文件就立刻跑；
+ * - 所有失败与本地前置校验都在抽屉内就地给出出路，主按钮不做「灰着不解释」。
+ */
 @OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun CloneSheet(vm: VoiceProfileViewModel, cloudReady: Boolean, onDismiss: () -> Unit, onConfigureCloud: () -> Unit = {}) {
     val context = LocalContext.current
-    var name by remember { mutableStateOf("") }
-    var text by remember { mutableStateOf("") }
-    // 克隆目标：null = 本地 ZipVoice；否则是云端模型 id
-    var target by remember { mutableStateOf<String?>(null) }
+    val cs = MaterialTheme.colorScheme
     val msg by vm.cloneMsg.collectAsState()
     val rec by vm.recording.collectAsState()
     val cloning by vm.cloning.collectAsState()
+    val voices by vm.voices.collectAsState()
+
+    var name by remember { mutableStateOf("") }
+    var sampleIdx by remember { mutableStateOf(0) }
+    var text by remember { mutableStateOf(CLONE_SAMPLES[0]) }
+    var textTouched by remember { mutableStateOf(false) }
+    var target by remember { mutableStateOf<String?>(null) }   // null = 存本机 ZipVoice；否则云端模型 id
+    var tab by remember { mutableStateOf(0) }                  // 0 克隆我的声音 / 1 借云端好声音
+    var pendingUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingName by remember { mutableStateOf("") }
+    var pendingSize by remember { mutableStateOf<Long?>(null) }
     var micOk by remember { mutableStateOf(com.yousheng.live.feature.overlay.PttController.hasMicPermission(context)) }
-    val askMic = com.yousheng.live.ui.components.rememberPermissionRequest(android.Manifest.permission.RECORD_AUDIO, "麦克风") { g, _ -> micOk = g }
-    val pickAudio = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) { if (target == null) vm.importVoice(uri, name, text) else vm.cloneToCloud(uri, name, text, target!!) }
+    var wantRecord by remember { mutableStateOf(false) }
+    var stopRequested by remember { mutableStateOf(false) }
+    var notice by remember { mutableStateOf("") }              // 本地前置校验提示（不碰 VM 的 msg）
+    var actionTick by remember { mutableStateOf(0) }
+    var dismissedTick by remember { mutableStateOf(0) }
+    var doneId by remember { mutableStateOf<String?>(null) }
+    var doneName by remember { mutableStateOf("") }
+    var previewNote by remember { mutableStateOf("") }
+
+    val askMic = com.yousheng.live.ui.components.rememberPermissionRequest(android.Manifest.permission.RECORD_AUDIO, "麦克风") { g, _ ->
+        micOk = g
+        if (!g) {
+            wantRecord = false
+            if (notice.isBlank()) notice = "没有麦克风权限，暂时录不了音：允许后再点「开始录音」，或改用下方「选音频文件」。"
+        }
+    }
+    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
+        micOk = com.yousheng.live.feature.overlay.PttController.hasMicPermission(context)
+        onPauseOrDispose { }
     }
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val cs = MaterialTheme.colorScheme
+    val maxRecMs = ZipVoiceTtsEngine.MAX_REF_SECONDS * 1000L
+    var recElapsed by remember { mutableStateOf(0L) }
+
+    // 录音计时：与 VM 的 12 秒上限对齐，单调钟不走系统时间
+    LaunchedEffect(rec) {
+        if (rec) {
+            val t0 = SystemClock.elapsedRealtime()
+            recElapsed = 0L
+            while (true) { recElapsed = SystemClock.elapsedRealtime() - t0; kotlinx.coroutines.delay(200) }
+        } else { recElapsed = 0L; stopRequested = false }
+    }
+
+    // 克隆成功（4 条 VM 成功分支发事件）→ 切「完成结果」卡；失败留在原地走 cloneMsg 提示
+    LaunchedEffect(Unit) {
+        vm.cloneSuccess.collect { id ->
+            doneId = id
+            doneName = ""
+            notice = ""
+            pendingUri = null; pendingName = ""; pendingSize = null
+            previewNote = ""
+        }
+    }
+    // 成功文案「已导入「X」…」在 tryEmit 后同帧写入，稍等一拍取准确名字
+    LaunchedEffect(doneId) {
+        val id = doneId ?: return@LaunchedEffect
+        var n = ""
+        for (i in 0 until 20) {
+            val m = vm.cloneMsg.value
+            if (m.startsWith("已") && m.contains("「")) { n = m.substringAfter("「", "").substringBefore("」", ""); break }
+            kotlinx.coroutines.delay(50)
+        }
+        if (doneId == id) doneName = n
+    }
+
+    val doneVoice = voices.firstOrNull { it.id == doneId }
+
+    val pickAudio = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            val (fn, fsz) = queryCloneFileMeta(context, uri)
+            pendingUri = uri
+            pendingName = fn.ifBlank { uri.lastPathSegment ?: "音频文件" }
+            pendingSize = fsz
+            notice = ""
+            dismissedTick = actionTick
+            // 没亲手改过文本时，把默认示例句清掉，避免把示例句当文件原文导进去
+            if (!textTouched) text = ""
+        }
+    }
+
+    fun restartClone() {
+        doneId = null; doneName = ""; previewNote = ""
+        name = ""
+        sampleIdx = (sampleIdx + 1) % CLONE_SAMPLES.size
+        text = CLONE_SAMPLES[sampleIdx]
+        textTouched = false
+        target = null
+        pendingUri = null; pendingName = ""; pendingSize = null
+        notice = ""
+        tab = 0
+        actionTick = 0; dismissedTick = 0
+    }
+
+    val savingAfterStop = !rec && msg.startsWith("录音中")
+    val progressBusy = cloning || msg == "导入中…" || savingAfterStop
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet) {
-        Column(Modifier.fillMaxWidth().imePadding().padding(horizontal = 20.dp).padding(top = 8.dp, bottom = 24.dp).navigationBarsPadding(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        // ModalBottomSheet 在独立 Dialog 窗口渲染：必须在 Sheet 内部取 FocusManager 与 SoftwareKeyboardController，
+        // 否则拿到的是外层 Activity 窗口的实例，clearFocus/hide 对抽屉里的输入框与键盘无效
+        val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+        val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+        fun hideKeyboard() { keyboard?.hide(); focusManager.clearFocus() }
+
+        fun startRecordingNow() {
+            hideKeyboard()
+            actionTick++
+            notice = ""
+            wantRecord = false
+            vm.toggleRecord(name.trim().ifBlank { "我的声音" }, text.trim(), target)
+        }
+
+        fun startRecording() {
+            hideKeyboard()
+            val t = text.trim()
+            if (target != null && !cloudReady) { notice = "还没填云端 TTS 的 API Key：先点上方「去填 Key」配置，或改回「存本机」。"; return }
+            if (t.isBlank()) { notice = "先填参考文本：录音时要照着它念。可以点「参考文本」右边的「换一句示例」。"; return }
+            if (t.any { it in 'A'..'Z' || it in 'a'..'z' }) { notice = "参考文本里有英文字母：当前模型对英文参考会失控，换成中文说法再录。"; return }
+            if (!micOk) { wantRecord = true; askMic(); return }
+            startRecordingNow()
+        }
+
+        // 权限弹窗允许后自动接着录（不用用户再点一次）
+        LaunchedEffect(micOk, wantRecord, rec, cloning) {
+            if (micOk && wantRecord && !rec && !cloning) startRecordingNow()
+        }
+
+        fun startFileImport(uri: Uri) {
+            hideKeyboard()
+            val t = text.trim()
+            if (target != null && !cloudReady) { notice = "还没填云端 TTS 的 API Key：先点上方「去填 Key」配置，或改回「存本机」。"; return }
+            if (t.isBlank()) { notice = "先填参考文本：把音频里说的那句话一字不差填在上面（只用中文），再点导入。"; return }
+            actionTick++
+            notice = ""
+            if (target == null) vm.importVoice(uri, name.trim().ifBlank { "我的声音" }, t)
+            else vm.cloneToCloud(uri, name.trim().ifBlank { "我的声音" }, t, target!!)
+        }
+
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding()
+                .padding(horizontal = 20.dp).padding(top = 4.dp, bottom = 24.dp).navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            // 顶行：标题内联「?」 + 右上关闭
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(if (target == null) "克隆本地音色" else "克隆到云端", style = YsCardTitleStyle(), modifier = Modifier.weight(1f))
-                YsHelpTip(if (target == null) "零样本克隆：给 3–12 秒清晰的中文单人语音 + 这段话一字不差的原文，就能用这个声音念任何内容。声音留在手机里，离线可用；本地模型对英文和轻声偏弱。" else "把参考音频上传到硅基流动账号，用云端模型合成：音质更好、不吃手机算力，但要联网、按量计费。建议 8–10 秒单人、无底噪；CosyVoice2 与 MOSS-TTSD 都能克隆。")
+                YsHelpTitle(
+                    title = "克隆声音",
+                    help = "给 3–12 秒清晰的中文单人声音 + 这段声音一字不差的原文，就能克隆出这个音色。存本机离线可用（模型对英文和轻声偏弱）；存云端音质更好，联网按量计费，也可借云端预设的声音。",
+                    style = YsCardTitleStyle(),
+                    color = cs.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+                YsIconButton(Icons.Rounded.Close, "关闭", onDismiss)
             }
-            // 360dp + 1.3× 时三枚芯片放不进一行，第三枚「MOSS-TTSD」曾被裁成一条竖边（第十四轮）
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                YsPill("本地 ZipVoice", target == null, { target = null }, enabled = !rec && !cloning)
-                vm.cloudCloneModels.forEach { (m, label) -> YsPill(label, target == m, { target = m }, enabled = !rec && !cloning, fit = com.yousheng.live.ui.components.YsPillFit.Keep) }
-            }
-            if (target != null && !cloudReady) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("云端 TTS 还没填 API Key", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, modifier = Modifier.weight(1f))
-                YsSecondaryButton("去填 Key", onConfigureCloud)
-            }
-            YsField(value = name, onValueChange = { name = it }, placeholder = "给这个声音起个名字，如：老周", label = "名字", modifier = Modifier.fillMaxWidth())
-            YsField(value = text, onValueChange = { text = it }, placeholder = if (target == null) "音频里说的那句话，一字不差（当前模型不支持英文）" else "音频里说的那句话，一字不差", label = "参考文本", singleLine = false, maxLines = 3, modifier = Modifier.fillMaxWidth())
-            // 弹层里可用宽度更小：放不下就上下叠成整行（1.3× 360dp 曾省略成「选音频…」）
-            com.yousheng.live.ui.components.YsButtonRow(
-                left = { m -> YsSecondaryButton(if (rec) (if (target == null) "停止并导入" else "停止并上传") else "录 12 秒", {
-                    if (!micOk) askMic() else vm.toggleRecord(name, text, target)
-                }, icon = Icons.Rounded.MicNone, enabled = (text.isNotBlank() || rec) && (target == null || cloudReady), modifier = m, fill = true) },
-                right = { m -> YsSecondaryButton("选音频文件", { pickAudio.launch(arrayOf("audio/*")) }, icon = Icons.Rounded.RecordVoiceOver, enabled = text.isNotBlank() && !rec && (target == null || cloudReady), modifier = m, fill = true) },
+            Text(
+                when {
+                    doneId != null -> "先试听一下，满意再设成当前音色"
+                    rec -> "照着下面这句念，最多录 12 秒"
+                    tab == 1 -> "把云端预设声音借到本机，存好后离线也能播讲"
+                    target == null -> "存在手机本地，不耗云端额度；离线也能播讲"
+                    else -> "存到云端模型账号，音质更好、不吃手机算力，联网按量计费"
+                },
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 19.sp),
+                color = cs.onSurfaceVariant,
             )
-            if (target == null) {
-                HorizontalDivider(color = LineSubtle)
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("或者借一个云端的声音", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), modifier = Modifier.weight(1f))
-                    YsHelpTip("点一个预设：云端念参考句后自动导入成本地音色，名字取预设雅名；想更像本人可多试两次。")
-                }
-                if (!cloudReady) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("云端 TTS 还没填 API Key", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, modifier = Modifier.weight(1f))
-                    YsSecondaryButton("去填 Key", onConfigureCloud)
-                } else {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(VoiceCatalog.CLOUD_PRESETS.keys.toList()) { k ->
-                            YsPill((VoiceCatalog.cloudPresetName(k) ?: k) + " · " + VoiceCatalog.cloudPresetNote(k).substringAfter("· ").trim(), false, { vm.cloneFromCloud(VoiceCatalog.cloudPresetOriginal(k)) }, enabled = !cloning && !rec)
+
+            // 分段页签（完成态隐藏）
+            if (doneId == null) {
+                Row(
+                    Modifier.fillMaxWidth().clip(YsShape.Pill).background(cs.surface).padding(4.dp).selectableGroup(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    val segs = listOf("克隆我的声音" to Icons.Rounded.MicNone, "借云端好声音" to Icons.Rounded.Cloud)
+                    segs.forEachIndexed { i, (label, ic) ->
+                        val sel = tab == i
+                        Row(
+                            Modifier.weight(1f).heightIn(min = 44.dp).clip(YsShape.Pill)
+                                .background(if (sel) GoldPrimary else Color.Transparent)
+                                .selectable(selected = sel, enabled = !rec && !cloning, role = Role.Tab, onClick = {
+                                    if (tab != i) { tab = i; notice = ""; dismissedTick = actionTick; pendingUri = null; pendingName = ""; pendingSize = null }
+                                })
+                                .padding(horizontal = 8.dp),
+                            horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(ic, contentDescription = null, tint = if (sel) GoldInk else cs.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(label, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium), color = if (sel) GoldInk else cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
             }
-            if (msg.isNotBlank()) Text(msg, style = MaterialTheme.typography.bodySmall, color = cs.primary)
-            Spacer(Modifier.height(4.dp))
-            YsSecondaryButton("关闭", onDismiss, fill = true)
+
+            // 进度与错误就地反馈（完成态不重复显示旧成功句）
+            if (doneId == null) {
+                val freshMsg = actionTick > dismissedTick && msg.isNotBlank() && !msg.startsWith("已") && msg != "录音中…照着参考文本念，念完点「停止并导入」（最多 12 秒）"
+                if (progressBusy || notice.isNotBlank() || freshMsg) {
+                    Row(
+                        Modifier.fillMaxWidth().clip(YsShape.Card)
+                            .background(if (!progressBusy) Danger.copy(alpha = 0.08f) else cs.surface)
+                            .border(1.dp, if (!progressBusy) Danger.copy(alpha = 0.4f) else LineSubtle, YsShape.Card)
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (progressBusy) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = GoldPrimary)
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            val t = when {
+                                notice.isNotBlank() -> notice
+                                savingAfterStop -> "正在把录音保存成本机音色，并做参考音频体检…"
+                                cloning -> msg.ifBlank { "正在处理克隆，请稍候…" }
+                                msg == "导入中…" -> "正在导入并做参考音频体检（底噪偏高会自动降噪）…"
+                                else -> msg
+                            }
+                            Text(t, style = MaterialTheme.typography.bodySmall.copy(lineHeight = 19.sp), color = if (progressBusy) cs.onSurface else cs.error)
+                            val showExampleFix = pendingUri == null && (notice.contains("参考文本") || msg.contains("参考文本里有英文")) && !progressBusy
+                            if (showExampleFix) {
+                                TextAction("填回示例句", {
+                                    text = CLONE_SAMPLES[sampleIdx]
+                                    textTouched = false
+                                    notice = ""
+                                    dismissedTick = actionTick
+                                })
+                            }
+                        }
+                        if (!progressBusy) {
+                            TextAction("收起", {
+                                notice = ""
+                                dismissedTick = actionTick
+                            })
+                        }
+                    }
+                }
+            }
+
+            when {
+                // ── 状态 2：录音中 ─────────────────────────────
+                rec -> {
+                    val pulse by rememberInfiniteTransition(label = "recDot").animateFloat(1f, 0.25f, infiniteRepeatable(tween(650), RepeatMode.Reverse), label = "recAlpha")
+                    Column(
+                        Modifier.fillMaxWidth().clip(YsShape.Card).background(cs.surface)
+                            .border(1.dp, GoldPrimary.copy(alpha = 0.6f), YsShape.Card).padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(10.dp).alpha(pulse).clip(CircleShape).background(Danger))
+                            Spacer(Modifier.width(8.dp))
+                            Text("正在录音", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), color = cs.onSurface, modifier = Modifier.weight(1f))
+                            val sec = (recElapsed / 1000L).toInt().coerceIn(0, ZipVoiceTtsEngine.MAX_REF_SECONDS)
+                            Text("%d:%02d / %d:%02d".format(sec / 60, sec % 60, ZipVoiceTtsEngine.MAX_REF_SECONDS / 60, ZipVoiceTtsEngine.MAX_REF_SECONDS % 60), style = MaterialTheme.typography.bodyMedium, color = GoldPrimary)
+                        }
+                        Box(Modifier.fillMaxWidth().height(4.dp).clip(YsShape.Pill).background(LineSubtle)) {
+                            Box(Modifier.fillMaxWidth((recElapsed.toFloat() / maxRecMs).coerceIn(0f, 1f)).height(4.dp).clip(YsShape.Pill).background(GoldPrimary))
+                        }
+                        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(cs.background).padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("照着念这一句：", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                            Text(text.trim(), style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 26.sp), color = cs.onSurface)
+                        }
+                        Text("念完点「停止并克隆」，不用等满 12 秒。环境安静、离手机一拳远最好。", style = MaterialTheme.typography.bodySmall.copy(lineHeight = 19.sp), color = cs.onSurfaceVariant)
+                        YsButtonRow(
+                            left = { m -> YsSecondaryButton("取消", { vm.cancelRecord(); notice = ""; dismissedTick = actionTick; wantRecord = false }, modifier = m, fill = true) },
+                            right = { m -> YsPrimaryButton(
+                                if (stopRequested) "正在保存…" else if (target == null) "停止并克隆" else "停止并上传",
+                                {
+                                    if (!stopRequested) {
+                                        stopRequested = true
+                                        actionTick++
+                                        vm.toggleRecord(name.trim().ifBlank { "我的声音" }, text.trim(), target)
+                                    }
+                                },
+                                enabled = !stopRequested, icon = Icons.Rounded.Check, modifier = m, fill = true,
+                            ) },
+                        )
+                    }
+                }
+
+                // ── 状态 3：完成结果卡 ─────────────────────────
+                doneId != null -> {
+                    val dn = doneVoice?.displayName?.takeIf { it.isNotBlank() } ?: doneName.ifBlank { "新声音" }
+                    Column(Modifier.fillMaxWidth().padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Box(Modifier.size(48.dp).clip(CircleShape).background(GoldPrimary.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
+                            Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = GoldPrimary, modifier = Modifier.size(26.dp))
+                        }
+                        Text("「$dn」已经会你的声音了", style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp), color = cs.onSurface)
+                        Text(
+                            msg.takeIf { it.startsWith("已") } ?: "已保存好，点「试听效果」听听像不像。",
+                            style = MaterialTheme.typography.bodySmall.copy(lineHeight = 20.sp), color = cs.onSurfaceVariant,
+                        )
+                        YsPrimaryButton(
+                            "试听效果",
+                            {
+                                val v = doneVoice
+                                if (v != null) {
+                                    vm.preview(v, VoiceProfileViewModel.testSentences().first().second)
+                                    previewNote = "已请求用「$dn」念试听句，合成好会自动播出来（本地引擎首次合成需要几秒到几十秒）"
+                                }
+                            },
+                            icon = Icons.Rounded.PlayArrow, enabled = doneVoice != null, modifier = Modifier.fillMaxWidth(), fill = true,
+                        )
+                        if (previewNote.isNotBlank()) {
+                            Text(previewNote, style = MaterialTheme.typography.bodySmall.copy(lineHeight = 19.sp), color = GoldPrimary)
+                        }
+                        YsButtonRow(
+                            left = { m -> YsSecondaryButton("设为当前音色", { doneVoice?.let { v -> vm.setFixed(v.id); onDismiss() } }, enabled = doneVoice != null, modifier = m, fill = true) },
+                            right = { m -> YsSecondaryButton("完成", onDismiss, modifier = m, fill = true) },
+                        )
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            TextAction("再克隆一个", { restartClone() })
+                        }
+                    }
+                }
+
+                // ── 状态 4：借云端好声音 ───────────────────────
+                tab == 1 -> {
+                    Text(
+                        "让云端预设声音念一句参考话，自动存成本机克隆音色。只在借的时候用一次云端，存好后本机离线也能播讲。",
+                        style = MaterialTheme.typography.bodySmall.copy(lineHeight = 19.sp), color = cs.onSurfaceVariant,
+                    )
+                    if (!cloudReady) {
+                        Column(Modifier.fillMaxWidth().clip(YsShape.Card).background(cs.surface).border(1.dp, LineSubtle, YsShape.Card).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("借声音要先用一次云端合成参考句：填好云端 TTS 的 API Key 就能借，借回来存在本机离线用。", style = MaterialTheme.typography.bodySmall.copy(lineHeight = 19.sp), color = cs.onSurfaceVariant)
+                            YsSecondaryButton("去填 Key", onConfigureCloud)
+                        }
+                    } else {
+                        val keys = VoiceCatalog.CLOUD_PRESETS.keys.toList()
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            keys.chunked(2).forEach { pair ->
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    pair.forEach { k ->
+                                        ClonePresetCard(
+                                            title = VoiceCatalog.cloudPresetName(k) ?: k,
+                                            note = VoiceCatalog.cloudPresetNote(k),
+                                            enabled = !cloning && !rec,
+                                            onClick = {
+                                                actionTick++
+                                                notice = ""
+                                                vm.cloneFromCloud(VoiceCatalog.cloudPresetOriginal(k))
+                                            },
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                    if (pair.size == 1) Spacer(Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ── 状态 1 / 5：主表单（含已选文件态） ─────────
+                else -> {
+                    Text("保存位置", style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 1.sp), color = cs.onSurfaceVariant)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        YsPill("存本机", target == null, { target = null; notice = ""; dismissedTick = actionTick }, enabled = !rec && !cloning, fit = YsPillFit.Keep)
+                        vm.cloudCloneModels.forEach { (m, label) ->
+                            YsPill("云端 " + label, target == m, { target = m; notice = ""; dismissedTick = actionTick }, enabled = !rec && !cloning, fit = YsPillFit.Keep)
+                        }
+                    }
+                    Text(
+                        if (target == null) "存在手机本地，不耗云端额度；离线也能播讲。"
+                        else "存到云端" + vm.cloudCloneModels.firstOrNull { it.first == target }?.second.orEmpty() + "：音质更好，合成时联网按量计费。",
+                        style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp), color = cs.onSurfaceVariant,
+                    )
+                    if (target != null && !cloudReady) {
+                        Row(Modifier.fillMaxWidth().clip(YsShape.Card).background(cs.surface).border(1.dp, LineSubtle, YsShape.Card).padding(start = 14.dp, top = 8.dp, bottom = 8.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("云端 TTS 还没填 API Key", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, modifier = Modifier.weight(1f))
+                            TextAction("去填 Key", onConfigureCloud)
+                        }
+                    }
+
+                    Spacer(Modifier.height(2.dp))
+                    YsField(
+                        value = name, onValueChange = { name = it },
+                        placeholder = "例如：我的声音、妈妈的声音",
+                        label = "声音名字（选填）", modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("参考文本", style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 1.sp), color = cs.onSurfaceVariant)
+                            YsHelpTip(if (pendingUri == null) "录音时照着它念；只用中文，别夹英文（本地模型对英文参考会失控）。"
+                            else if (target == null) "填音频里说的那句话，一字不差、只用中文；本地模型不认英文参考文本。"
+                            else "填音频里说的那句话，一字不差。云端模型也支持英文，但中文参考配英文要留意。")
+                            Spacer(Modifier.weight(1f))
+                            TextAction("换一句示例", {
+                                sampleIdx = (sampleIdx + 1) % CLONE_SAMPLES.size
+                                text = CLONE_SAMPLES[sampleIdx]
+                                textTouched = false
+                                notice = ""
+                                dismissedTick = actionTick
+                            })
+                        }
+                        CompositionLocalProvider(LocalYsFieldDesc provides "参考文本") {
+                            YsField(
+                                value = text, onValueChange = { text = it; textTouched = true; notice = ""; dismissedTick = actionTick },
+                                placeholder = if (pendingUri == null) "照着念的一句中文话" else "音频里说的那句话，一字不差（必填）",
+                                label = null, singleLine = false, maxLines = 4, modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        Text(
+                            when {
+                                pendingUri != null -> "一字不差填文件里说的那句话，填好后点下面按钮导入；英文会被本地模型读坏，请只用中文。"
+                                target == null -> "照着上面念，正常语速约 7–9 秒，不用念满 12 秒。只用中文，别夹英文。"
+                                else -> "照着上面念，正常语速约 7–9 秒，不用念满 12 秒。中文参考最稳。"
+                            },
+                            style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp), color = cs.onSurfaceVariant,
+                        )
+                    }
+
+                    val uri = pendingUri
+                    if (uri != null) {
+                        Row(
+                            Modifier.fillMaxWidth().clip(YsShape.Card).background(cs.surface).border(1.dp, LineSubtle, YsShape.Card)
+                                .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = GoldPrimary, modifier = Modifier.size(26.dp))
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(pendingName, style = MaterialTheme.typography.bodyMedium, color = cs.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(listOf(formatCloneBytes(pendingSize), "点 × 可移除重选").filter { it.isNotBlank() }.joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                            }
+                            YsIconButton(Icons.Rounded.Close, "移除所选文件", {
+                                pendingUri = null; pendingName = ""; pendingSize = null
+                            })
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        YsPrimaryButton(
+                            if (target == null) "用这个文件导入本机" else "上传这个文件克隆",
+                            { startFileImport(uri) },
+                            enabled = !progressBusy && !rec && (target == null || cloudReady),
+                            icon = Icons.Rounded.GraphicEq, modifier = Modifier.fillMaxWidth(), fill = true,
+                        )
+                        if (target != null && !cloudReady) {
+                            Text("先点上方「去填 Key」配置云端 TTS，或改回「存本机」，就能导入这个文件。", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                        }
+                    } else {
+                        YsButtonRow(
+                            left = { m -> YsPrimaryButton("开始录音", { startRecording() }, enabled = !cloning && !progressBusy, icon = Icons.Rounded.MicNone, modifier = m, fill = true) },
+                            right = { m -> YsSecondaryButton("选音频文件", { pickAudio.launch(arrayOf("audio/*")) }, enabled = !cloning && !rec, icon = Icons.Rounded.FolderOpen, modifier = m, fill = true) },
+                        )
+                    }
+                }
+            }
         }
+    }
+}
+
+@Composable
+private fun ClonePresetCard(title: String, note: String, enabled: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val cs = MaterialTheme.colorScheme
+    Column(
+        modifier.clip(YsShape.Card).background(cs.background).border(1.dp, LineSubtle, YsShape.Card)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .heightIn(min = 76.dp)
+            .padding(horizontal = 14.dp, vertical = 11.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium), color = cs.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+            Icon(Icons.Rounded.Cloud, contentDescription = null, tint = GoldPrimary.copy(alpha = 0.8f), modifier = Modifier.size(14.dp))
+        }
+        Text(note, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, maxLines = 2)
     }
 }
 

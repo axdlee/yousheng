@@ -226,6 +226,7 @@ class MainActivity : ComponentActivity() {
                 // 本处负责消费并展示，页面自己的本地提示与它纵向排在 YsSnackbarStack 里，不再出现两个重叠的提示条）
                 LaunchedEffect(Unit) {
                     PlaybackLink.results.collect { r ->
+                        if (r.message.isBlank()) return@collect   // 试听接单等空文案只走状态，不弹空白 snackbar
                         val res = PlaybackLink.snackbar.showSnackbar(
                             message = r.message,
                             actionLabel = if (r.undoToken != null) "撤销" else null,
@@ -235,26 +236,33 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 // 首次引导未完成（含「先逛逛」前退出）时显示引导页代替主导航
-                val onboarded by remember { AppGraph.settings.settings.map { it.onboarded } }.collectAsState(initial = true)
+                val onboarded by remember { AppGraph.settings.settings.map { it.onboarded } }.collectAsState(initial = null)
                 // 「重置全部数据」后：返回栈退回首页、引导页换一个全新的 ViewModel（否则会复用上一次引导的「已完成」进度）
                 val resetEpoch by AppGraph.resetEpoch.collectAsState()
                 LaunchedEffect(resetEpoch) { if (resetEpoch > 0) while (backStack.size > 1) backStack.removeLastOrNull() }
-                if (!onboarded) {
-                    val obVm: com.yousheng.live.feature.onboarding.OnboardingViewModel = androidx.lifecycle.viewmodel.compose.viewModel(
-                        key = "onboarding-" + resetEpoch,
-                        factory = com.yousheng.live.feature.onboarding.OnboardingViewModel.factory(),
-                    )
-                    Box(Modifier.fillMaxSize()) {
-                        com.yousheng.live.feature.onboarding.OnboardingScreen(
-                            vm = obVm,
-                            onOpenVoices = {
-                                // 引导内点「管理 / 克隆声音」：标记完成，再直接进声音页；返回即回首页
-                                obVm.finish()
-                                if (backStack.lastOrNull() !is VoiceProfilesRoute) backStack.add(VoiceProfilesRoute)
-                            },
-                        )
+                var seededStack by androidx.compose.runtime.saveable.rememberSaveable(resetEpoch) { mutableStateOf(false) }
+                val ctx = androidx.compose.ui.platform.LocalContext.current
+                val closeApp: () -> Unit = { if (backStack.size > 1) popBack() else (ctx as? android.app.Activity)?.finish() }
+                if (onboarded == null) {
+                    // DataStore 首值到达前先画背景：避免全新安装闪一帧首页并触发首页副作用（权限弹窗/浮窗恢复）
+                    com.yousheng.live.ui.components.YsBackground { }
+                } else {
+                    // 首次引导也作为 NavDisplay 栈顶的一页（OnboardingRoute）：点「克隆自己的声音」进音色管理再返回，
+                    // 回到引导选声音页且向导进度/已选音色不丢（此前直接 setOnboarded(true) 把用户甩到首页）。
+                    if (!seededStack) {
+                        if (backStack.size == 1 && backStack.firstOrNull() is HomeRoute && onboarded == false) {
+                            backStack.removeAt(0)
+                            backStack.add(0, OnboardingRoute())
+                        }
+                        seededStack = true
                     }
-                } else Box(Modifier.fillMaxSize().imePadding()) {
+                    LaunchedEffect(onboarded) {
+                        if (onboarded == true && backStack.firstOrNull() is OnboardingRoute) {
+                            backStack.removeAll { it is OnboardingRoute }
+                            if (backStack.isEmpty()) backStack.add(HomeRoute)
+                        }
+                    }
+                    Box(Modifier.fillMaxSize().imePadding()) {
                 // 软键盘弹出时整窗让位（enableEdgeToEdge 下 adjustResize 不会自动缩窗口，这里统一补 IME inset，输入框不被键盘盖住）
                 // 恢复备份 / 重置数据换了库：整棵导航重建（页面的 ViewModel 按导航条目隔离并在弹出时清理，见下方 entryDecorators；
                 // 2026-12-22 走查 134：此前没挂 ViewModelStore 装饰器，viewModel() 全部落到 Activity 作用域，一个页面类全 App 只有一个 VM、
@@ -262,7 +270,7 @@ class MainActivity : ComponentActivity() {
                 key(resetEpoch) {
                 NavDisplay(
                     backStack = backStack,
-                    onBack = popBack,
+                    onBack = closeApp,
                     entryDecorators = listOf(
                         androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator(),
                         androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator(),
@@ -323,8 +331,12 @@ class MainActivity : ComponentActivity() {
                         }
                         entry<OnboardingRoute> { key ->
                             com.yousheng.live.feature.onboarding.OnboardingScreen(
-                                onBack = popBack, onFinish = popBack,
-                                onOpenVoices = { popBack(); if (backStack.lastOrNull() !is VoiceProfilesRoute) backStack.add(VoiceProfilesRoute) },
+                                onBack = { closeApp() },
+                                onFinish = {
+                                    backStack.removeAll { it is OnboardingRoute }
+                                    if (backStack.isEmpty()) backStack.add(HomeRoute)
+                                },
+                                onOpenVoices = { if (backStack.lastOrNull() !is VoiceProfilesRoute) backStack.add(VoiceProfilesRoute) },
                                 vm = androidx.lifecycle.viewmodel.compose.viewModel(factory = com.yousheng.live.feature.onboarding.OnboardingViewModel.factory(key.start)),
                             )
                         }
@@ -398,4 +410,5 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+}
 }

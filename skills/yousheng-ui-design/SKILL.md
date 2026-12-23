@@ -67,9 +67,9 @@ description: 有声小筑（YouSheng）的 UI 设计规范与 Compose 实现约�
 - 音色一律显示中文雅名 + 「原名 X」小字，映射在 engine/tts/VoiceCatalog.kt（云端预设 anna→温言…；本地示例 news-female→晓岚…），不得在页面里写死名字。
 - 音色管理页三组：「本地克隆」「模型自带示例 · 只作对照」「云端 · CosyVoice2」；不可用的卡用 error 色写明原因（只用本地/只用云端/模型缺失/参考文本含英文/无 Key）。
 - 卡片操作行用等宽文字芯片（试听 金底墨字 / 其余乌木底细描边，40dp，12sp），不放图标，保证一行放下。
-- 克隆入口：顶栏「克隆」+「克隆一个本地音色」主按钮 → CloneSheet（名字 / 参考文本 / 录 12 秒 / 选音频 / 借一个云端的声音）。
+- 克隆入口：顶栏「克隆」或主按钮「克隆一个音色」→ `CloneSheet`（2026-12-24 重做，对齐 `design/voices.html` 五态：开始录音 / 录音中 / 完成结果 / 借云端好声音 / 已选文件）。两页签「克隆我的声音 / 借云端好声音」；「保存位置」胶囊选 存本机 / 云端 CosyVoice2 / 云端 MOSS-TTSD；本地录音态显示 12 秒计时金描边提词卡 +「取消 / 停止并克隆」；录音/导入中底部按钮区变进度条；成功发 `vm.cloneSuccess` 事件切「完成结果」卡（试听效果 / 设为主音色 / 再克隆一个）。
 - 所有 YsScaffold 顶栏必须让开状态栏：YsTopBar 已带 windowInsetsPadding(WindowInsets.statusBars)，新写顶栏不要用固定 56dp 贴顶的 Box。
-- 自动化定位文案：音色管理 / 克隆 / 克隆一个本地音色 / 试听 / 设为主音色 / 编辑 / 删除 / 关闭。
+- 自动化定位文案（2026-12-24 核对源码）：音色管理 / 顶栏「克隆」或主按钮「克隆一个音色」（旧文案「克隆一个本地音色」已不存在）/ 抽屉内「克隆我的声音」「借云端好声音」「存本机」「云端 CosyVoice2」「云端 MOSS-TTSD」「声音名字（选填）」「换一句示例」「开始录音」「选音频文件」「停止并克隆」「取消」「试听效果」「设为主音色」「再克隆一个」「填回示例句」「收起」「关闭」。列表卡片的试听按钮仍是「试听」。
 
 ## 启动图标与原生行为层（2026-12-19）
 - 启动图标 = 候选 c：`design/assets/icon-cand-c.png`（GPT Image：纯黑 #0E0E10 底 + 单色金圆盘 + 负空间火焰 + 一道声波）。改图先换这张源图，再在项目根用 DSH runtime python 跑 `scripts/make-launcher-icon.py`，它会重写 `mipmap-*dpi/ic_launcher_foreground.png`（108dp 画布主体占 62%）、`ic_launcher.png`（圆角 18%）/`ic_launcher_round.png`；`mipmap-anydpi-v26/ic_launcher*.xml` 的 foreground 与 monochrome 都指 `@mipmap/ic_launcher_foreground`。不要再手放 `drawable-nodpi/ic_launcher_foreground.png`。
@@ -89,6 +89,11 @@ description: 有声小筑（YouSheng）的 UI 设计规范与 Compose 实现约�
 ## 说明文字按需（2026-12-20，用户反馈：页面像说明书、网页感）
 - 页面不再铺成段解释。每页/每张卡最多一行副标题；解释性文字放进标题旁的 `YsHelpTip(text)`（18dp「?」圆钮，点开 DropdownMenu，最宽 264dp，contentDescription「说明」）；`YsSectionLabel(..., help=…)` 与 `YsRow(..., help=…)` 自带同款入口。页头级的说明用 `YsBrandHeader(…, actions = { YsHelpTip(…) })` 或 `YsScaffold(actions = …)`，不要把「?」单独放进列表第一项或卡片第一行。
 - 首页：音量卡标题右「?」（人声/底乐含义）、内容卡标题后「?」（库存/自动补货/过热暂停）；素材页 AI 卡副标题只放范围「全库 N 条待讲解」，说明进面板。
+- 「?」对齐铁律（2026-12-24 妻子验收反馈后加固）：
+  - 标题右侧带「?」一律用 `YsRow(help=…)` / `YsSectionLabel(help=…)`（内部 `YsHelpTitle` 用 InlineTextContent 把 `Icons.AutoMirrored.Rounded.HelpOutline` 嵌在末字后，换行时贴最后一行末字、随首行基线居中；uiautomator 里标题 text 末尾会多一个「?」字符属正常）。
+  - 单独 `YsHelpTip`（页面标题旁、小节内）所在 `Row` 必须 `verticalAlignment = Alignment.CenterVertically`——**不要 Bottom 对齐再配 CenterVertically 的子项**（音色管理「停顿倍率」卡曾因此「?」悬在文字上方约半行）。
+  - `YsHelpTip` 本体 `24×44.dp` 盒内居中、图标 18dp、触控用 `requiredSize(44.dp)` 扩出；改样式时不要再给它加 `padding` 或改 `size`（会让 44dp 触控区把标题行撑高并与文字错开）。
+  - 图标统一用 Material `Icons.Rounded.*`（不用自绘 SVG 图标）；RadioButton/Checkbox/Switch 用官方组件（RadioButton 放 `size(44.dp)` 圆角热区、文字行 `heightIn(min = 48.dp)` + Row CenterVertically 垂直居中）。
 - 长表单（编辑器、设置）的操作反馈走 `SnackbarHost`，不要写在表单最底下（会被屏幕外吞掉）。
 - 自动化定位：说明入口统一 contentDescription「说明」，一页可能多个，脚本要点就先缩小范围或用坐标。
 
@@ -253,6 +258,13 @@ description: 有声小筑（YouSheng）的 UI 设计规范与 Compose 实现约�
 - AI 等待态、浮层、悬浮条不得盖住主操作按钮：首页放进 HeroCard（标题与进度之间，`YsAiWorking` 可带 modifier），不要在导航栏上方悬浮；方案 / 素材 / 更多根页目前仍是底部悬浮（会盖 FAB 下半，待统一进页面骨架）。
 - 每个有约束的文本位都要有 `maxLines` + `ellipsize`（Compose 默认 Text 会省略，经典 View 的 TextView 要显式 `ellipsize = END`）；对外文案不说 TTS / RTF 这类行话（写「实际朗读的内容」）。
 - 点播（PLAY_MATERIALS）在待命 / 恢复暂停 / 播放中三种状态下都必须排第一：`startSession(planId, playFirst)` 在推进前登记插播，已有会话时登记成插播并立即恢复播放；不要依赖 advance 协程「稍后」检查插播队列。
+
+## 克隆抽屉体验与 ModalBottomSheet 收键盘（2026-12-24 实测铁律）
+- **ModalBottomSheet 是独立 Dialog 窗口**：`LocalSoftwareKeyboardController.current` 和 `LocalFocusManager.current` 必须在 `ModalBottomSheet { ... }` 内容 lambda 内取（声明本地函数/LaunchedEffect 也在其内或把实例传进去）。在 Sheet 外取到的是外层 Activity 窗口的实例——`clearFocus()`/`hide()` 对抽屉里的 YsField 无效（金描边还在、键盘不收）；只有在 `rec=true` 把输入框移出组合时键盘才顺带收掉，英文校验失败等不收输入框的分支就露馅。
+- 收起键盘顺序：先 `keyboard?.hide()` 再 `focusManager.clearFocus()`。点「开始录音」（含英文/空文本/未配 Key 报错分支）、「用这个文件导入本机 / 云端」都要先收键盘，否则报错红卡或录音提词卡被键盘挡住半截。
+- **先本地校验再弹系统权限**：英文参考句、空参考文本、云端未配 Key 必须在 `startRecording` 里先判完写 `notice` 返回，不要先弹麦克风权限框录完才告诉用户文本不合格。英文参考错误卡带「填回示例句」一键自救；切换目标（存本机↔云端）或重新选文件用 `dismissedTick = actionTick` 清掉已收起的旧报错，不残留红卡。
+- **录音权限拒绝内联展示**：麦克风被拒（含系统不再询问后）不要叠 AlertDialog 盖住抽屉，抽屉内显示内联红卡「没有麦克风权限，暂时录不了音：允许后再点「开始录音」，或改用下方「选音频文件」。」；系统「不再询问」的「去设置」引导交给 `rememberPermissionRequest`。
+- **一个动作只给一处结果反馈**：试听统一走 `PlaybackLink` 全局单条提示（不要 VM 自己再弹一个 PreviewDialog 同时服务又发 snackbar——这就是「点一次试听弹两次窗」的根因；非阻塞提示展示几秒自动消失，不要挡住下一次点击）。导入成功副文案里的按钮名要与界面实际按钮一致（按钮叫「试听效果」，提示别写「点「试听」」造成歧义；完成卡标题「「X」已经会你的声音了」）。
 
 ---
 

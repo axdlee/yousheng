@@ -176,13 +176,12 @@ class StudioViewModel(
     fun play(mat: Material) {
         // 试听：复用探针之外的正式播放链路——插播到当前会话（没有会话时提示）
         viewModelScope.launch {
-            val r = com.yousheng.live.feature.playback.PlaybackLink.send(AppGraph.appCtx,
+            com.yousheng.live.feature.playback.PlaybackLink.send(AppGraph.appCtx,
                 com.yousheng.live.engine.command.Command(
                     action = com.yousheng.live.core.model.CommandAction.INSERT_SEGMENT, source = com.yousheng.live.core.model.CommandSource.UI,
                     args = mapOf("materialId" to mat.id, "when" to "now"),
                 ),
             )
-            _message.emit(r.message)
         }
     }
 

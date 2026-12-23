@@ -259,9 +259,9 @@ class VoiceSettingsViewModel(private val settings: SettingsRepository) : ViewMod
         val fixed = prefs.value.voiceId
         val voice = if (fixed.isNotBlank()) fixed else withContext(Dispatchers.IO) { AppGraph.db.voiceProfileDao().allActive().firstOrNull()?.id } ?: ""
         if (voice.isBlank()) { polyMsg.value = "还没有可用音色：先到「音色管理」设一个主音色"; return@launch }
-        polyMsg.value = "合成中…"
-        val r = PlaybackLink.send(context, Command(CommandAction.PREVIEW, CommandSource.UI, ApplyMode.NOW, mapOf("voiceId" to voice, "text" to text, "force" to "true")))
-        polyMsg.value = r.message
+        polyMsg.value = ""
+        // 接单与成败都走全局 PlaybackLink.snackbar，这里只清掉旧规则提示，不残留「正在准备试听」
+        PlaybackLink.send(context, Command(CommandAction.PREVIEW, CommandSource.UI, ApplyMode.NOW, mapOf("voiceId" to voice, "text" to text, "force" to "true")))
     }
 
     companion object {

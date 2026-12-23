@@ -741,6 +741,7 @@ class PlaybackService : MediaSessionService() {
         currentItem = QueueItem(UUID.randomUUID().toString(), session!!.id, plan?.revision ?: 1, "music-only", schedule.segmentIndex, SegmentKind.MUSIC, plannedMs = minutes * 60_000L, audioState = AudioState.NOT_REQUIRED, status = QueueItemStatus.PLAYING, position = nextPosition(), enqueuedAt = System.currentTimeMillis())
         itemStartedAt = nowMs(); nonSpeechAccumMs = 0L; placeholder = false
         statusText = status
+        startTicker()
         publish()
         startPhaseTimer(minutes * 60_000L)
         log("PLAY", "底乐段", mapOf("minutes" to minutes, "status" to status))
@@ -751,6 +752,7 @@ class PlaybackService : MediaSessionService() {
     private suspend fun playItem(item: QueueItem) {
         currentItem = item
         itemStartedAt = nowMs()
+        startTicker()
         placeholder = false
         when (item.kind) {
             SegmentKind.MUSIC -> {
@@ -908,15 +910,25 @@ class PlaybackService : MediaSessionService() {
         Uri.parse("android.resource://" + packageName + "/" + R.drawable.ys_media_art)
     }
 
+    /**
+     * 音乐/留白段结束计时：按「实际播放中的累计时长」nonSpeechAccumMs（由常驻 ticker 累计）判断。
+     * 旧写法 delay(ms) 一次性定时有两个坑：暂停期间照样计时；到点时若恰好暂停则跳过推进、恢复后再也没人结束这一段。
+     */
     private fun startPhaseTimer(ms: Long) {
         phaseTimer?.cancel()
         phaseTimer = scope.launch {
-            delay(ms)
-            if ((phase == SessionState.PLAYING || phase == SessionState.MUSIC_ONLY || phase == SessionState.SILENCE) && currentItem?.kind?.let { it != SegmentKind.SPEECH } == true) {
-                log("PLAY", "段落计时结束", mapOf("kind" to currentItem?.kind?.name, "ms" to ms))
-                // finishItem 会 cancel phaseTimer：若直接在本协程里调用就是取消自己，后续所有挂起点静默失败（表现为垫场/留白永远不结束）
-                phaseTimer = null
-                finishItem(skipped = false)
+            while (isActive) {
+                delay(500)
+                val cur = currentItem ?: return@launch
+                if (cur.kind == SegmentKind.SPEECH) return@launch
+                val active = phase == SessionState.PLAYING || phase == SessionState.MUSIC_ONLY || phase == SessionState.SILENCE
+                if (active && nonSpeechAccumMs >= (cur.plannedMs ?: ms)) {
+                    log("PLAY", "段落计时结束", mapOf("kind" to cur.kind.name, "ms" to nonSpeechAccumMs))
+                    phaseTimer = null
+                    // 不在 phaseTimer 自身协程里直接 finishItem：避免后续挂起被自己的取消打断
+                    scope.launch { finishItem(skipped = false) }
+                    return@launch
+                }
             }
         }
     }
@@ -927,7 +939,6 @@ class PlaybackService : MediaSessionService() {
         // 进入即同步置空：播完 / 出错 / 跳过同时触发时第二次调用直接返回，不会双写 PlayEvent、两次 onItemFinished（第五轮审计 L5）
         currentItem = null
         phaseTimer?.cancel()
-        tickerJob?.cancel()
         if (item.kind == SegmentKind.SPEECH) releaseBed(if (skipped) "跳过" else "播完")
         val durationMs = if (item.kind == SegmentKind.SPEECH) {
             if (placeholder) 0L else if (skipped) speech.currentPosition.coerceAtLeast(0L) else (itemAudioMs.takeIf { it > 0 } ?: item.durationMs ?: speech.duration.takeIf { it != C.TIME_UNSET } ?: 0L)

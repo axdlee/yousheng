@@ -9,6 +9,8 @@ import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.HelpOutline
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.HelpOutline
@@ -366,7 +368,7 @@ fun YsHelpTip(text: String, modifier: Modifier = Modifier) {
                 .semantics { role = Role.Button; contentDescription = "说明：" + text.take(20) },
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.Rounded.HelpOutline, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+            Icon(Icons.AutoMirrored.Rounded.HelpOutline, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
         }
         YsHelpMenu(open = open, text = text, onDismiss = { open = false })
     }
@@ -396,7 +398,7 @@ fun YsHelpTitle(title: String, help: String?, style: TextStyle, color: Color, mo
     val slotW = with(LocalDensity.current) { 26.dp.toSp() }
     val text = buildAnnotatedString {
         append(title)
-        appendInlineContent("yshelp", "")
+        appendInlineContent("yshelp", "?")
     }
     Text(
         text = text,
@@ -425,7 +427,7 @@ private fun InlineHelpBubble(text: String) {
                 .semantics { role = Role.Button; contentDescription = "说明：" + text.take(20) },
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.Rounded.HelpOutline, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+            Icon(Icons.AutoMirrored.Rounded.HelpOutline, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
         }
         YsHelpMenu(open = open, text = text, onDismiss = { open = false })
     }
@@ -808,7 +810,7 @@ fun YsNavigationBar(selected: RootTab, onSelect: (RootTab) -> Unit) {
     ) {
         NavigationBarItem(selected == RootTab.Home, { pick(RootTab.Home) }, icon = { Icon(Icons.Rounded.PlayCircle, null, modifier = Modifier.size(24.dp)) }, label = { Text(RootTab.Home.label, style = MaterialTheme.typography.labelSmall) }, colors = itemColors)
         NavigationBarItem(selected == RootTab.Plans, { pick(RootTab.Plans) }, icon = { Icon(Icons.Rounded.Layers, null, modifier = Modifier.size(24.dp)) }, label = { Text(RootTab.Plans.label, style = MaterialTheme.typography.labelSmall) }, colors = itemColors)
-        NavigationBarItem(selected == RootTab.Materials, { pick(RootTab.Materials) }, icon = { Icon(Icons.Rounded.MenuBook, null, modifier = Modifier.size(24.dp)) }, label = { Text(RootTab.Materials.label, style = MaterialTheme.typography.labelSmall) }, colors = itemColors)
+        NavigationBarItem(selected == RootTab.Materials, { pick(RootTab.Materials) }, icon = { Icon(Icons.AutoMirrored.Rounded.MenuBook, null, modifier = Modifier.size(24.dp)) }, label = { Text(RootTab.Materials.label, style = MaterialTheme.typography.labelSmall) }, colors = itemColors)
         NavigationBarItem(selected == RootTab.More, { pick(RootTab.More) }, icon = { Icon(Icons.Rounded.Apps, null, modifier = Modifier.size(24.dp)) }, label = { Text(RootTab.More.label, style = MaterialTheme.typography.labelSmall) }, colors = itemColors)
     }
 }

@@ -124,8 +124,8 @@ fun CloudTtsSheet(onDismiss: () -> Unit, vm: CloudTtsViewModel = viewModel(facto
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet) {
         Column(Modifier.fillMaxWidth().imePadding().padding(horizontal = 20.dp).padding(top = 8.dp, bottom = 24.dp).navigationBarsPadding(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("云端 TTS", style = YsCardTitleStyle(), modifier = Modifier.weight(1f))
-                YsHelpTip("云端 CosyVoice2 音质好、延迟低，是默认播讲引擎；没填 Key 时自动改用随安装包内置的本地 ZipVoice。Key 只存在这台手机（Keystore 加密），去 siliconflow.cn 注册获取。")
+                Text("云端好声音", style = YsCardTitleStyle(), modifier = Modifier.weight(1f))
+                YsHelpTip("云端好声音（硅基流动 CosyVoice2）音质好、延迟低，可选。没填 Key 时自动用随安装包内置的本地声音，离线也能播。Key 只存在这台手机（加密保存），去 siliconflow.cn 注册获取。")
             }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 YsField(value = key, onValueChange = { key = it }, placeholder = if (cfg.apiKey.isNotBlank()) "已保存，输入新 Key 可替换" else "sk-…", label = "硅基流动 API Key", password = true, modifier = Modifier.weight(1f))

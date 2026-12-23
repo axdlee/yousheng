@@ -235,7 +235,7 @@ class OnboardingViewModel(private val startStep: String? = null, private val sav
         if (s.length < 6) { notify("再多说一句：做什么、给谁看、什么语气"); return@launch }
         if (drafting.value) return@launch   // 连点保护（第十六轮）
         val cfg = settings.llmConfig()
-        if (!cfg.isConfigured) { notify("还没接云端 AI：点「上一步」填 Key 让 AI 整理，或点「手动填写」"); return@launch }
+        if (!cfg.isConfigured) { notify("还没接云端 AI：点「上一步」填 Key 让 AI 整理，或直接填下面的主播名和主题后点底部「保存并下一步」"); return@launch }
         drafting.value = true
         val existing = AppGraph.db.categoryDao().all().map { it.name }
         val r = assistant.draftFromSentence(cfg, s, BroadcasterProfile.DEFAULT, existing)

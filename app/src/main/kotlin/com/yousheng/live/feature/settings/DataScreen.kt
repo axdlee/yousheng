@@ -94,9 +94,9 @@ fun DataScreen(onBack: () -> Unit) {
                 if (msg.isNotBlank()) Text(msg, style = MaterialTheme.typography.bodyMedium, color = if (msg.contains("失败")) cs.error else cs.primary)
             }
             YsCard {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("缓存空间：" + cache / 1024 / 1024 + " MB", style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium), modifier = Modifier.alignByBaseline())
-                    YsHelpTip("已合成音频与临时文件；不含模型", modifier = Modifier.alignByBaseline())
+                    YsHelpTip("已合成音频与临时文件；不含模型")
                 }
                 // PRD F-13 LRU 淘汰：超过上限按最久未用自动删，当前播讲与接下来几条不动（第九轮审计）
                 val capFlow = remember { AppGraph.settings.settings.map { it.audioCacheMaxMb } }
