@@ -7,6 +7,7 @@ import com.yousheng.live.engine.model.ModelStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Matcha-Baker（sherpa-onnx，flow matching 3 步 + Vocos 22 kHz）：固定中文女声，不克隆、不吃参考音频。
@@ -18,9 +19,11 @@ class MatchaTtsEngine(private val context: Context, private val numThreads: Int 
     override val modelVersion = MODEL_VERSION
     private var tts: OfflineTts? = null
     override val isPrepared: Boolean get() = tts != null
-    /** sherpa-onnx 2.0.4 的 OfflineTts 没有 stop()：generate 回调返回 0 表示停止、1 表示继续 */
-    @Volatile private var cancelRequested = false
+    /** sherpa-onnx 2.0.4 的 OfflineTts 没有 stop()：generate 回调返回 0 表示停止、1 表示继续。取消用代次：cancel() 让代次 +1，各处比对入口取到的代次（与 ZipVoice 同理） */
+    private val cancelGen = AtomicLong(0)
     private val inflight = InflightGuard()
+    /** 同一个 OfflineTts 对象上不能两路 generate 重叠：后到的排队等前一路退出 */
+    private val synthLock = Any()
     @Volatile override var lastFaultAt = 0L
         private set
     @Volatile override var lastFault: String? = null
@@ -47,26 +50,30 @@ class MatchaTtsEngine(private val context: Context, private val numThreads: Int 
             // 与 ZipVoice 同理：词典里没有数字字母，OOV 会被静默吞掉
             val clean = SpokenText.localize(text).trim()
             if (clean.isEmpty()) throw TtsException("空文本")
-            cancelRequested = false
+            val myGen = cancelGen.get()
             val t0 = System.nanoTime()
-            try {
-                val audio = obj.generateWithCallback(clean, 0, params.speed.coerceIn(0.6f, 1.5f)) { if (cancelRequested) 0 else 1 }
-                if (cancelRequested) throw TtsException("已取消")
-                if (audio.samples.isEmpty()) throw TtsException("合成结果为空")
-                writeLocalSpeech(target, audio.samples, audio.sampleRate, (System.nanoTime() - t0) / 1_000_000)
-            } catch (e: TtsException) {
-                throw e
-            } catch (e: Throwable) {
-                lastFaultAt = android.os.SystemClock.elapsedRealtime(); lastFault = e.message?.take(200) ?: e.javaClass.simpleName
-                throw TtsException("Matcha-Baker 合成失败: " + lastFault, e)
+            synchronized(synthLock) {
+                // 排队期间被抢占（cancel() 已让代次变化）就直接退出，不再进原生（与 ZipVoice 同理）
+                if (cancelGen.get() != myGen) throw TtsException("已取消")
+                try {
+                    val audio = obj.generateWithCallback(clean, 0, params.speed.coerceIn(0.6f, 1.5f)) { if (cancelGen.get() != myGen) 0 else 1 }
+                    if (cancelGen.get() != myGen) throw TtsException("已取消")
+                    if (audio.samples.isEmpty()) throw TtsException("合成结果为空")
+                    writeLocalSpeech(target, audio.samples, audio.sampleRate, (System.nanoTime() - t0) / 1_000_000)
+                } catch (e: TtsException) {
+                    throw e
+                } catch (e: Throwable) {
+                    lastFaultAt = android.os.SystemClock.elapsedRealtime(); lastFault = e.message?.take(200) ?: e.javaClass.simpleName
+                    throw TtsException("Matcha-Baker 合成失败: " + lastFault, e)
+                }
             }
         }
     }
 
-    override fun cancel() { cancelRequested = true }
+    override fun cancel() { cancelGen.incrementAndGet() }
     override fun release() {
         // 先摘实例、置取消、等在途合成退出原生调用再 free，最多等 3 s（与 ZipVoice 相同）
-        val old = inflight.quiesce(RELEASE_WAIT_MS, cancel = { cancelRequested = true }) { val t = tts; tts = null; t }
+        val old = inflight.quiesce(RELEASE_WAIT_MS, cancel = { cancelGen.incrementAndGet() }) { val t = tts; tts = null; t }
         old?.free()
     }
 

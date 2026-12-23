@@ -228,6 +228,8 @@ interface AudioCacheDao {
     @Query("SELECT DISTINCT materialId FROM audio_cache") fun observeMaterialIds(): Flow<List<String>>
     @Query("UPDATE audio_cache SET lastUsedAt = :at WHERE id = :id") suspend fun touch(id: String, at: Long)
     @Query("DELETE FROM audio_cache WHERE id = :id") suspend fun delete(id: String)
+    /** 批量删行：一次事务写一次 WAL（按签名核对一次可能作废几百行） */
+    @Query("DELETE FROM audio_cache WHERE id IN (:ids)") suspend fun deleteIds(ids: List<String>): Int
     @Query("DELETE FROM audio_cache WHERE materialId = :materialId") suspend fun deleteByMaterial(materialId: String): Int
     @Query("DELETE FROM audio_cache WHERE voiceId = :voiceId") suspend fun deleteByVoice(voiceId: String): Int
     @Query("SELECT * FROM audio_cache WHERE voiceId = :voiceId") suspend fun byVoiceRows(voiceId: String): List<AudioCache>

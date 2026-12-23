@@ -16,6 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.ByteOrder
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 
 /**
@@ -34,9 +35,12 @@ class ZipVoiceTtsEngine(private val context: Context, private val numThreads: In
     private var tts: OfflineTts? = null
     override val isPrepared: Boolean get() = tts != null
 
-    /** sherpa-onnx 2.0.4 的 OfflineTts 没有 stop()：generate 回调返回 0 表示停止、1 表示继续（与旧 C API 相反）。 */
-    @Volatile private var cancelRequested = false
+    /** sherpa-onnx 2.0.4 的 OfflineTts 没有 stop()：generate 回调返回 0 表示停止、1 表示继续（与旧 C API 相反）。
+     *  取消用代次而不是布尔：cancel() 让代次 +1，合成各处比对「入口时取到的代次」，两路合成互不覆盖对方的取消标志。 */
+    private val cancelGen = AtomicLong(0)
     private val inflight = InflightGuard()
+    /** 同一个 OfflineTts 对象上不能两路 generate 重叠（试听撞上预合成）：后到的排队等前一路退出，而不是并发进原生 */
+    private val synthLock = Any()
     @Volatile override var lastFaultAt = 0L
         private set
     @Volatile override var lastFault: String? = null
@@ -87,38 +91,42 @@ class ZipVoiceTtsEngine(private val context: Context, private val numThreads: In
                 throw TtsException("音色「" + name + "」" + why + "，本地引擎用不了；请到音色管理改成中文参考文本，或换一个音色")
             }
             val v = wanted
-            cancelRequested = false
+            val myGen = cancelGen.get()
             val t0 = System.nanoTime()
             val gc = generationConfig(v, params.speed)
             if ((gc.referenceText ?: "").any { it in 'A'..'Z' || it in 'a'..'z' }) throw TtsException("参考文本含英文：当前模型对英文参考文本会失控（Mac 复现：21 字生成 70 s、内存 3.3 GB），请换成中文语音 + 中文参考文本")
             // 输出时长保险：中文约 4–5 字/秒，超过「字数×0.4 s + 15 s」视为失控（参考文本与音频不符等），回调返回 0 停止
             val capSamples = ((clean.length * 0.4 + 15) * SAMPLE_RATE).toLong()
-            var received = 0L
-            try {
-                val audio = obj.generateWithConfigAndCallback(clean, gc) { chunk -> received += chunk.size; if (cancelRequested || received > capSamples) 0 else 1 }
-                if (cancelRequested) throw TtsException("已取消")
-                if (received > capSamples) throw TtsException("输出异常：时长远超文本长度，参考文本可能与参考音频不符")
-                if (audio.samples.isEmpty()) throw TtsException("合成结果为空")
-                val wallMs = (System.nanoTime() - t0) / 1_000_000
-                // ADR 0018：响度一致 + 抑制段内「越说越远」+ 去毛刺 + 底噪门限（替代原先的峰值归一）
-                writeLocalSpeech(target, audio.samples, audio.sampleRate, wallMs).also {
-                    lastWallMs = wallMs
-                    lastAudioMs = it.durationMs
+            synchronized(synthLock) {
+                // 排队期间被抢占（cancel() 已让代次变化）就直接退出，不再进原生
+                if (cancelGen.get() != myGen) throw TtsException("已取消")
+                var received = 0L
+                try {
+                    val audio = obj.generateWithConfigAndCallback(clean, gc) { chunk -> received += chunk.size; if (cancelGen.get() != myGen || received > capSamples) 0 else 1 }
+                    if (cancelGen.get() != myGen) throw TtsException("已取消")
+                    if (received > capSamples) throw TtsException("输出异常：时长远超文本长度，参考文本可能与参考音频不符")
+                    if (audio.samples.isEmpty()) throw TtsException("合成结果为空")
+                    val wallMs = (System.nanoTime() - t0) / 1_000_000
+                    // ADR 0018：响度一致 + 抑制段内「越说越远」+ 去毛刺 + 底噪门限（替代原先的峰值归一）
+                    writeLocalSpeech(target, audio.samples, audio.sampleRate, wallMs).also {
+                        lastWallMs = wallMs
+                        lastAudioMs = it.durationMs
+                    }
+                } catch (e: TtsException) {
+                    throw e
+                } catch (e: Throwable) {
+                    lastFaultAt = android.os.SystemClock.elapsedRealtime(); lastFault = e.message?.take(200) ?: e.javaClass.simpleName
+                    throw TtsException("ZipVoice 合成失败: " + lastFault, e)
                 }
-            } catch (e: TtsException) {
-                throw e
-            } catch (e: Throwable) {
-                lastFaultAt = android.os.SystemClock.elapsedRealtime(); lastFault = e.message?.take(200) ?: e.javaClass.simpleName
-                throw TtsException("ZipVoice 合成失败: " + lastFault, e)
             }
         }
     }
 
-    override fun cancel() { cancelRequested = true }
+    override fun cancel() { cancelGen.incrementAndGet() }
 
     override fun release() {
         // 先摘实例（之后的合成直接报「未加载」）、置取消、等在途合成退出原生调用再 free，最多等 3 s
-        val old = inflight.quiesce(RELEASE_WAIT_MS, cancel = { cancelRequested = true }) { val t = tts; tts = null; t }
+        val old = inflight.quiesce(RELEASE_WAIT_MS, cancel = { cancelGen.incrementAndGet() }) { val t = tts; tts = null; t }
         old?.free()
     }
 
@@ -318,8 +326,9 @@ class ZipVoiceTtsEngine(private val context: Context, private val numThreads: In
          * 合并模型自带词典与 APK 内补充词典（assets/tts/lexicon-extra.txt）。
          * ZipVoice 中文 G2P 完全靠词典、按最长匹配切词；「得」děi 这类没有同音字可替换的读法，只能补词条
          * （如「那得」「得看」→ d0 ei3）。改了补充词典就把 [LEXICON_EXTRA_VERSION] +1，旧合并文件会被重写。
+         * 公开：音频缓存签名要带上它（补充词典变了，ZipVoice 合成的音频要按签名重新核对）。
          */
-        private const val LEXICON_EXTRA_VERSION = 1
+        const val LEXICON_EXTRA_VERSION = 1
         fun mergedLexicon(context: Context, dir: File): String {
             val out = File(context.filesDir, "zipvoice-lexicon-v$LEXICON_EXTRA_VERSION.txt")
             if (out.length() > 0L) return out.absolutePath

@@ -14,6 +14,8 @@ import kotlin.math.tanh
  */
 object AudioPost {
     const val VERSION = 2
+    /** 云端段响度归一的版本：改了 [matchLoudness] 的算法要 +1，缓存签名跟着变、旧音频按签名作废重合成 */
+    const val CLOUD_NORM_VERSION = 1
 
     /** 有效语音帧的目标响度（dBFS，RMS），与盲听基准（峰值 -1 dBFS 的语音）听感相当 */
     private const val TARGET_DB = -18f
@@ -178,6 +180,41 @@ object AudioPost {
     }
 
     private fun toShort(x: FloatArray) = ShortArray(x.size) { (x[it].coerceIn(-1f, 1f) * 32767f).toInt().toShort() }
+
+    /**
+     * 云端段的响度归一：只做 [process] 末段那一步（有效帧 RMS 归到 TARGET_DB、限峰、软限幅），不做门限 / 扩张器 / 短语增益 / 淡入淡出。
+     * 本地引擎各自已经归到有效帧 −18 dBFS，云端直出的响度随音色 / 模型走；云端与本地来回兜底时，同一档节目不会一条响一条轻。
+     * 段首尾还要和别的段拼接，所以不加淡入淡出；增益不到 0.05 dB 时原样返回。
+     */
+    fun matchLoudness(samples: ShortArray, sampleRate: Int): ShortArray {
+        val fl = max(1, sampleRate / 50)                 // 20 ms，与 process 同口径
+        val n = samples.size / fl
+        if (n < 10) return samples                      // 不足 200 ms：分位数不可靠
+        val db = FloatArray(n)
+        for (i in 0 until n) {
+            var acc = 0.0
+            val base = i * fl
+            for (j in 0 until fl) { val v = samples[base + j] / 32768f; acc += v * v }
+            db[i] = (20 * Math.log10(Math.sqrt(acc / fl) + 1e-9)).toFloat()
+        }
+        val sorted = db.sorted()
+        val noise = sorted[(n * 0.1f).toInt().coerceIn(0, n - 1)]
+        val loud = sorted[(n * 0.9f).toInt().coerceIn(0, n - 1)]
+        // 门限与 process 同口径：没有停顿的信号里门限不高于「响的部分 − 10 dB」，否则整段被当成噪声
+        val gateDb = min(max(noise + GATE_ABOVE_NOISE_DB, GATE_FLOOR_DB), loud - 10f)
+        var power = 0.0; var cnt = 0
+        for (i in 0 until n) if (db[i] > gateDb) { power += Math.pow(10.0, db[i] / 10.0); cnt++ }
+        val speechRms = Math.sqrt(power / max(1, cnt))
+        if (speechRms <= 1e-6) return samples
+        var norm = (Math.pow(10.0, TARGET_DB / 20.0) / speechRms).toFloat()
+        if (abs(20 * Math.log10(norm.toDouble())) < 0.05) return samples
+        var peak = 0
+        for (s in samples) if (abs(s.toInt()) > peak) peak = abs(s.toInt())
+        if (peak > 0) norm = min(norm, 1.6f * 32768f / peak)
+        val out = ShortArray(samples.size)
+        for (i in samples.indices) out[i] = (softLimit(samples[i] / 32768f * norm).coerceIn(-1f, 1f) * 32767f).toInt().toShort()
+        return out
+    }
 
     // 以下给单测用：按区间算 RMS（dBFS）
     fun rmsDb(x: ShortArray, fromSec: Float, toSec: Float, sampleRate: Int): Float {

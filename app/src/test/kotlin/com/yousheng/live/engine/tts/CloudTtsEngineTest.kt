@@ -123,4 +123,49 @@ class CloudTtsEngineTest {
         assertEquals(null, bodies[0]["speed"])
         assertEquals("24000", bodies[1]["sample_rate"]!!.jsonPrimitive.content)
     }
+
+    @Test
+    fun synthesize_5xx重试一次后成功且不记故障() = withStub { s ->
+        val wav = CloudTtsEngine.wavBytes(ShortArray(1600), 16000)
+        var n = 0
+        s.respond = { if (n++ == 0) 502 to "bad gateway".toByteArray() else 200 to wav }
+        val eng = CloudTtsEngine(s.cfg(), retryDelayMs = 10)
+        val out = File.createTempFile("ys-tts", ".wav")
+        runBlocking { eng.synthesize("你好", TtsParams(0), out) }
+        assertEquals(2, s.requests.size)
+        assertEquals(0L, eng.lastFaultAt)
+        assertEquals(wav.size.toLong(), out.length())
+    }
+
+    @Test
+    fun synthesize_连续5xx只试两次并记故障() = withStub { s ->
+        s.respond = { 503 to "busy".toByteArray() }
+        val eng = CloudTtsEngine(s.cfg(), retryDelayMs = 10)
+        val e = assertThrows(TtsException::class.java) { runBlocking { eng.synthesize("你好", TtsParams(0), File.createTempFile("ys-tts", ".wav")) } }
+        assertTrue(e.message!!.contains("HTTP 503"))
+        assertEquals(2, s.requests.size)
+        // JVM 单测里 SystemClock.elapsedRealtime() 恒 0，只看故障文案
+        assertTrue(eng.lastFault!!, eng.lastFault!!.contains("503"))
+    }
+
+    @Test
+    fun synthesize_4xx不重试() = withStub { s ->
+        s.respond = { 400 to "bad voice".toByteArray() }
+        val eng = CloudTtsEngine(s.cfg(), retryDelayMs = 10)
+        val e = assertThrows(TtsException::class.java) { runBlocking { eng.synthesize("你好", TtsParams(0), File.createTempFile("ys-tts", ".wav")) } }
+        assertTrue(e.message!!.contains("HTTP 400"))
+        assertEquals(1, s.requests.size)
+        assertTrue(eng.lastFault!!, eng.lastFault!!.contains("400"))
+    }
+
+    @Test
+    fun synthesize_连不上重试一次后报错() {
+        val s = Stub(); s.start()
+        val cfg = s.cfg()
+        s.stop()   // 端口已关：每次连接都被拒
+        val eng = CloudTtsEngine(cfg, retryDelayMs = 10)
+        val e = assertThrows(TtsException::class.java) { runBlocking { eng.synthesize("你好", TtsParams(0), File.createTempFile("ys-tts", ".wav")) } }
+        assertTrue(e.message!!, e.message!!.contains("连接失败"))
+        assertTrue(eng.lastFault!!, eng.lastFault!!.contains("连接失败"))
+    }
 }

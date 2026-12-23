@@ -177,7 +177,7 @@ ddescription: 有声小筑端侧 AI 的选型结论与实测数据：TTS 云端 
 
 - 写缓存用的是**引擎解析后的音色**（`synthesizeWith` 里 `voiceFor(it, eng)`：会话音色与引擎家族不符时换成该引擎的音色，例如 晓岚 zv:… + 「只用本地 Suxin-Light」→ 实际写 sx:light）。所有读缓存的地方（findCached / refreshReadyAudio / 库存统计 / 前瞻）必须走 `audioRowsFor(voice)`：先按 `plannedEngineId()` 过滤引擎，`voiceMode == "fixed"` 且同家族时再按音色 id；不要直接 `find(materialId, voiceId)`——此前就是这样永远不命中，前瞻/补货每 30 秒重复合成、云端反复计费。
 - Suxin 家族在 `sameFamilyId` 里单独判等（`VoiceCatalog.familyOf` 把 zv/本地/Suxin 归同族，不能拿来判引擎匹配）。
-- 缓存签名 `audio_cache.sig`（Room v10）= sha256(文本 + 引擎 + 模型版本 + 音色 + duo + 语速 + 停顿倍率 + polySig + PolyphoneFixer.VERSION + AudioPost.VERSION)；`findCached` 发现 sig 不符就删文件删行并打「缓存签名已变，旧音频作废」。升级前旧行 sig 为空，首次用到会作废重合成一次。
+- 缓存签名 `audio_cache.sig`（Room v10）——**2026-12-23 起口径已变，以文末「缓存签名按实际文本与读法规则按签名核对（ADR 0025）」节为准**；旧口径 = sha256(素材原文 + 引擎 + 模型版本 + 音色 + duo + 语速 + 停顿倍率 + polySig + PolyphoneFixer.VERSION + AudioPost.VERSION)；`findCached` 发现 sig 不符就删文件删行并打「缓存签名已变，旧音频作废」。升级前旧行 sig 为空，首次用到会作废重合成一次。
 - LRU：`Settings.audioCacheMaxMb`（默认 2 GB，数据管理页可选 1/2/4/8 GB/不限），`trimAudioCache` 按 lastUsedAt 淘汰并保留当前与接下来条目。
 - 排查缓存问题的日志：debug 包 `YS/CACHE 缓存未命中 material= voice= mode= engine= planned= allRows=[...]`；修复正确的标志是「开始播讲」前没有「合成完成」且前瞻日志为「接下来几条都已有音频」。
 
@@ -218,3 +218,19 @@ ddescription: 有声小筑端侧 AI 的选型结论与实测数据：TTS 云端 
 - 模拟器实测：leijun-1 停顿 −45.0 → −51.7 dB（6.1 秒参考耗时 1.24 秒），设备降噪输出与 Mac 端同模型输出相关 0.9999996；A/B 合成声纹相似度 0.697 vs 0.761（不伤音色），输出停顿底噪 −58.0 vs −59.7 dB。单次对比的噪声底很大（同配置两次生成的相似度差 0.05–0.2、输出停顿底噪随文本能差 50 dB），别拿一次结果下结论。
 - 脚本验证：debug 包 `am start --es debugImportVoice '<设备路径>|<参考文本>|<名字>'`（adb shell 外层要加引号，否则 | 被当管道）；外部目录 `files/models/` 不存在时 `adb push 目录 目标/` 会把文件直接放进目标而不建子目录，先 mkdir。
 - 接口坑：sherpa-onnx Python 的 `SpeakerEmbeddingExtractor` 没有 `destroy_stream`；kotlin.random.Random 没有 `nextGaussian`（单测用 Box–Muller）。
+
+
+## 缓存签名按实际文本与读法规则按签名核对（2026-12-23，ADR 0025）
+
+- 签名 = sha256("v3" + `SpeechParts.fingerprint` + 音色 / 第二音色 / 停顿倍率 / `ZipVoiceTtsEngine.LEXICON_EXTRA_VERSION` / `AudioPost.VERSION` / `AudioPost.CLOUD_NORM_VERSION`)。文本部分只认「实际送引擎的每段」：`SpeechParts.render`（去空段、按换行拆段、主或第二音色是 ZipVoice 家族就合并相邻段）→ 每段 `角色 m/d | speedScale | PolyphoneFixer 改写后的文本`。合成（`synthesizeWith`）与签名共用这一个渲染，别在两边各写一份。
+- 为什么：以前文本取素材原文、再把 polySig 整串拼进每行签名，改一条读法规则 / 开关内置规则 / 规则版本升级都整库作废，ZipVoice 全部重合成。现在规则变化走 `PlaybackService.revalidateAudioCache(reason, settings)`：IO 线程逐行重算签名、只删不符的行与文件，日志「读法规则已改：按签名核对，作废受影响的音频 作废缓存=N 保留=M」，随后 `refreshReadyAudio()`。polySig 串本身不再进行签名，只当触发器（前缀 `pf<PolyphoneFixer.VERSION>|lx<LEXICON_EXTRA_VERSION>|`）。
+- 整库作废只剩后处理链：`Settings.pronVersion = AudioPost.VERSION × 100 + CLOUD_NORM_VERSION`（当前 201；v0.4.1 及之前存的是 502，升级后整库作废一次）。
+- 两个坑：① 启动核对时服务字段 `settings` 还是默认值，`cacheSigOf` / `revalidateAudioCache` 必须把 Settings 当参数传；② 读签名时引擎实例可能没加载，能力位按家族静态取（现有引擎只有 MOSS 不吃 pace：`supportsSpeed = engineId != MossTtsEngine.ID`）。
+- 第三个坑（2026-12-23 补测时发现）：设置收集器里「上一拍签名」不能取服务字段 `settings`——进程刚起时它是默认值（内置规则默认开），规则关着的用户每次服务启动首次发射都会白跑一遍全量核对；用可空的 `lastPolySig`，首次发射不触发。
+- 耗时（模拟器 debug 包）：算签名约 0.5 毫秒 / 行，1080 行 0.56 秒、3348 行 1.7 秒，不上主线程。别逐行删：每行一次 `withContext(IO)` + 一次 Room 写事务就是 1 毫秒 / 行（初版 1080 行 1.42 秒）；素材 / 音色一次查齐（`MaterialDao.byIds` 按 500 分批，SQLite 绑定变量有上限）、文件一个 IO 块、删行 `AudioCacheDao.deleteIds` 一次事务。
+- 设备上没有 sqlite3：改库走 force-stop → `run-as cat` 拉出 db/wal → Mac 上 `PRAGMA wal_checkpoint(TRUNCATE)` 后改 → push 到 /data/local/tmp → `run-as cp` 覆盖 → 删 -wal/-shm。
+- 「保留」路径验证法：库里留几条真实签名行，再追加假签名种子行（同素材 × 其它音色，sig 随便填，path 以 /seed/ 开头）；加一条不匹配任何素材的自定义规则（ASCII 即可，`input text` 只支持 ASCII）→ 日志应是「作废缓存=种子行数 保留=真实行数」；删掉 → 「全部保留」。实测 285 / 488 毫秒（131 行）。
+- UI 自动化坑：语音控制页上有两个覆盖窗口——「按住说话」说话条（frame=[157,800][1049,1588]）和浮球（[870,800][1074,1004]），落在里面的 tap / swipe 起手会被吞（输入框能点、「添加」点不动、滚动不动）。把目标控件慢速滚到 y 250–720 再点：`input swipe 300 2000 300 700 1200`（1200 毫秒不 fling；300 毫秒会 fling，落点不可控）；`appops set … SYSTEM_ALERT_WINDOW deny` 不会让已存在的覆盖窗口消失，别走这条路。
+- 预期行为：开关「内置规则」时口语素材几乎都含「地 / 得 / 干」，实测 6/6 作废——这是对的，不是没生效；要验证「部分作废」用单测「改一条读法规则只让被改写到的素材变签名」，或加一条只命中一条素材的自定义规则。再打开时没有日志也是对的（行已删光）。
+- 脚本验证：python3 工具（uiautomator dump + input tap）首页 → 底栏「更多」（重名取最后一个）→「语音控制」→ 上滑到「内置规则」点两次，每次先 `logcat -c` 再看 `YS/CACHE`；证据与脚本在 docs/testing/evidence/2026-12-23/tts-eng-opt/。
+- 同批落地（ADR 0025 第 6 条）：`CloudTtsEngine` 连接失败 / 5xx / 429 重试一次（4xx 与读阶段异常不重试，Retry-After 封顶 10 秒）；云端段合成后 `AudioPost.matchLoudness` 归到与本地同口径的有效帧 −18 dBFS；ZipVoice / Matcha 取消用 `cancelGen` 代次 + `synthLock`（同一 OfflineTts 对象上不重叠两路 generate）；按需合成起手不取消在途云端请求（断开也计费，结果照样进缓存）；补货循环登记 synthesizing 前查重。

@@ -71,4 +71,33 @@ class AudioPostTest {
         assertEquals(sr, y.size)
         assertTrue(y.all { it == 0.toShort() })
     }
+
+    private fun shorts(x: FloatArray) = ShortArray(x.size) { (x[it].coerceIn(-1f, 1f) * 32767f).toInt().toShort() }
+
+    @Test
+    fun 云端段响度归一_不同响度的两段拉到同一档() {
+        // 正弦的 RMS 比峰值低 3 dB：-30 dBFS 幅度 ≈ -33 dBFS RMS，-12 dBFS 幅度 ≈ -15 dBFS RMS
+        val quiet = shorts(tone(1f, Triple(0f, 1f, db(-30f))))
+        val loud = shorts(tone(1f, Triple(0f, 1f, db(-12f))))
+        val a = AudioPost.rmsDb(AudioPost.matchLoudness(quiet, sr), 0.1f, 0.9f, sr)
+        val b = AudioPost.rmsDb(AudioPost.matchLoudness(loud, sr), 0.1f, 0.9f, sr)
+        assertTrue("a=$a b=$b", abs(a - b) <= 0.5f && abs(a - -18f) <= 0.5f)
+    }
+
+    @Test
+    fun 云端段响度归一_停顿不参与统计_静音保持静音_峰值不越限() {
+        // 0.5–1.5 s 语音 -24 dBFS 幅度，前后数字静音：目标响度只按有声帧算，静音不被抬成底噪
+        val x = shorts(tone(2f, Triple(0f, 0.5f, null), Triple(0.5f, 1.5f, db(-24f)), Triple(1.5f, 2f, null)))
+        val y = AudioPost.matchLoudness(x, sr)
+        val speech = AudioPost.rmsDb(y, 0.6f, 1.4f, sr)
+        assertTrue("speech=$speech", abs(speech - -18f) <= 0.5f)
+        assertTrue(AudioPost.rmsDb(y, 0f, 0.4f, sr) < -90f)
+        assertTrue(y.all { abs(it.toInt()) <= 32767 * 0.93f })
+    }
+
+    @Test
+    fun 云端段响度归一_已在目标响度原样返回() {
+        val x = shorts(tone(1f, Triple(0f, 1f, db(-15f))))
+        assertTrue(AudioPost.matchLoudness(x, sr) === x)
+    }
 }

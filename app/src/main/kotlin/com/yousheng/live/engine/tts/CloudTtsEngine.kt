@@ -2,6 +2,7 @@ package com.yousheng.live.engine.tts
 
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
@@ -41,7 +42,7 @@ data class CloudTtsConfig(
  * 云端 TTS 引擎（ADR 0008 / 0009 / 0010 修订）：云端优先；没配 Key、云端失败或选「只用本地」时由本地 ZipVoice / Suxin-Light 兜底（CosyVoice3 / VoiceBag 已移除）。
  * 合成是整段一次请求、整段返回，不走流水线；speakerId 对应 [voices] 下标（0 = 设置里选定的音色）。
  */
-class CloudTtsEngine(val cfg: CloudTtsConfig, customVoices: List<TtsVoice> = emptyList()) : TtsEngine {
+class CloudTtsEngine(val cfg: CloudTtsConfig, customVoices: List<TtsVoice> = emptyList(), private val retryDelayMs: Long = 1_000L) : TtsEngine {
     override val id: String = ID
     override val modelVersion: String = cfg.model
     @Volatile private var prepared = false
@@ -83,18 +84,52 @@ class CloudTtsEngine(val cfg: CloudTtsConfig, customVoices: List<TtsVoice> = emp
         }.toString()
         val gen = cancelGen.get()
         val t0 = System.currentTimeMillis()
+        fun cancelled() = cancelGen.get() != gen
+        if (cancelled()) throw TtsException("已取消")
+        val first: Any = try { requestOnce(body, gen, t0, target) } catch (e: Retryable) { e }
+        if (first is SynthesisResult) return@withContext first
+        val retry = first as Retryable
+        // 被 cancel() 断开导致的失败不是故障，也不重试
+        if (cancelled()) throw TtsException("已取消", retry)
+        Log.w(TAG, "云端 TTS 首次失败，" + retry.delayMs + " ms 后重试一次: " + retry.message)
+        delay(retry.delayMs)
+        if (cancelled()) throw TtsException("已取消", retry)
+        try {
+            requestOnce(body, gen, t0, target)
+        } catch (e: Retryable) {
+            if (cancelled()) throw TtsException("已取消", e)
+            lastFaultAt = android.os.SystemClock.elapsedRealtime(); lastFault = (e.message ?: e.javaClass.simpleName).take(200)
+            throw TtsException(e.message ?: "云端 TTS 失败", e)
+        }
+    }
+
+    /**
+     * 单次请求。可重试的失败（连接 / 发送阶段的 IOException、HTTP 5xx、429）抛 [Retryable] 且不记故障，由 [synthesize] 决定是否再来一次；
+     * 4xx、读响应阶段失败、返回的不是 wav 按原样抛并记故障。合成一次可能十几秒，读阶段超时不重试（等待翻倍还可能重复计费）。
+     */
+    private fun requestOnce(body: String, gen: Long, t0: Long, target: File): SynthesisResult {
         val c = (URL(cfg.endpoint).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"; connectTimeout = 15_000; readTimeout = 60_000; doOutput = true
             setRequestProperty("Authorization", "Bearer " + cfg.apiKey)
             setRequestProperty("Content-Type", "application/json; charset=utf-8")
         }
         conns += c
-        try {
-            c.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-            val code = c.responseCode
+        return try {
+            val code = try {
+                c.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                c.responseCode
+            } catch (e: IOException) {
+                // 还没拿到响应码就断了（连不上 / 连接超时 / 发送失败）：这次没产出音频，可以再来一次
+                throw Retryable("云端 TTS 连接失败: " + (e.message ?: e.javaClass.simpleName), retryDelayMs)
+            }
             if (code != 200) {
                 val msg = com.yousheng.live.engine.ai.LlmClient.redact(c.errorStream?.bufferedReader()?.readText(), cfg.apiKey)
+                val retryAfterMs = c.getHeaderField("Retry-After")?.trim()?.toLongOrNull()?.times(1000)
                 c.disconnect()
+                if (code == 429 || code in 500..599) {
+                    // 429 按服务商给的 Retry-After 等（夹到 1–10 s），没给就用默认间隔
+                    throw Retryable("云端 TTS 失败 HTTP " + code + " " + msg, (retryAfterMs ?: retryDelayMs).coerceIn(1_000L, 10_000L))
+                }
                 throw TtsException("云端 TTS 失败 HTTP " + code + " " + msg)
             }
             target.parentFile?.mkdirs()
@@ -108,6 +143,7 @@ class CloudTtsEngine(val cfg: CloudTtsConfig, customVoices: List<TtsVoice> = emp
             SynthesisResult(target, durationMs, head.sampleRate, wall, if (durationMs > 0) wall / durationMs.toFloat() else 0f)
         } catch (e: Exception) {
             if (cancelGen.get() != gen) throw TtsException("已取消", e)   // 被抢占后连接被 cancel() 断开：不是故障
+            if (e is Retryable) throw e
             lastFaultAt = android.os.SystemClock.elapsedRealtime(); lastFault = (e.message ?: e.javaClass.simpleName).take(200)
             throw e
         } finally {
@@ -115,6 +151,10 @@ class CloudTtsEngine(val cfg: CloudTtsConfig, customVoices: List<TtsVoice> = emp
             conns -= c
         }
     }
+
+    /** 可重试的一次失败（连接阶段 IOException、HTTP 5xx / 429）：不记故障，由 [synthesize] 决定是否再来一次 */
+    private class Retryable(message: String, val delayMs: Long) : IOException(message)
+
 
     override fun cancel() {
         cancelGen.incrementAndGet()

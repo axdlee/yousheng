@@ -69,6 +69,7 @@ import com.yousheng.live.engine.tts.CloudTtsEngine
 import com.yousheng.live.engine.tts.PcmDecoder
 import com.yousheng.live.engine.tts.PolyphoneFixer
 import com.yousheng.live.engine.tts.SoundScriptRenderer
+import com.yousheng.live.engine.tts.SpeechParts
 import com.yousheng.live.engine.tts.SpokenText
 import com.yousheng.live.engine.tts.SuxinLightTtsEngine
 import com.yousheng.live.engine.tts.MatchaTtsEngine
@@ -131,6 +132,9 @@ class PlaybackService : MediaSessionService() {
     private lateinit var dispatcher: CommandDispatcher
 
     private var settings: Settings = Settings()
+    /** 上一次看到的读法指纹；null = 进程起来后还没收到过设置。首次发射不触发核对——启动块已按落盘的指纹核对过，
+     *  否则规则关着的用户每次启动都会白核对一遍（服务字段默认值是「开」，与实际设置不等） */
+    private var lastPolySig: String? = null
     /** 云端 TTS 配置快照（ADR 0008 / 0009）：云端是唯一 TTS 路径，未配置则为 null */
     private var cloudCfg: CloudTtsConfig? = null
     private var session: Session? = null
@@ -285,18 +289,19 @@ class PlaybackService : MediaSessionService() {
         scope.launch {
             val cur = com.yousheng.live.core.data.AppGraph.settings.settings.first()
             // 缓存规则版本 = 读法版本 × 100 + 音频后处理版本（ADR 0018：响度/去毛刺改了也要重合成）
-            val rule = com.yousheng.live.engine.tts.PolyphoneFixer.VERSION * 100 + com.yousheng.live.engine.tts.AudioPost.VERSION
+            // 这里只管后处理链（AudioPost / 云端响度归一）：它变了所有缓存都作废。读法规则的版本变化走下面的按签名核对，不再整库作废
+            val rule = com.yousheng.live.engine.tts.AudioPost.VERSION * 100 + com.yousheng.live.engine.tts.AudioPost.CLOUD_NORM_VERSION
             if (cur.pronVersion != rule) {
                 val old = db.audioCacheDao().all()
                 // 规则升级可能有几百个文件：删文件放 IO 线程，服务主线程只做状态切换（第五轮审计 L8'）
                 withContext(Dispatchers.IO) { old.forEach { c -> runCatching { File(c.path).delete() } }; db.audioCacheDao().clear() }
                 com.yousheng.live.core.data.AppGraph.settings.setPronVersion(rule)
-                log("CACHE", "音频规则升级到 v$rule（读法 v${com.yousheng.live.engine.tts.PolyphoneFixer.VERSION} + 后处理 v${com.yousheng.live.engine.tts.AudioPost.VERSION}）", mapOf("作废缓存" to old.size))
+                log("CACHE", "后处理规则升级到 v$rule（后处理 v${com.yousheng.live.engine.tts.AudioPost.VERSION} + 云端响度 v${com.yousheng.live.engine.tts.AudioPost.CLOUD_NORM_VERSION}），作废全部音频缓存", mapOf("作废缓存" to old.size))
                 statusText = "音频规则已更新，正在重新合成音频"; publish()
             }
-            // 自定义读法规则 / 内置开关变了（首启盘查 ⑨）：缓存是按旧规则合成的，同样作废；签名落盘，服务重启不会重复清
+            // 读法规则 / 内置规则版本 / 补充词典版本变了（首启盘查 ⑨）：按签名逐行核对，只作废真的受影响的条目；指纹落盘，服务重启不会重复核对
             if (cur.polySig != polySigOf(cur)) {
-                invalidateAudioCache("读法规则已改")
+                revalidateAudioCache("读法规则已改", cur)
                 com.yousheng.live.core.data.AppGraph.settings.setPolySig(polySigOf(cur))
             }
         }
@@ -306,7 +311,8 @@ class PlaybackService : MediaSessionService() {
             AppGraph.settings.settings.collectLatest { s ->
                 val prevThreads = settings.zipThreads
                 val prevSteps = settings.zipSteps
-                val prevSig = polySigOf(settings)
+                val prevSig = lastPolySig
+                lastPolySig = polySigOf(s)
                 settings = s
                 // 直播阶段：当前 key 不在生效的阶段里（旧版「选材」等手作 key，或阶段被删）就按设置里的上次选择回退
                 val liveStages = com.yousheng.live.core.model.StageRules.of(s.profile)
@@ -315,7 +321,7 @@ class PlaybackService : MediaSessionService() {
                     if (!stageLoaded) log("STAGE", "恢复上次直播阶段", mapOf("stage" to stageNow))
                     stageLoaded = true
                 }
-                if (prevSig != polySigOf(s)) scope.launch { invalidateAudioCache("读法规则已改"); AppGraph.settings.setPolySig(polySigOf(s)) }
+                if (prevSig != null && prevSig != polySigOf(s)) scope.launch { revalidateAudioCache("读法规则已改", s); AppGraph.settings.setPolySig(polySigOf(s)) }
                 // 线程数或步数改了都要重载引擎（构造时固定）。有合成在飞时不能 free 原生模型（use-after-free）：只记脏，等空闲再换（第五轮审计 L1）
                 if (s.zipThreads != prevThreads || s.zipSteps != prevSteps) { zipParamsDirty = true; scope.launch { reloadZipIfIdle() } }
                 cloudCfg = AppGraph.settings.cloudTts.first()
@@ -342,22 +348,36 @@ class PlaybackService : MediaSessionService() {
         Log.i(TAG, "onCreate")
     }
 
-    /** 读法签名：默认状态（内置开、无自定义规则）为空串，与新装机一致，不会误清缓存 */
+    /** 读法指纹：内置多音字规则版本 + 补充词典版本 + 自定义规则与开关。任一项变了缓存都可能是按旧读法合成的，按签名逐行核对（2026-12-23 起不再整库作废） */
     private fun polySigOf(s: com.yousheng.live.core.data.Settings): String {
         val rules = s.polyphoneRules.trim()
-        return (if (s.polyphoneFix) "" else "off") + if (rules.isEmpty() || rules == "[]") "" else "|" + rules
+        return "pf${PolyphoneFixer.VERSION}|lx${ZipVoiceTtsEngine.LEXICON_EXTRA_VERSION}|" +
+            (if (s.polyphoneFix) "" else "off") + if (rules.isEmpty() || rules == "[]") "" else "|" + rules
     }
 
-    /** 作废全部已合成音频（删文件 + 清表），下次播放按当前规则重合成 */
-    private suspend fun invalidateAudioCache(reason: String) {
-        val old = withContext(Dispatchers.IO) {
-            val rows = db.audioCacheDao().all()
-            rows.forEach { c -> runCatching { File(c.path).delete() } }   // 万条缓存逐文件删是磁盘 IO，不压主线程
-            rows
+    /** 读法规则变了：不整库作废，逐行按签名核对，只删真的受影响的条目——改一条多音字规则通常只影响几条素材（此前一次规则升版整库重合成）。
+     *  素材或音色已被删除的行一并清掉。签名按传入的设置快照算；素材 / 音色一次查齐，作废的行文件一个 IO 块、删行一次事务 */
+    private suspend fun revalidateAudioCache(reason: String, s: Settings) {
+        val t0 = nowMs()
+        val before = db.audioCacheDao().all()
+        if (before.isEmpty()) return
+        // 素材、音色一次查齐，不在循环里逐行查库（素材 id 分批取：SQLite 绑定变量有上限）
+        val mats = before.map { it.materialId }.distinct().chunked(500).flatMap { db.materialDao().byIds(it) }.associateBy { it.id }
+        val voices = db.voiceProfileDao().all().associateBy { it.id }
+        val duo = if (s.duoVoiceId.isNotBlank()) voices[s.duoVoiceId] else null
+        val dead = before.filter { c ->
+            val mat = mats[c.materialId]
+            val v = voices[c.voiceId]?.copy(engineId = c.engineId, modelVersion = c.modelVersion)
+            mat == null || v == null || c.sig != cacheSigOf(mat, v, if (duo != null && SoundScriptRenderer.hasRoles(mat)) duo else null, s)
         }
-        db.audioCacheDao().clear()
-        log("CACHE", reason + "，作废音频缓存", mapOf("条数" to old.size))
-        if (old.isNotEmpty()) { statusText = "读法规则已更新，正在重新合成音频"; publish() }
+        if (dead.isNotEmpty()) {
+            // 删文件合成一个 IO 块、删行一次事务（此前逐行切 IO + 逐行开事务，模拟器实测约 1 ms/行）
+            withContext(Dispatchers.IO) { dead.forEach { c -> runCatching { File(c.path).delete() } } }
+            dead.map { it.id }.chunked(500).forEach { db.audioCacheDao().deleteIds(it) }
+        }
+        log("CACHE", reason + "：按签名核对" + if (dead.isNotEmpty()) "，作废受影响的音频" else "，全部保留",
+            mapOf("作废缓存" to dead.size, "保留" to before.size - dead.size, "耗时ms" to nowMs() - t0))
+        if (dead.isNotEmpty()) refreshReadyAudio()
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
@@ -738,7 +758,8 @@ class PlaybackService : MediaSessionService() {
                     }
                     onDemand.incrementAndGet()
                     val gen = synthGen.incrementAndGet()
-                    engine?.cancel(); zipInst?.cancel(); suxinInst?.cancel(); matchaInst?.cancel(); mossInst?.cancel(); cloudInst?.cancel()
+                    // 只掐本地引擎：云端断开照样计费，而且几秒就回的结果会直接进缓存留给下一条用；synthGen 代次已变时 synthesizeMaterial 自己会按 PREEMPTED 丢弃
+                    engine?.takeIf { it !is CloudTtsEngine }?.cancel(); zipInst?.cancel(); suxinInst?.cancel(); matchaInst?.cancel(); mossInst?.cancel()
                     val result = try { synthesizeMaterial(mat) } finally { onDemand.decrementAndGet() }
                     // 被下一条/停止/插播抢占：这条已不属于当前，什么都不报，由新条目的流程接管
                     if (session == null || currentItem?.id != item.id) return
@@ -988,18 +1009,27 @@ class PlaybackService : MediaSessionService() {
         if (duoId.isBlank() || !SoundScriptRenderer.hasRoles(mat)) return true
         return c.path.endsWith("_" + duoId + ".wav")
     }
-    /** 缓存签名（PRD F-13 cacheKey）：正文/分段/剧本 + 引擎与模型版本 + 主/第二音色与表演参数（第二音色的语速参与合成）+ 停顿倍率 + 读法规则 + 后处理版本。方案语速与主音色语速不在签名里：它们由播放器变速实现（第十轮，ADR 0021），改语速不作废音频。 */
-    private fun cacheSigOf(mat: Material, v: VoiceProfile, duo: VoiceProfile?, pauseScale: Int, polySig: String, polyFix: Boolean): String {
-        val raw = listOf("v2", mat.speechText, mat.segmentsJson.orEmpty(), mat.soundScriptJson.orEmpty(),
+    /** 送引擎文本的指纹（多音字规则按设置快照 s 施加）；是否合并段、吃不吃 pace 由 [SpeechParts] 按引擎家族静态判定 */
+    private fun spokenPartsSig(mat: Material, v: VoiceProfile, duo: VoiceProfile?, s: Settings): String =
+        SpeechParts.fingerprint(mat, v, duo, s.pauseScale / 100f) { spoken(it, s) }
+
+    /** 缓存签名（PRD F-13 cacheKey）：实际送引擎的每段文本 + 引擎与模型版本 + 主/第二音色与表演参数（第二音色的语速参与合成）+ 停顿倍率 + 补充词典版本 + 后处理版本。
+     *  方案语速与主音色语速不在签名里：它们由播放器变速实现（第十轮，ADR 0021），改语速不作废音频。
+     *  文本按送引擎前的最终形态算（2026-12-23）：改一条多音字规则或补充词典，只有真的被改写到的素材签名才变，其余缓存照常命中 */
+    private suspend fun cacheSigOf(mat: Material, v: VoiceProfile, duo: VoiceProfile?, s: Settings): String = withContext(Dispatchers.IO) {
+        val raw = listOf("v3", spokenPartsSig(mat, v, duo, s),
             v.id, v.speakerId, v.params, v.engineId, v.modelVersion,
             duo?.let { it.id + "|" + it.speakerId + "|" + "%.2f".format(it.speed) + "|" + it.params } ?: "-",
-            pauseScale.toString(), polySig, polyFix.toString(), PolyphoneFixer.VERSION.toString(), AudioPost.VERSION.toString()).joinToString("\u0001")
-        return com.yousheng.live.core.data.TextNormalizer.sha256(raw)
+            s.pauseScale.toString(), ZipVoiceTtsEngine.LEXICON_EXTRA_VERSION.toString(),
+            AudioPost.VERSION.toString(), AudioPost.CLOUD_NORM_VERSION.toString()).joinToString("\u0001")
+        com.yousheng.live.core.data.TextNormalizer.sha256(raw)
     }
-    private suspend fun cacheSig(mat: Material, v: VoiceProfile): String {
-        val duo = if (settings.duoVoiceId.isNotBlank() && SoundScriptRenderer.hasRoles(mat)) db.voiceProfileDao().byId(settings.duoVoiceId) else null
-        return cacheSigOf(mat, v, duo, settings.pauseScale, settings.polySig, settings.polyphoneFix)
-    }
+
+    /** 素材带角色且设了第二音色时取第二音色：它的语速参与合成，所以进签名 */
+    private suspend fun duoVoiceFor(mat: Material, s: Settings): VoiceProfile? =
+        if (s.duoVoiceId.isNotBlank() && SoundScriptRenderer.hasRoles(mat)) db.voiceProfileDao().byId(s.duoVoiceId) else null
+
+    private suspend fun cacheSig(mat: Material, v: VoiceProfile): String = cacheSigOf(mat, v, duoVoiceFor(mat, settings), settings)
 
     /** 音频缓存上限（PRD F-13 LRU 淘汰）：超过 Settings.audioCacheMaxMb 时从最久未用删起，当前条目与接下来几条不动。 */
     private suspend fun trimAudioCache() {
@@ -1275,8 +1305,10 @@ class PlaybackService : MediaSessionService() {
 
     /** 送给 TTS 的文本：先 [SpokenText.clean] 去 Markdown/emoji/网址（所有引擎，云端会念星号），再多音字消歧；只改朗读文本，不动素材、不进提示词（ADR 0015）。
      *  数字/字母翻中文读法（[SpokenText.localize]）在本地引擎入口做，云端 CosyVoice 自己会读 */
-    private fun spoken(text: String): String {
-        val s = settings
+    private fun spoken(text: String): String = spoken(text, settings)
+
+    /** 按给定的设置快照算：启动时核对缓存签名，服务里的 settings 还没收到第一帧，不能读字段 */
+    private fun spoken(text: String, s: Settings): String {
         if (s.polyphoneRules != polyRulesKey) { polyRulesKey = s.polyphoneRules; polyRules = PolyphoneFixer.decode(s.polyphoneRules) }
         val out = PolyphoneFixer.apply(SpokenText.clean(text), s.polyphoneFix, polyRules)
         if (out != text && com.yousheng.live.BuildConfig.DEBUG) Log.i("YS/TTS", "多音字消歧：" + text + " → " + out)
@@ -1297,16 +1329,7 @@ class PlaybackService : MediaSessionService() {
         }
         val caps = eng.capabilities()
         val scale = settings.pauseScale / 100f
-        val rendered = SoundScriptRenderer.partsOf(mat, caps).filter { it.text.isNotBlank() }
-            // 正文含换行（段落）时切段，段落间插入精确静音（F-16 段落/句间停顿）
-            .flatMap { p ->
-                if (!p.text.contains('\n')) listOf(p) else {
-                    val lines = p.text.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
-                    if (lines.size <= 1) listOf(p.copy(text = lines.firstOrNull() ?: p.text)) else lines.mapIndexed { i, line ->
-                        p.copy(text = line, pauseAfterMs = if (i == lines.lastIndex) p.pauseAfterMs else (600 * scale).toLong())
-                    }
-                }
-            }
+        val rendered = SpeechParts.render(mat, caps, scale)
         // 本地 ZipVoice 每次合成都要重新编码参考音频（约 0.5–1 s 固定开销）：同音色相邻段合并成一次合成，段间用句号衔接
         // 双人对话：素材分段带角色且设置了第二音色时，非「主播」角色用第二音色合成
         val duoRaw = if (rendered.any { it.role != null } && settings.duoVoiceId.isNotBlank()) withContext(Dispatchers.IO) { db.voiceProfileDao().byId(settings.duoVoiceId) } else null
@@ -1314,7 +1337,9 @@ class PlaybackService : MediaSessionService() {
         val duoEng = duoRaw?.let { d -> if (sameFamily(d, eng)) eng else runCatching { acquireEngine(d.engineId) }.getOrNull()?.takeIf { sameFamily(d, it) } }
         val duo = duoRaw?.let { voiceFor(it, duoEng ?: eng) }
         // 本地引擎段合并（同角色相邻段一次合成，省掉每段 0.5–1 s 的参考编码）
-        val parts = if (eng is ZipVoiceTtsEngine || duoEng is ZipVoiceTtsEngine) mergeForLocal(rendered) else rendered
+        val parts = if (eng is ZipVoiceTtsEngine || duoEng is ZipVoiceTtsEngine) SpeechParts.mergeForLocal(rendered) else rendered
+        // 送引擎文本只算一次，合成用的就是它
+        val texts = parts.map { spoken(it.text) }
         var mainRole: String? = null
         // 建目录、清 10 分钟前的半截临时文件都在 IO 线程（主线程碰盘会触发 StrictMode）
         val (target, tmpDir) = withContext(Dispatchers.IO) {
@@ -1343,7 +1368,7 @@ class PlaybackService : MediaSessionService() {
             val tmp = File(tmpDir, mat.id + "_" + i + ".wav")
             val pp = partParams(roleVoice, pe.capabilities())
             val r = try {
-                pe.synthesize(spoken(part.text), TtsParams(roleVoice.speakerId, ((if (duo != null && roleVoice.id == duo.id) roleVoice.speed else 1f) * part.speedScale).coerceIn(0.6f, 1.5f), emotion = pp.first, instruction = pp.second), tmp)
+                pe.synthesize(texts[i], TtsParams(roleVoice.speakerId, ((if (duo != null && roleVoice.id == duo.id) roleVoice.speed else 1f) * part.speedScale).coerceIn(0.6f, 1.5f), emotion = pp.first, instruction = pp.second), tmp)
             } catch (e: com.yousheng.live.engine.tts.TtsException) {
                 if (e.message != "已取消") Log.e(TAG, "合成失败 " + mat.title + ": " + e.message); null
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -1360,7 +1385,9 @@ class PlaybackService : MediaSessionService() {
             val data = withContext(Dispatchers.IO) { WavIo.read(tmp) }
             withContext(Dispatchers.IO) { tmp.delete() }
             // 带限重采样：云端可能回 44.1k，线性插值会把高频折成杂音
-            return if (data.sampleRate == rate) data.samples else PcmDecoder.resample(data.samples, data.sampleRate, rate)
+            val pcm = if (data.sampleRate == rate) data.samples else PcmDecoder.resample(data.samples, data.sampleRate, rate)
+            // 云端段与本地段同一响度口径：本地引擎各自已归到有效帧 -18 dBFS，云端直出的响度随音色 / 模型走，来回兜底时一条响一条轻
+            return if (pe is CloudTtsEngine) withContext(Dispatchers.Default) { com.yousheng.live.engine.tts.AudioPost.matchLoudness(pcm, rate) } else pcm
         }
         /** 按序拼入：段音频 + 段间停顿 */
         suspend fun assemble(i: Int, pcm: ShortArray) {
@@ -1414,7 +1441,7 @@ class PlaybackService : MediaSessionService() {
             log("TTS", "写音频缓存失败", mapOf("material" to mat.title, "error" to (e.message ?: "")))
             return null
         }
-        val cache = AudioCache(mat.id + ":" + v.id, mat.id, v.id, eng.id, eng.modelVersion, target.absolutePath, durationMs, rate, withContext(Dispatchers.IO) { target.length() }, now, now, sig = cacheSigOf(mat, v, duoRaw, settings.pauseScale, settings.polySig, settings.polyphoneFix))
+        val cache = AudioCache(mat.id + ":" + v.id, mat.id, v.id, eng.id, eng.modelVersion, target.absolutePath, durationMs, rate, withContext(Dispatchers.IO) { target.length() }, now, now, sig = cacheSigOf(mat, v, duoRaw, settings))
         try {
         withContext(Dispatchers.IO) {
             // 同一素材换过第二音色后文件名不同：旧行指向的旧文件顺手删掉，不留孤儿音频
@@ -1426,22 +1453,6 @@ class PlaybackService : MediaSessionService() {
         log("TTS", "合成完成", mapOf("engine" to eng.id, "duo" to duoEng?.id, "material" to mat.title, "durationMs" to durationMs, "wallMs" to nowMs() - t0, "srcRate" to rawRate[0], "rtf" to "%.2f".format((nowMs() - t0).toFloat() / durationMs.coerceAtLeast(1))))
         return cache
     }
-
-    /** 同角色、同语速的相邻段合并（本地引擎用）：前段结尾补句号保证断句，停顿取组内最后一段的 pauseAfterMs */
-    private fun mergeForLocal(parts: List<SpeechPart>): List<SpeechPart> {
-        val out = ArrayList<SpeechPart>()
-        for (p in parts) {
-            val last = out.lastOrNull()
-            if (last != null && last.role == p.role && last.speedScale == p.speedScale) {
-                val head = last.text.trimEnd()
-                val bridged = if (head.lastOrNull() in TERMINALS) head + " " else head + "。"
-                out[out.lastIndex] = last.copy(text = bridged + p.text, pauseAfterMs = p.pauseAfterMs)
-            } else out += p
-        }
-        return out
-    }
-
-    private val TERMINALS = setOf('。', '！', '？', '；', '…', '.', '!', '?', ';', '，', ',', '：', ':')
 
     /** 音色预设里的表演参数（params JSON：emotion / instruction），只透传给支持该能力的引擎。 */
     private fun partParams(v: VoiceProfile, caps: TtsCapabilities? = engine?.capabilities()): Pair<String?, String?> {
@@ -1852,6 +1863,8 @@ class PlaybackService : MediaSessionService() {
                 for (mat in batch) {
                     if (!isActive || onDemand.get() > 0) break
                     while (pttHold && isActive) delay(100)   // 录音期间暂缓新的合成
+                    // 前瞻 / 预合成正在合的同一条不再排一遍（本地会排在锁后面白合成一次）
+                    if (mat.id in synthesizing) continue
                     bgDemand.incrementAndGet(); synthesizing += mat.id
                     val r = try { synthSerialized(mat) } finally { bgDemand.decrementAndGet(); synthesizing -= mat.id }
                     if (r == null) break
