@@ -188,6 +188,13 @@ ddescription: 有声小筑端侧 AI 的选型结论与实测数据：TTS 云端 
 - ASR：`XAsrEngine`（流式 Zipformer，`Settings.asrModel = auto|paraformer|sensevoice|x-asr`），X-ASR 需先「预加载」（模拟器 loadMs≈5 s）；缺失时按住说话回退 Paraformer/SenseVoice。默认仍 auto（Paraformer 优先）。
 - 下载：`DownloadMirrors` 新增魔搭直连（不经 GitHub，`ModelDownloadCatalog` 按包登记直链）与用户自填镜像前缀（`Settings.mirrorCustom`）；模拟器实测魔搭直连 14.2 MB/s 排第一（开发机走代理，不代表国内裸网），应用内测速自动选最快、失败换源、跨源续传。记录见 docs/testing/模型镜像测速与可用性核验-2026-12-22.md。
 
+## MOSS 数字读法 NumberSpeech（2026-12-23）
+- 背景：MOSS 官方 Python 管线用 WeTextProcessing 展开数字（注释明说不做语义展开的 `normalize_tts_text` 之外还有 `tn.chinese.normalizer.Normalizer`），而 App 原生 C/Kotlin 管线此前只过 `SpokenText.clean`；官方 `tokenizer.model` BPE 实测把 `1234` 切成 `[▁12,3,4]`、`2024年` 切成 `[▁202,4,年]`、`13812345678` 碎成多位数字片，模型顺着碎片逐位念。
+- 落点：`engine/tts/NumberSpeech.kt`（纯 Kotlin 正则规则库，零第三方依赖、无 JNI/FST；不要引入 sherpa-onnx 的 `itn`，那是 ASR 逆归一方向相反）。`MossTtsEngine.synthesize` 在 `MossTextSplitter.split` **之前**调 `NumberSpeech.normalize(text)` 代替 `SpokenText.clean`。
+- 与 `SpokenText.localize` 的区别：**只展开数字与单位，绝不翻译英文**。拉丁串先放 Vault 占位（中文序号占位符）保护，还原后英文词照原样给多语模型读；整句无汉字但有字母（纯英文句）直接返回 clean 原文（纯英文数字 TN 未做，是已知边界）。`SpokenText.localize` 与 `SpokenText.VERSION` 保持不变，ZipVoice/Suxin 缓存不受波及。
+- 覆盖类别：日期（`2024-12-23`/`2024/12/23`/`2月28日`/`2月28天` 防回溯）/年份朝代（公元前、现代年份逐位）/时间（`14:30`→十四点三十分、`13:05` 补零、`25:30` 留给比分）/比分比例分数（`3:2` 三比二、`3/10` 十分之三、四位数比四位数读「到」）/货币（¥$€£ 元美元欧元英镑）/百分比千分比（`+3.2%` 百分之三点二、`-1.5%` 负百分之一点五）/折扣（`95折`→九五折、`8.5折`→八点五折）/温度（`零下` 不叠负号、`℃`/`°`→摄氏度/度）/面积体积速度单位（`km/h`→千米每小时、大小写敏感：`g`→克而 `G/GB`→字母 G、`65W`→六十五瓦而月薪/结尾 `65W` 语境→万）/万+与小数万（`1.2万`→一万二千，`3万~5万元`→三万到五万元）/电话编号（手机、座机、400/800、`120/110` 只在呼叫语境逐位以免「120厘米」误读、123xx/955xx 排除计量单位、身份证 X→叉、IP 逐段逐位、多横线 ISBN 去横线、关键词后编号）/型号（`GPT-4`→GPT四、`XR-2000`→XR杠二零零零）/序号房间（`No.1`→编号一、`1204室` 逐位）/算式（`+` `=`）/「二」在量词前读两。
+- 缓存与版本：改 `normalize` 任何规则必须 `NumberSpeech.VERSION` +1；`PlaybackService.cacheSigOf` 只在主/第二音色为 MOSS 时把 zipSteps 槽位换成 `"mnum" + NumberSpeech.VERSION`（非 MOSS 非 ZipVoice 仍为 `"-"`，列表长度不变，不动其它引擎缓存 sha256）。
+
 ## MOSS-TTS-Nano 本地备用引擎接入（2026-12-22）
 
 - 选型：OpenMOSS 官方 `MOSS-TTS-Nano-100M-ONNX` + `MOSS-Audio-Tokenizer-Nano-ONNX`（HF OpenMOSS-Team 仓库；魔搭 OpenMOSS 镜像备用，meta 是旧版哈希不同、不给 alt）。LLM 式自回归语音模型：prefill（提示模板 + 音色提示码 + 文本）→ 逐帧 [采样 16 个码本 → decode_step 推进 KV] → 声码器 decode_full 出 48 kHz。不做克隆、不吃参考音频，18 个内置音色靠提示音频码选人（6 中 5 英 7 日，`assets/tts/moss_voices.json` 由 `tools/tts-eval/moss-asset-gen.py` 从官方 browser_poc_manifest.json 提炼）。

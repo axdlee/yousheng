@@ -24,12 +24,10 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -224,24 +222,37 @@ class MainActivity : ComponentActivity() {
                     if (openRoute == "voice-settings") micFocusOnce = true
                     if (openRoute != null) pendingRoute = null
                 }
-                // 任何页面投递的命令结果都在页面底部提示（首页有自己的 snackbar，不重复）
-                val rootSnackbar = remember { SnackbarHostState() }
-                val onHome by rememberUpdatedState(backStack.lastOrNull() is HomeRoute)
-                LaunchedEffect(Unit) { PlaybackLink.results.collect { r -> if (!onHome) rootSnackbar.showSnackbar(r.message) } }
+                // 全应用唯一回执出口：PlaybackLink.results → PlaybackLink.snackbar（每个页面的 YsScaffold 底部画同一个 SnackbarHostState，
+                // 本处负责消费并展示，页面自己的本地提示与它纵向排在 YsSnackbarStack 里，不再出现两个重叠的提示条）
+                LaunchedEffect(Unit) {
+                    PlaybackLink.results.collect { r ->
+                        val res = PlaybackLink.snackbar.showSnackbar(
+                            message = r.message,
+                            actionLabel = if (r.undoToken != null) "撤销" else null,
+                            duration = androidx.compose.material3.SnackbarDuration.Short,
+                        )
+                        if (res == androidx.compose.material3.SnackbarResult.ActionPerformed && r.undoToken != null) PlaybackLink.undo(r.undoToken)
+                    }
+                }
                 // 首次引导未完成（含「先逛逛」前退出）时显示引导页代替主导航
                 val onboarded by remember { AppGraph.settings.settings.map { it.onboarded } }.collectAsState(initial = true)
                 // 「重置全部数据」后：返回栈退回首页、引导页换一个全新的 ViewModel（否则会复用上一次引导的「已完成」进度）
                 val resetEpoch by AppGraph.resetEpoch.collectAsState()
                 LaunchedEffect(resetEpoch) { if (resetEpoch > 0) while (backStack.size > 1) backStack.removeLastOrNull() }
                 if (!onboarded) {
+                    val obVm: com.yousheng.live.feature.onboarding.OnboardingViewModel = androidx.lifecycle.viewmodel.compose.viewModel(
+                        key = "onboarding-" + resetEpoch,
+                        factory = com.yousheng.live.feature.onboarding.OnboardingViewModel.factory(),
+                    )
                     Box(Modifier.fillMaxSize()) {
                         com.yousheng.live.feature.onboarding.OnboardingScreen(
-                            vm = androidx.lifecycle.viewmodel.compose.viewModel(
-                                key = "onboarding-" + resetEpoch,
-                                factory = com.yousheng.live.feature.onboarding.OnboardingViewModel.factory(),
-                            ),
+                            vm = obVm,
+                            onOpenVoices = {
+                                // 引导内点「管理 / 克隆声音」：标记完成，再直接进声音页；返回即回首页
+                                obVm.finish()
+                                if (backStack.lastOrNull() !is VoiceProfilesRoute) backStack.add(VoiceProfilesRoute)
+                            },
                         )
-                        com.yousheng.live.ui.components.YsAiWorking(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 6.dp), horizontalPadding = 56.dp)
                     }
                 } else Box(Modifier.fillMaxSize().imePadding()) {
                 // 软键盘弹出时整窗让位（enableEdgeToEdge 下 adjustResize 不会自动缩窗口，这里统一补 IME inset，输入框不被键盘盖住）
@@ -313,6 +324,7 @@ class MainActivity : ComponentActivity() {
                         entry<OnboardingRoute> { key ->
                             com.yousheng.live.feature.onboarding.OnboardingScreen(
                                 onBack = popBack, onFinish = popBack,
+                                onOpenVoices = { popBack(); if (backStack.lastOrNull() !is VoiceProfilesRoute) backStack.add(VoiceProfilesRoute) },
                                 vm = androidx.lifecycle.viewmodel.compose.viewModel(factory = com.yousheng.live.feature.onboarding.OnboardingViewModel.factory(key.start)),
                             )
                         }
@@ -323,7 +335,7 @@ class MainActivity : ComponentActivity() {
                                 topBar = {
                                     TopAppBar(
                                         title = { Text(label) },
-                                        navigationIcon = { IconButton(onClick = popBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回") } },
+                                        navigationIcon = { IconButton(onClick = popBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回") } },
                                     )
                                 },
                             ) { padding -> Box(Modifier.fillMaxSize().padding(padding)) { YsDebug.screen(key.name)?.invoke() } }
@@ -373,7 +385,6 @@ class MainActivity : ComponentActivity() {
                 )
                 }
                 // 统一等待态：各页面画在自己的骨架里（YsScaffold 顶栏下、首页在大卡里），这里不再悬浮盖住 FAB / 顶栏按钮（第二十一轮）
-                SnackbarHost(rootSnackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 24.dp))
                 // AI 未配置统一提示（闭环审计 A1）：任何 AI 入口发现没配 AI 都调用 AiMissingPrompt.show()，在这里弹「去 AI 设置」一步直达
                 val aiMissing by com.yousheng.live.engine.ai.AiMissingPrompt.visible.collectAsState()
                 if (aiMissing) com.yousheng.live.ui.components.YsAiMissingDialog(

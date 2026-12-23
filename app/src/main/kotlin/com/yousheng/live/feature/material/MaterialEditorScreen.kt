@@ -10,7 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
@@ -85,7 +85,7 @@ fun MaterialEditorScreen(materialId: String?, onBack: () -> Unit, vm: MaterialVi
                 run {
                     val sketch = ContentSpec.isSketch(m)
                     YsRow(
-                        title = if (sketch) "AI 写成节目稿" else "AI 按这段重写", icon = Icons.Outlined.AutoAwesome,
+                        title = if (sketch) "AI 写成节目稿" else "AI 按这段重写", icon = Icons.Rounded.AutoAwesome,
                         subtitle = if (aiBusy) "正在写…" else if (sketch) "这条只有 " + m.speechText.trim().length + " 字，直接播太单薄；本栏目节目稿 " + ContentSpec.rangeOf(m.categoryId) + " 字" else "保留立意，按栏目篇幅重写（" + ContentSpec.rangeOf(m.categoryId) + " 字）",
                         onClick = { vm.loadStyles(); showAi = true }, enabled = !aiBusy && m.speechText.isNotBlank(),
                         help = "以当前正文为底稿、按主播档案和风格写成一段讲得透的节目稿；原文进「显示原文」，写完可再改，保存才生效。",

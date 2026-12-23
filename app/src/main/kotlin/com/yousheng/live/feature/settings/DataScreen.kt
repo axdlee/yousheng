@@ -8,9 +8,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.Download
-import androidx.compose.material.icons.outlined.Upload
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -88,8 +88,8 @@ fun DataScreen(onBack: () -> Unit) {
                 }
                 // 同清理 / 重置：窄屏大字号下叠成整行（1.3× 360dp 曾省略成「备份到…」「从文件…」，第十四轮）
                 com.yousheng.live.ui.components.YsButtonRow(
-                    left = { m -> YsSecondaryButton("备份到文件", onClick = { exportLauncher.launch("yousheng-backup-" + java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US).format(java.util.Date()) + ".zip") }, icon = Icons.Outlined.Upload, modifier = m, fill = true) },
-                    right = { m -> YsSecondaryButton("从文件恢复", onClick = { confirm = "恢复" }, icon = Icons.Outlined.Download, modifier = m, fill = true) },
+                    left = { m -> YsSecondaryButton("备份到文件", onClick = { exportLauncher.launch("yousheng-backup-" + java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US).format(java.util.Date()) + ".zip") }, icon = Icons.Rounded.Upload, modifier = m, fill = true) },
+                    right = { m -> YsSecondaryButton("从文件恢复", onClick = { confirm = "恢复" }, icon = Icons.Rounded.Download, modifier = m, fill = true) },
                 )
                 if (msg.isNotBlank()) Text(msg, style = MaterialTheme.typography.bodyMedium, color = if (msg.contains("失败")) cs.error else cs.primary)
             }
@@ -113,7 +113,7 @@ fun DataScreen(onBack: () -> Unit) {
                 // 窄屏 / 大字号下两个按钮放不下就上下叠成整行（此前 FlowRow 把第二枚压成「从文件…」）
                 com.yousheng.live.ui.components.YsButtonRow(
                     left = { m -> YsSecondaryButton("清理缓存", onClick = { confirm = "清理缓存" }, modifier = m, fill = true) },
-                    right = { m -> YsSecondaryButton("重置全部数据", onClick = { confirm = "重置" }, icon = Icons.Outlined.DeleteOutline, modifier = m, fill = true, danger = true) },
+                    right = { m -> YsSecondaryButton("重置全部数据", onClick = { confirm = "重置" }, icon = Icons.Rounded.DeleteOutline, modifier = m, fill = true, danger = true) },
                 )
             }
         }

@@ -4,12 +4,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.Row
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.PlayArrow
-import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.LaunchedEffect
@@ -68,7 +68,7 @@ fun PlanScreen(vm: PlanViewModel = viewModel(factory = PlanViewModel.factory()),
         bottomBar = bottomBar,
         showTopBar = false,
         snackbarHost = { SnackbarHost(snackbar) },
-        floatingActionButton = { YsFab("新建方案", Icons.Outlined.Add) { onEdit(null) } },
+        floatingActionButton = { YsFab("新建方案", Icons.Rounded.Add) { onEdit(null) } },
     ) { padding ->
         YsScrollColumn(padding, bottomSpace = 104.dp) {
             YsBrandHeader(
@@ -81,7 +81,7 @@ fun PlanScreen(vm: PlanViewModel = viewModel(factory = PlanViewModel.factory()),
             ComposeCard(vm, categoryNames)
             if (rows.isEmpty()) YsEmptyGuide(
                 "还没有节目方案", "方案 = 一组栏目的播放顺序。可以让 AI 按一句话编排（上方），或先放入示例方案再改。",
-                icon = Icons.Outlined.AutoAwesome,
+                icon = Icons.Rounded.AutoAwesome,
                 primary = "导入示例方案" to { vm.importSample() },
                 secondary = "去 AI 创作室" to onOpenStudio,
             )
@@ -90,8 +90,8 @@ fun PlanScreen(vm: PlanViewModel = viewModel(factory = PlanViewModel.factory()),
                 YsCard {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(row.plan.name, style = YsCardTitleStyle(), modifier = Modifier.weight(1f))
-                        YsIconButton(Icons.Outlined.ContentCopy, contentDescription = "复制方案", onClick = { vm.duplicate(row.plan.id) }, tint = GoldPrimary)
-                        if (!row.plan.builtin) YsIconButton(Icons.Outlined.Delete, contentDescription = "删除方案", onClick = { deleteTarget = row }, tint = Danger)
+                        YsIconButton(Icons.Rounded.ContentCopy, contentDescription = "复制方案", onClick = { vm.duplicate(row.plan.id) }, tint = GoldPrimary)
+                        if (!row.plan.builtin) YsIconButton(Icons.Rounded.Delete, contentDescription = "删除方案", onClick = { deleteTarget = row }, tint = Danger)
                     }
                     if (row.plan.builtin || current) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -112,8 +112,8 @@ fun PlanScreen(vm: PlanViewModel = viewModel(factory = PlanViewModel.factory()),
                     if (meta.isNotEmpty()) Text(meta, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     // 窄屏放不下两个就上下叠放，不让「使用并播放」省略成「使用并…」
                     com.yousheng.live.ui.components.YsButtonRow(
-                        left = { m -> YsSecondaryButton(if (idle) "使用并播放" else "当前条结束后切换", { vm.usePlan(context, row.plan.id) }, enabled = !current, icon = Icons.Outlined.PlayArrow, modifier = m, fill = true) },
-                        right = { m -> YsSecondaryButton("编辑", { onEdit(row.plan.id) }, icon = Icons.Outlined.Edit, modifier = m, fill = true) },
+                        left = { m -> YsSecondaryButton(if (idle) "使用并播放" else "当前条结束后切换", { vm.usePlan(context, row.plan.id) }, enabled = !current, icon = Icons.Rounded.PlayArrow, modifier = m, fill = true) },
+                        right = { m -> YsSecondaryButton("编辑", { onEdit(row.plan.id) }, icon = Icons.Rounded.Edit, modifier = m, fill = true) },
                     )
                 }
             }
@@ -142,7 +142,7 @@ private fun ComposeCard(vm: PlanViewModel, categoryNames: Map<String, String>) {
         Text("说一句今天想怎么听，比如「今天想轻松一点，多讲点故事」。模型只用已有栏目排一张方案；满意就「保存并播放」，不满意直接丢弃。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         YsField(value = sentence, onValueChange = { sentence = it }, placeholder = "今天想轻松一点，多讲点故事", enabled = draft == null && !composing, singleLine = false, maxLines = 2)
         if (draft == null) {
-            YsPrimaryButton(if (composing) "编排中…" else "用这句话编排", { vm.compose(sentence) }, enabled = sentence.isNotBlank() && !composing, icon = Icons.Outlined.AutoAwesome, fill = false)
+            YsPrimaryButton(if (composing) "编排中…" else "用这句话编排", { vm.compose(sentence) }, enabled = sentence.isNotBlank() && !composing, icon = Icons.Rounded.AutoAwesome, fill = false)
         } else {
             val d = draft!!
             Text(d.name, style = YsCardTitleStyle())
@@ -153,7 +153,7 @@ private fun ComposeCard(vm: PlanViewModel, categoryNames: Map<String, String>) {
                 Text((i + 1).toString() + "  " + cat + amount, style = MaterialTheme.typography.bodyMedium)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                YsSecondaryButton("保存并播放", { vm.saveDraft(context, preview = true) }, icon = Icons.Outlined.PlayArrow, modifier = Modifier.weight(1f), fill = true)
+                YsSecondaryButton("保存并播放", { vm.saveDraft(context, preview = true) }, icon = Icons.Rounded.PlayArrow, modifier = Modifier.weight(1f), fill = true)
                 YsSecondaryButton("保存", { vm.saveDraft(context, preview = false) }, modifier = Modifier.weight(1f), fill = true)
                 TextAction("丢弃", { vm.discardDraft() }, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }

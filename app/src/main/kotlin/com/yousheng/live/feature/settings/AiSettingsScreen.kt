@@ -62,7 +62,7 @@ import com.yousheng.live.core.data.DAILY_TOKEN_LIMIT_DEFAULT
 import com.yousheng.live.engine.tts.CloudTtsConfig
 import com.yousheng.live.engine.tts.VoiceCatalog
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.rounded.GraphicEq
 
 /** F-12 自定义 Provider 设置：Base URL / 路径 / 请求头 / 模型 / Key（Keystore 加密）/ 温度 / 最大输出 / 超时 / 并发 / 每日 token 限制 / 连接测试 / 调用记录。 */
 @OptIn(ExperimentalLayoutApi::class)
@@ -222,7 +222,7 @@ fun AiSettingsScreen(onBack: () -> Unit, vm: AiSettingsViewModel = viewModel(fac
         YsCard {
             YsRow(
                 title = if (cloudReady) "云端 TTS · 已配置" else "云端 TTS · 还没填 Key",
-                icon = Icons.Outlined.GraphicEq,
+                icon = Icons.Rounded.GraphicEq,
                 subtitle = if (cloudReady) "模型 " + cloud.model.substringAfterLast('/') + " · 音色 " + (VoiceCatalog.cloudPresetName(cloud.voice.substringAfterLast(':')) ?: cloud.voice.ifBlank { "服务默认" }) else "填硅基流动 API Key 后才会用云端；点这里填写",
                 onClick = { showCloud = true },
             )

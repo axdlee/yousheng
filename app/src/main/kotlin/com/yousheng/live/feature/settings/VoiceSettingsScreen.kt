@@ -18,10 +18,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.FileDownload
-import androidx.compose.material.icons.outlined.MicNone
-import androidx.compose.material.icons.outlined.OpenInNew
-import androidx.compose.material.icons.outlined.RecordVoiceOver
+import androidx.compose.material.icons.rounded.FileDownload
+import androidx.compose.material.icons.rounded.MicNone
+import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
@@ -363,7 +363,7 @@ fun VoiceSettingsScreen(onBack: () -> Unit, onOpenVoices: () -> Unit = {}, focus
                 MirrorRow(vm)
                 ModelDownloadRows(vm, modelTick, bundle.running to bundle.finished)
                 Hairline()
-                YsRow(title = "音色管理与克隆", icon = Icons.Outlined.RecordVoiceOver, help = "本地音色 = 3–12 秒参考音频 + 一字不差的参考文本；云端预设只能云端用，可借声音到本地", onClick = onOpenVoices)
+                YsRow(title = "音色管理与克隆", icon = Icons.Rounded.RecordVoiceOver, help = "本地音色 = 3–12 秒参考音频 + 一字不差的参考文本；云端预设只能云端用，可借声音到本地", onClick = onOpenVoices)
                 Hairline()
                 Text("本地合成过热保护", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -605,7 +605,7 @@ private fun ImportModelRow(vm: VoiceSettingsViewModel, importing: Boolean, impor
     val cs = MaterialTheme.colorScheme
     YsRow(
         title = if (importing) "正在导入模型包…" else "导入模型包（zip）",
-        icon = Icons.Outlined.FileDownload,
+        icon = Icons.Rounded.FileDownload,
         help = "只收 zip：电脑上把模型目录（zipvoice-distill-int8 / suxin-light / sherpa-onnx-…）压缩成一个 zip，传到手机后在这里选它，导入后自动校验；TTS 与 ASR 的包都走这里",
         onClick = onImport, enabled = !importing,
     )

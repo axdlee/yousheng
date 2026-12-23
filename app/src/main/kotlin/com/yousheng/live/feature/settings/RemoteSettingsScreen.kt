@@ -4,8 +4,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.VpnKey
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -64,8 +64,8 @@ fun RemoteSettingsScreen(onBack: () -> Unit) {
                     Text(url ?: "", style = MaterialTheme.typography.titleLarge.copy(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Medium), color = cs.onSurface)
                     Text("本机 Wi-Fi：" + (RemoteControlServer.localAddress() ?: "未连接"), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                     com.yousheng.live.ui.components.YsButtonRow(
-                        left = { m -> YsSecondaryButton("复制地址", onClick = { url?.let { clipboard.setText(AnnotatedString(it)) } }, icon = Icons.Outlined.ContentCopy, modifier = m, fill = true) },
-                        right = { m -> YsSecondaryButton("生成配对码", onClick = { RemoteControl.newPairingCode() }, icon = Icons.Outlined.VpnKey, modifier = m, fill = true) },
+                        left = { m -> YsSecondaryButton("复制地址", onClick = { url?.let { clipboard.setText(AnnotatedString(it)) } }, icon = Icons.Rounded.ContentCopy, modifier = m, fill = true) },
+                        right = { m -> YsSecondaryButton("生成配对码", onClick = { RemoteControl.newPairingCode() }, icon = Icons.Rounded.VpnKey, modifier = m, fill = true) },
                     )
                 }
                 pairing?.let { p ->

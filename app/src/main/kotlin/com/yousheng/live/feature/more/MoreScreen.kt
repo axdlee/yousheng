@@ -4,20 +4,20 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material.icons.outlined.Category
-import androidx.compose.material.icons.outlined.History
-import androidx.compose.material.icons.outlined.ManageAccounts
-import androidx.compose.material.icons.outlined.MenuBook
-import androidx.compose.material.icons.outlined.MusicNote
-import androidx.compose.material.icons.outlined.RecordVoiceOver
-import androidx.compose.material.icons.outlined.Science
-import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.SettingsVoice
-import androidx.compose.material.icons.outlined.SmartToy
-import androidx.compose.material.icons.outlined.Storage
-import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material.icons.outlined.Face
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Category
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.ManageAccounts
+import androidx.compose.material.icons.rounded.MenuBook
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.RecordVoiceOver
+import androidx.compose.material.icons.rounded.Science
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SettingsVoice
+import androidx.compose.material.icons.rounded.SmartToy
+import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Face
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalConfiguration
@@ -66,29 +66,29 @@ fun MoreScreen(
             YsBrandHeader("更多", "全部入口都在这里，按用途分三组")
             YsSectionLabel("内容")
             TileGrid(listOf(
-                Entry(Icons.Outlined.AutoAwesome, "AI 创作室", onOpenStudio),
-            Entry(Icons.Outlined.Category, "栏目管理", onOpenCategories),
-                Entry(Icons.Outlined.MenuBook, "主播知识库", onOpenKnowledge),
-                Entry(Icons.Outlined.History, "播放历史", onOpenHistory),
-                Entry(Icons.Outlined.MusicNote, "音乐中心", onOpenMusic),
+                Entry(Icons.Rounded.AutoAwesome, "AI 创作室", onOpenStudio),
+            Entry(Icons.Rounded.Category, "栏目管理", onOpenCategories),
+                Entry(Icons.Rounded.MenuBook, "主播知识库", onOpenKnowledge),
+                Entry(Icons.Rounded.History, "播放历史", onOpenHistory),
+                Entry(Icons.Rounded.MusicNote, "音乐中心", onOpenMusic),
             ))
             // 「声音」组并入「直播」：音色与语音控制都是直播出声的事，单独一组只剩两格（2026-12-19 瘦身）
             YsSectionLabel("直播")
             TileGrid(listOf(
-                Entry(Icons.Outlined.Face, "主播设定", onOpenProfile),
-                Entry(Icons.Outlined.RecordVoiceOver, "音色管理", onOpenVoices),
-                Entry(Icons.Outlined.SettingsVoice, "语音控制", onOpenVoiceSettings),
-                Entry(Icons.Outlined.Tune, "智能偏好", onOpenPreference),
-                Entry(Icons.Outlined.SmartToy, "遥控配对", onOpenRemote),
+                Entry(Icons.Rounded.Face, "主播设定", onOpenProfile),
+                Entry(Icons.Rounded.RecordVoiceOver, "音色管理", onOpenVoices),
+                Entry(Icons.Rounded.SettingsVoice, "语音控制", onOpenVoiceSettings),
+                Entry(Icons.Rounded.Tune, "智能偏好", onOpenPreference),
+                Entry(Icons.Rounded.SmartToy, "遥控配对", onOpenRemote),
             ))
             YsSectionLabel("设置")
             TileGrid(listOfNotNull(
-                Entry(Icons.Outlined.Settings, "AI 设置", onOpenSettings),
-                Entry(Icons.Outlined.ManageAccounts, "运行诊断", onOpenDiagnostics),
-                Entry(Icons.Outlined.Storage, "数据管理", onOpenData),
+                Entry(Icons.Rounded.Settings, "AI 设置", onOpenSettings),
+                Entry(Icons.Rounded.ManageAccounts, "运行诊断", onOpenDiagnostics),
+                Entry(Icons.Rounded.Storage, "数据管理", onOpenData),
                 // 开发工具页由 debug 源集经 YsDebug 注册（阶段 00 探针）；release 里表为空，「设置」组剩 4 格（闭环审计 D1、第十轮）
-                *YsDebug.entries.map { (name, label) -> Entry(Icons.Outlined.Science, label) { onOpenDebug(name) } }.toTypedArray(),
-                Entry(Icons.Outlined.AutoAwesome, "使用引导", onOpenOnboarding),
+                *YsDebug.entries.map { (name, label) -> Entry(Icons.Rounded.Science, label) { onOpenDebug(name) } }.toTypedArray(),
+                Entry(Icons.Rounded.AutoAwesome, "使用引导", onOpenOnboarding),
             ))
         }
     }

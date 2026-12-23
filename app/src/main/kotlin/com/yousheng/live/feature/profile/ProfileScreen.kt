@@ -11,7 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Face
+import androidx.compose.material.icons.rounded.Face
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -161,7 +161,7 @@ fun ProfileScreen(onBack: () -> Unit, onOpenKnowledge: () -> Unit, onOpenAiSetti
                 YsSecondaryButton("一键编排节目方案", { vm.aiPlan() }, enabled = !busy && configured, modifier = Modifier.fillMaxWidth())
                 if (knowledgeDraft.isNotEmpty()) {
                     Text("知识库初稿（" + knowledgeDraft.size + " 条，入库后待确认）", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    YsRows { knowledgeDraft.forEach { k -> YsRow(title = k.title, subtitle = k.content, icon = Icons.Outlined.Face) } }
+                    YsRows { knowledgeDraft.forEach { k -> YsRow(title = k.title, subtitle = k.content, icon = Icons.Rounded.Face) } }
                     YsPrimaryButton("加入知识库", { vm.applyKnowledge(knowledgeDraft) })
                     YsSecondaryButton("去知识库核对", onOpenKnowledge)
                 }

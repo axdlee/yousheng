@@ -11,16 +11,16 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.Undo
-import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.outlined.DragHandle
-import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.ExpandLess
-import androidx.compose.material.icons.outlined.ExpandMore
-import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.DragHandle
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -106,7 +106,7 @@ fun PlanEditorScreen(
         onBack = { if (st.dirty) confirmBack = true else onBack() },
         snackbarHost = { SnackbarHost(snackbar) },
         actions = {
-            YsIconButton(Icons.AutoMirrored.Outlined.Undo, contentDescription = "撤销到上一版", onClick = { vm.undo() }, tint = GoldPrimary, enabled = st.revisions.isNotEmpty() && !st.newPlan)
+            YsIconButton(Icons.AutoMirrored.Rounded.Undo, contentDescription = "撤销到上一版", onClick = { vm.undo() }, tint = GoldPrimary, enabled = st.revisions.isNotEmpty() && !st.newPlan)
             TextAction("保存", { vm.save() }, enabled = st.valid && st.dirty && !st.busy)
         },
     ) { padding ->
@@ -124,7 +124,7 @@ fun PlanEditorScreen(
                     if (st.busy) "AI 正在重排…" else "AI 重排",
                     { vm.aiArrange(aiLine) },
                     enabled = aiLine.isNotBlank() && !st.busy,
-                    icon = Icons.Outlined.AutoAwesome,
+                    icon = Icons.Rounded.AutoAwesome,
                     modifier = Modifier.fillMaxWidth(),
                     fill = true,
                 )
@@ -151,7 +151,7 @@ fun PlanEditorScreen(
                     Text("高级", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                     YsHelpTip("设置本方案默认的 AI 比例与新鲜度，不填则跟随全局默认")
                     Spacer(Modifier.width(8.dp))
-                    YsIconButton(if (showAdvanced) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, contentDescription = if (showAdvanced) "收起高级" else "展开高级", onClick = { showAdvanced = !showAdvanced }, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    YsIconButton(if (showAdvanced) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, contentDescription = if (showAdvanced) "收起高级" else "展开高级", onClick = { showAdvanced = !showAdvanced }, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (showAdvanced) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -179,15 +179,15 @@ fun PlanEditorScreen(
                     }
                     HorizontalDivider(color = LineSubtle, modifier = Modifier.padding(start = 44.dp))
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        if (seg.kind == SegmentKind.SPEECH) YsIconButton(Icons.Outlined.PlayArrow, contentDescription = "试听栏目", onClick = { vm.previewSegment(seg, now = false) }, tint = GoldPrimary)
-                        YsIconButton(Icons.Outlined.Edit, contentDescription = "编辑栏目", onClick = { editingIndex = index }, tint = GoldPrimary)
-                        YsIconButton(Icons.Outlined.ContentCopy, contentDescription = "复制栏目", onClick = { vm.duplicateSegment(index) }, tint = GoldPrimary)
-                        YsIconButton(Icons.Outlined.Delete, contentDescription = "删除栏目", onClick = { confirmRemove = index }, tint = Danger)
+                        if (seg.kind == SegmentKind.SPEECH) YsIconButton(Icons.Rounded.PlayArrow, contentDescription = "试听栏目", onClick = { vm.previewSegment(seg, now = false) }, tint = GoldPrimary)
+                        YsIconButton(Icons.Rounded.Edit, contentDescription = "编辑栏目", onClick = { editingIndex = index }, tint = GoldPrimary)
+                        YsIconButton(Icons.Rounded.ContentCopy, contentDescription = "复制栏目", onClick = { vm.duplicateSegment(index) }, tint = GoldPrimary)
+                        YsIconButton(Icons.Rounded.Delete, contentDescription = "删除栏目", onClick = { confirmRemove = index }, tint = Danger)
                     }
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                YsSecondaryButton("添加栏目", { vm.addSegment(); editingIndex = segments.size }, icon = Icons.Outlined.Add, modifier = Modifier.weight(1.2f), fill = true)
+                YsSecondaryButton("添加栏目", { vm.addSegment(); editingIndex = segments.size }, icon = Icons.Rounded.Add, modifier = Modifier.weight(1.2f), fill = true)
                 // 之前两个按钮都是加讲说段，音乐 / 留白段只能进编辑页改类型才能得到
                 YsSecondaryButton("音乐段", { vm.addSegment(com.yousheng.live.core.model.SegmentKind.MUSIC); editingIndex = segments.size }, modifier = Modifier.weight(0.8f), fill = true)
                 YsSecondaryButton("留白段", { vm.addSegment(com.yousheng.live.core.model.SegmentKind.SILENCE); editingIndex = segments.size }, modifier = Modifier.weight(0.8f), fill = true)
@@ -301,7 +301,7 @@ private val LocalDragState = compositionLocalOf<DragState?> { null }
 private fun DragHandle(index: Int, key: String) {
     val ds = LocalDragState.current
     Icon(
-        Icons.Outlined.DragHandle, contentDescription = "拖动排序", tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        Icons.Rounded.DragHandle, contentDescription = "拖动排序", tint = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier
             .padding(4.dp)
             .pointerInput(key) {

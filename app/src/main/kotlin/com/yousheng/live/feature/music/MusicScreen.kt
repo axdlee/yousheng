@@ -19,10 +19,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.PlayArrow
-import androidx.compose.material.icons.outlined.Star
-import androidx.compose.material.icons.outlined.StarBorder
-import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarBorder
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -186,7 +186,7 @@ m: MusicAsset, playing: Boolean, onPlay: () -> Unit, onFavorite: () -> Unit, onC
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (m.favorite) {
-                        Icon(Icons.Outlined.Star, contentDescription = null, tint = GoldPrimary, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Rounded.Star, contentDescription = null, tint = GoldPrimary, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
                     }
                     Text(m.title, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium))
@@ -195,13 +195,13 @@ m: MusicAsset, playing: Boolean, onPlay: () -> Unit, onFavorite: () -> Unit, onC
                 Text(m.category + " · " + m.durationMs / 1000 + " 秒" + (if (m.builtin) " · 内置" else " · 本地"), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
             }
             YsIconButton(
-                icon = if (m.favorite) Icons.Outlined.Star else Icons.Outlined.StarBorder,
+                icon = if (m.favorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
                 contentDescription = if (m.favorite) "取消收藏" else "收藏",
                 onClick = onFavorite, tint = if (m.favorite) GoldPrimary else cs.onSurfaceVariant,
             )
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            YsSecondaryButton(if (playing) "停止" else "试听", onClick = onPlay, icon = if (playing) Icons.Outlined.Stop else Icons.Outlined.PlayArrow)
+            YsSecondaryButton(if (playing) "停止" else "试听", onClick = onPlay, icon = if (playing) Icons.Rounded.Stop else Icons.Rounded.PlayArrow)
             YsSecondaryButton("分类", onClick = { cat = true })
             if (onDelete != null) YsSecondaryButton("删除", onClick = onDelete)
         }

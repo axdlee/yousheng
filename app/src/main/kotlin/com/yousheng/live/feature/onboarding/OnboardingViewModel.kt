@@ -1,6 +1,8 @@
 package com.yousheng.live.feature.onboarding
 
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
@@ -36,7 +38,8 @@ data class AiForm(
     val apiKey: String = "",
     val protocol: LlmProtocol = LlmProtocol.OPENAI,
 ) {
-    val configured: Boolean get() = baseUrl.isNotBlank() && model.isNotBlank()
+    val configured: Boolean get() = baseUrl.isNotBlank() && model.isNotBlank() && apiKey.isNotBlank()
+    val canQuery: Boolean get() = baseUrl.isNotBlank() && model.isNotBlank()
     fun toConfig(savedKey: String) = LlmConfig(
         baseUrl = baseUrl.trim(), path = path.trim().ifBlank { protocol.defaultPath }, model = model.trim(), apiKey = apiKey.trim().ifBlank { savedKey },
         protocol = protocol, providerId = LlmProviders.match(protocol, baseUrl, path)?.id ?: LlmProviders.CUSTOM,
@@ -59,7 +62,7 @@ internal fun autoRunInit(force: Boolean, materials: Int, plans: Int): Boolean = 
 
 /** 首次引导：欢迎 → 云端 AI → 主播档案 → 一键初始化 → 声音说明；「先逛逛」同样标记已完成。
  *  从「更多 · 使用引导」重看时，库里已有内容就不自动重跑初始化，只在第 4 步给概况 + 「重新初始化」确认（闭环审计 A3）。 */
-class OnboardingViewModel(private val startStep: String? = null) : ViewModel() {
+class OnboardingViewModel(private val startStep: String? = null, private val saved: SavedStateHandle? = null) : ViewModel() {
     private val settings = AppGraph.settings
     init {
         // 首页「AI 一键建节目」直接进第 4 步：用已有档案一键初始化，不用从头走引导
@@ -69,13 +72,13 @@ class OnboardingViewModel(private val startStep: String? = null) : ViewModel() {
     /** 跳到某一步；跳到「一键初始化」时用当前已保存的档案进入（空库直接跑，库里已有内容先停下等确认） */
     fun jumpTo(step: OnboardStep) = viewModelScope.launch {
         if (step == OnboardStep.INIT) enterInit(force = startStep == OnboardStep.INIT.name)
-        else this@OnboardingViewModel.step.value = step
+        else setStep(step)
     }
 
     /** 进入「一键初始化」步。force = 首页「AI 一键建节目」明确要求建；否则库里已有内容就只给概况，等用户点「重新初始化」 */
     private suspend fun enterInit(force: Boolean) {
         profile = settings.settings.first().profile
-        step.value = OnboardStep.INIT
+        setStep(OnboardStep.INIT)
         if (initRunning.value) return
         val existing = withContext(Dispatchers.IO) { InitExisting(AppGraph.db.materialDao().count(), AppGraph.db.planDao().count()) }
         if (!autoRunInit(force, existing.materials, existing.plans)) {
@@ -98,20 +101,48 @@ class OnboardingViewModel(private val startStep: String? = null) : ViewModel() {
     private var specialties: List<String> = emptyList()
     private var avoid: List<String> = emptyList()
 
-    val step = MutableStateFlow(OnboardStep.WELCOME)
+    private fun initialStep(): OnboardStep = saved?.get<String>("ob_step")?.let { n -> OnboardStep.entries.firstOrNull { it.name == n } } ?: OnboardStep.WELCOME
+    val step = MutableStateFlow(initialStep())
+    val savedAiReady = MutableStateFlow(false)
+    private fun setStep(s: OnboardStep) {
+        message.value = null
+        saved?.set("ob_step", s.name)
+        step.value = s
+    }
+    fun goTo(s: OnboardStep) = setStep(s)
+    /** 顶栏返回与系统返回统一走上一步；首屏交回默认返回。 */
+    fun goPrev() {
+        when (step.value) {
+            OnboardStep.WELCOME -> Unit
+            OnboardStep.AI -> setStep(OnboardStep.WELCOME)
+            OnboardStep.PROFILE -> setStep(OnboardStep.AI)
+            OnboardStep.INIT -> setStep(OnboardStep.PROFILE)
+            OnboardStep.DONE -> {
+                setStep(OnboardStep.INIT)
+                if (items.value.isEmpty()) enterInitSafe()
+            }
+        }
+    }
+    private fun enterInitSafe() { viewModelScope.launch { enterInit(force = false) } }
     val ai = MutableStateFlow(AiForm())
     val aiTesting = MutableStateFlow(false)
     /** (成功?, 文案) */
     val aiTest = MutableStateFlow<Pair<Boolean, String>?>(null)
-    val sentence = MutableStateFlow("")
+    val sentence = MutableStateFlow(saved?.get<String>("ob_sentence") ?: "")
     val drafting = MutableStateFlow(false)
     val draft = MutableStateFlow<ProfileAssistant.Draft?>(null)
-    val profileForm = MutableStateFlow(ProfileForm())
+    val profileForm = MutableStateFlow(saved?.get<String>("pf_name")?.let { ProfileForm(it, saved.get<String>("pf_topics") ?: "", saved.get<String>("pf_bg") ?: "", saved.get<String>("pf_tone") ?: "", saved.get<String>("pf_aud") ?: "") } ?: ProfileForm())
     // 初始化跑在应用级后台作业里，进度放在类级别：中途离开引导页再回来，看到的还是同一份进度
     val items = initItemsState
     val initRunning = initRunningState
     val initExisting = MutableStateFlow<InitExisting?>(null)
     val message = MutableStateFlow<String?>(null)
+
+    /** 错误/提示走全局单条 snackbar（固定在底部操作条上方弹出，绝不被长表单滚出屏幕、不跨步残留） */
+    fun notify(msg: String) {
+        message.value = msg
+        viewModelScope.launch { com.yousheng.live.feature.playback.PlaybackLink.snackbar.showSnackbar(msg, duration = androidx.compose.material3.SnackbarDuration.Long) }
+    }
 
     /** 服务商预设（OpenAI / Anthropic 格式都支持，见 LlmProviders） */
     val presets = LlmProviders.all
@@ -125,9 +156,12 @@ class OnboardingViewModel(private val startStep: String? = null) : ViewModel() {
         viewModelScope.launch {
             val c = settings.llmConfig()
             ai.value = AiForm(baseUrl = c.baseUrl, path = c.path, model = c.model, apiKey = c.apiKey, protocol = c.protocol)
+            savedAiReady.value = c.isConfigured
             models.value = settings.llmModelCache.first()
+            launch { sentence.collect { saved?.set("ob_sentence", it) } }
+            launch { profileForm.collect { f -> saved?.set("pf_name", f.name); saved?.set("pf_topics", f.topics); saved?.set("pf_bg", f.background); saved?.set("pf_tone", f.tone); saved?.set("pf_aud", f.audience) } }
             val p = settings.settings.first().profile
-            if (!p.isDefault) {
+            if (!p.isDefault && saved?.get<String>("pf_name") == null) {
                 profileForm.value = ProfileForm(p.name, p.topics.joinToString("、"), p.background, p.tone, p.audience)
                 // 重看引导时点「下一步」会重新保存档案：把已有的特长/禁忌带回来，别被空列表覆盖
                 specialties = p.specialties
@@ -136,7 +170,15 @@ class OnboardingViewModel(private val startStep: String? = null) : ViewModel() {
         }
     }
 
-    fun restart() { step.value = OnboardStep.WELCOME }
+    fun restart() = setStep(OnboardStep.WELCOME)
+
+    fun onBaseUrlChange(v: String) {
+        val cur = ai.value
+        val otherDefault = if (cur.protocol == LlmProtocol.OPENAI) LlmProtocol.ANTHROPIC.defaultPath else LlmProtocol.OPENAI.defaultPath
+        val p = if (cur.path.isBlank() || cur.path == otherDefault) cur.protocol.defaultPath else cur.path
+        ai.value = cur.copy(baseUrl = v, path = p, preset = "")
+        aiTest.value = null
+    }
 
     fun applyPreset(p: LlmPreset) {
         ai.value = ai.value.copy(preset = p.label, protocol = p.protocol, baseUrl = p.baseUrl, path = p.path, model = p.model)
@@ -146,6 +188,7 @@ class OnboardingViewModel(private val startStep: String? = null) : ViewModel() {
 
     /** 用户 2026-12-20：能拉模型列表的服务商不让用户手填模型名 */
     fun fetchModels() = viewModelScope.launch {
+        if (!ai.value.configured) { modelMsg.value = if (!ai.value.canQuery) "先填接口地址和模型再拉取" else "先填上 API Key 再拉模型列表"; return@launch }
         fetchingModels.value = true
         modelMsg.value = "拉取中…"
         val cfg = ai.value.toConfig(settings.llmConfig().apiKey).copy(timeoutSec = 20)
@@ -158,6 +201,7 @@ class OnboardingViewModel(private val startStep: String? = null) : ViewModel() {
     }
 
     fun testConnection() = viewModelScope.launch {
+        if (!ai.value.configured) { aiTest.value = false to (if (!ai.value.canQuery) "先填接口地址和模型" else "先填上 API Key 再测试连接"); return@launch }
         aiTesting.value = true
         aiTest.value = null
         val saved = settings.llmConfig().apiKey
@@ -171,19 +215,27 @@ class OnboardingViewModel(private val startStep: String? = null) : ViewModel() {
     }
 
     fun saveAiAndNext() = viewModelScope.launch {
-        if (ai.value.configured) settings.saveLlm(ai.value.toConfig(settings.llmConfig().apiKey))
-        step.value = OnboardStep.PROFILE
+        if (!ai.value.configured) {
+            notify(if (!ai.value.canQuery) "请把接口地址、模型和 API Key 填完整，或点下方「先跳过」" else "还没填 API Key：填上 Key 就能测试和保存，或点下方「先跳过」")
+            return@launch
+        }
+        settings.saveLlm(ai.value.toConfig(settings.llmConfig().apiKey))
+        savedAiReady.value = true
+        setStep(OnboardStep.PROFILE)
     }
 
-    fun skipAi() { step.value = OnboardStep.PROFILE }
+    fun skipAi() = viewModelScope.launch {
+        savedAiReady.value = settings.llmConfig().isConfigured
+        setStep(OnboardStep.PROFILE)
+    }
 
     /** 一句话 → 档案草案（含栏目/知识库/风格），失败时提示手动填写。 */
     fun draftProfile() = viewModelScope.launch {
         val s = sentence.value.trim()
-        if (s.length < 6) { message.value = "再多说一句：做什么、给谁看、什么语气"; return@launch }
+        if (s.length < 6) { notify("再多说一句：做什么、给谁看、什么语气"); return@launch }
         if (drafting.value) return@launch   // 连点保护（第十六轮）
         val cfg = settings.llmConfig()
-        if (!cfg.isConfigured) { message.value = "还没配置云端 AI：先手动填写，或回上一步配置"; return@launch }
+        if (!cfg.isConfigured) { notify("还没接云端 AI：点「上一步」填 Key 让 AI 整理，或点「手动填写」"); return@launch }
         drafting.value = true
         val existing = AppGraph.db.categoryDao().all().map { it.name }
         val r = assistant.draftFromSentence(cfg, s, BroadcasterProfile.DEFAULT, existing)
@@ -195,13 +247,13 @@ class OnboardingViewModel(private val startStep: String? = null) : ViewModel() {
                 avoid = d.profile.avoid
                 profileForm.value = ProfileForm(d.profile.name, d.profile.topics.joinToString("、"), d.profile.background, d.profile.tone, d.profile.audience)
             },
-            { e -> message.value = "整理失败：" + (e.message ?: e.javaClass.simpleName) + "，可先手动填写" },
+            { e -> notify("整理失败：" + (e.message ?: e.javaClass.simpleName) + "，可先手动填写") },
         )
     }
 
     fun useProfileAndNext() = viewModelScope.launch {
         val f = profileForm.value
-        if (!f.filled) { message.value = "至少填主播名和主题"; return@launch }
+        if (!f.filled) { notify("至少填主播名和主题"); return@launch }
         val p = BroadcasterProfile(
             name = f.name.trim().take(12), topics = splitTopics(f.topics), background = f.background.trim(),
             specialties = specialties, tone = f.tone.trim(), audience = f.audience.trim(), avoid = avoid,
@@ -254,7 +306,7 @@ class OnboardingViewModel(private val startStep: String? = null) : ViewModel() {
         list[index] = list[index].copy(status = ItemStatus.RUNNING, note = ""); items.value = list.toList()
         // 没配云端 AI：整项标「跳过」而不是失败，引导才能走到下一步（之后在 AI 创作室 / 主播设定页补做）
         if (!initAiOk) {
-            list[index] = list[index].copy(status = ItemStatus.SKIPPED, note = "没配云端 AI，已跳过；之后可在「主播设定」或「AI 创作室」一键补做")
+            list[index] = list[index].copy(status = ItemStatus.SKIPPED, note = "")
             items.value = list.toList()
             return
         }
@@ -323,7 +375,33 @@ class OnboardingViewModel(private val startStep: String? = null) : ViewModel() {
         }
     }
 
-    fun toDone() { step.value = OnboardStep.DONE }
+    fun toDone() = setStep(OnboardStep.DONE)
+
+    fun requestReinit() {
+        initExisting.value = null
+        if (!initRunning.value) startInit()
+    }
+
+    /** 纯离线路径：一键放入示例内容，自动选默认方案与默认音色（远山），不依赖云端 AI */
+    fun importSamplePack() = viewModelScope.launch {
+        val added = withContext(Dispatchers.IO) {
+            val n = com.yousheng.live.core.data.SeedData.importInto(AppGraph.db)
+            if (settings.settings.first().lastPlanId.isBlank()) {
+                val plans = AppGraph.db.planDao().all()
+                val pick = plans.firstOrNull { it.id == "plan-calm" } ?: plans.firstOrNull()
+                if (pick != null) settings.setPlan(pick.id)
+            }
+            AppGraph.ensureDefaultVoice()
+            com.yousheng.live.engine.command.LocalCommandParser.loadLexicon(AppGraph.db)
+            n
+        }
+        val ex = initExisting.value
+        if (ex != null) {
+            val (m, p) = withContext(Dispatchers.IO) { AppGraph.db.materialDao().count() to AppGraph.db.planDao().count() }
+            initExisting.value = InitExisting(m, p)
+        }
+        notify("已放入示例内容" + (if (added > 0) "（新增 " + added + " 条）" else "") + "，可以点「下一步」选声音了")
+    }
 
     // 完成引导不再自动放示例内容包（用户 12-20：应用不该内置偏向某类人的内容）；库里没内容时首页给「AI 一键建节目 / 放入示例内容」两条路
     fun finish() = viewModelScope.launch { com.yousheng.live.engine.command.LocalCommandParser.loadLexicon(AppGraph.db); settings.setOnboarded(true) }
@@ -334,7 +412,7 @@ class OnboardingViewModel(private val startStep: String? = null) : ViewModel() {
     companion object {
         private val initRunningState = MutableStateFlow(false)
         private val initItemsState = MutableStateFlow<List<InitItem>>(emptyList())
-        fun factory(startStep: String? = null) = viewModelFactory { initializer { OnboardingViewModel(startStep) } }
+        fun factory(startStep: String? = null) = viewModelFactory { initializer { OnboardingViewModel(startStep, createSavedStateHandle()) } }
 
         /** 主题按顿号 / 逗号 / 分号 / 空白拆分。 */
         fun splitTopics(s: String): List<String> = s.split('、', '，', ',', '；', ';', '\n', ' ').map { it.trim() }.filter { it.isNotEmpty() }.distinct()

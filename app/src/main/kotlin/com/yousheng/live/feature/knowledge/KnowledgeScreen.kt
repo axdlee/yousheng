@@ -15,7 +15,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
@@ -160,7 +160,7 @@ private fun EditDialog(item: KnowledgeItem, vm: KnowledgeViewModel) {
                             }
                         },
                         enabled = line.isNotBlank() && !drafting,
-                        icon = Icons.Outlined.AutoAwesome,
+                        icon = Icons.Rounded.AutoAwesome,
                         modifier = Modifier.fillMaxWidth(),
                         fill = true,
                     )

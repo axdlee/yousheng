@@ -16,13 +16,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.outlined.Block
-import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.FavoriteBorder
-import androidx.compose.material.icons.outlined.HistoryEdu
-import androidx.compose.material.icons.outlined.Replay
-import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.Block
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.HistoryEdu
+import androidx.compose.material.icons.rounded.Replay
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -103,7 +103,7 @@ fun HistoryScreen(onBack: () -> Unit, onOpenHome: () -> Unit = {}, onEditMateria
         if (selected == null) {
             LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = ListPadding, verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 if (sessions.isEmpty()) item {
-                    YsEmptyGuide("还没有播放记录", "在首页点「开始」播一次，这里就会记下每次开始/结束、跳过、收藏与人工接管；复盘时按方案看时长和跳过率。", icon = Icons.Outlined.HistoryEdu, primary = "去首页" to onOpenHome)
+                    YsEmptyGuide("还没有播放记录", "在首页点「开始」播一次，这里就会记下每次开始/结束、跳过、收藏与人工接管；复盘时按方案看时长和跳过率。", icon = Icons.Rounded.HistoryEdu, primary = "去首页" to onOpenHome)
                 }
                 items(sessions, key = { it.id }) { s ->
                     // 设计稿 .sess：纵向 14 / 横向 18
@@ -122,7 +122,7 @@ fun HistoryScreen(onBack: () -> Unit, onOpenHome: () -> Unit = {}, onEditMateria
                                 )
                             }
                             Spacer(Modifier.width(14.dp))
-                            Icon(Icons.Outlined.ChevronRight, contentDescription = null, tint = cs.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = cs.onSurfaceVariant, modifier = Modifier.size(18.dp))
                         }
                     }
                 }
@@ -223,10 +223,10 @@ fun HistoryScreen(onBack: () -> Unit, onOpenHome: () -> Unit = {}, onEditMateria
                                 Text(title, style = MaterialTheme.typography.titleMedium)
                                 Text("这条记录对应的素材可以马上重播、收藏，或让它本场不再出现", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Spacer(Modifier.height(10.dp))
-                                YsRow("重播这条", icon = Icons.Outlined.Replay, subtitle = "插到当前条之后立即播", showChevron = false, onClick = { run(CommandAction.PLAY_MATERIALS, mapOf("ids" to mid)) })
-                                YsRow(if (fav) "取消收藏" else "收藏", icon = if (fav) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder, subtitle = if (fav) "收藏的素材优先排进节目" else null, showChevron = false, onClick = { run(CommandAction.FAVORITE_CURRENT, mapOf("materialId" to mid, "value" to (!fav).toString())) })
-                                YsRow("本场不再播放", icon = Icons.Outlined.Block, subtitle = "跳过它，下一场恢复", showChevron = false, onClick = { run(CommandAction.BLOCK_CURRENT, mapOf("materialId" to mid)) })
-                                YsRow("编辑素材", icon = Icons.Outlined.Edit, showChevron = false, onClick = { eventTarget = null; onEditMaterial(mid) })
+                                YsRow("重播这条", icon = Icons.Rounded.Replay, subtitle = "插到当前条之后立即播", showChevron = false, onClick = { run(CommandAction.PLAY_MATERIALS, mapOf("ids" to mid)) })
+                                YsRow(if (fav) "取消收藏" else "收藏", icon = if (fav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, subtitle = if (fav) "收藏的素材优先排进节目" else null, showChevron = false, onClick = { run(CommandAction.FAVORITE_CURRENT, mapOf("materialId" to mid, "value" to (!fav).toString())) })
+                                YsRow("本场不再播放", icon = Icons.Rounded.Block, subtitle = "跳过它，下一场恢复", showChevron = false, onClick = { run(CommandAction.BLOCK_CURRENT, mapOf("materialId" to mid)) })
+                                YsRow("编辑素材", icon = Icons.Rounded.Edit, showChevron = false, onClick = { eventTarget = null; onEditMaterial(mid) })
                             }
                         }
                     }

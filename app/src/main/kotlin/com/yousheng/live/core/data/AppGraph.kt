@@ -157,13 +157,16 @@ object AppGraph {
 
     /**
      * 没选过主音色时给一个默认值：否则首页写「未选」、播放服务却悄悄用引擎的第一个音色，前后不一致。
-     * 云端 TTS 配好了就优先挑云端音色（与 auto 引擎「云端优先」一致）；没配就挑本地示例音色（晓岚等）。
+     * 云端 TTS 配好了就优先挑云端音色（与 auto 引擎「云端优先」一致）；没配就挑本地示例音色（远山优先，2026-12-23 用户拍板）。
      */
     suspend fun ensureDefaultVoice() {
-        if (settings.settings.first().voiceId.isNotBlank()) return
+        // 已选音色还在表里才保留；音色被下架/清理（如语晴）后旧 voiceId 失效，重挑默认音色
+        val cur = settings.settings.first().voiceId
+        if (cur.isNotBlank() && db.voiceProfileDao().byId(cur) != null) return
         val active = db.voiceProfileDao().allActive()
         val cloud = settings.cloudTts.first()
         val pick = (if (cloud.isConfigured) active.firstOrNull { it.id.startsWith(com.yousheng.live.engine.tts.CloudTtsEngine.VOICE_ID_PREFIX) } else null)
+            ?: active.firstOrNull { it.id == "zv:test-leijun-1" }
             ?: active.firstOrNull { it.id.startsWith(com.yousheng.live.engine.tts.ZipVoiceTtsEngine.TEST_VOICE_ID_PREFIX) }
             ?: active.firstOrNull { it.id.startsWith(com.yousheng.live.engine.tts.ZipVoiceTtsEngine.VOICE_ID_PREFIX) }
         if (pick != null) settings.setVoice(pick.id)

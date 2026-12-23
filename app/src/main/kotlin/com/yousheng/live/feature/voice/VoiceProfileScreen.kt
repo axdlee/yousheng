@@ -30,14 +30,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.GraphicEq
-import androidx.compose.material.icons.outlined.MicNone
-import androidx.compose.material.icons.outlined.PlayArrow
-import androidx.compose.material.icons.outlined.RecordVoiceOver
-import androidx.compose.material.icons.outlined.Star
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.MicNone
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.RecordVoiceOver
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -146,14 +146,14 @@ fun VoiceProfileScreen(onBack: () -> Unit, vm: VoiceProfileViewModel = viewModel
             item {
                 YsRows {
                     YsRow(
-                        title = "播讲引擎", icon = Icons.Outlined.GraphicEq,
+                        title = "播讲引擎", icon = Icons.Rounded.GraphicEq,
                         help = when (prefs.ttsEngine) { "zipvoice" -> "只用本地 ZipVoice：离线、零流量"; "suxin-light" -> "只用本地 Suxin-Light：固定轻量音色，离线运行"; com.yousheng.live.engine.tts.MatchaTtsEngine.ID -> "只用本地 Matcha-Baker：固定中文女声，离线运行、合成快"; com.yousheng.live.engine.tts.moss.MossTtsEngine.ID -> "只用本地 MOSS-TTS-Nano：18 个内置音色，离线运行，不做克隆"; "cloud" -> "只用云端：需网络与 Key"; else -> "自动：云端优先（音质好、不发热），没配 Key 或云端失败时本地兜底" },
                         value = when (prefs.ttsEngine) { "zipvoice" -> "本地 ZipVoice"; "suxin-light" -> "本地 Suxin-Light"; com.yousheng.live.engine.tts.MatchaTtsEngine.ID -> "本地 Matcha-Baker"; com.yousheng.live.engine.tts.moss.MossTtsEngine.ID -> "本地 MOSS"; "cloud" -> "云端"; else -> "自动" },
                         onClick = { showEngine = true },
                     )
                     HorizontalDivider(color = LineSubtle)
                     YsRow(
-                        title = "本地 ZipVoice", icon = Icons.Outlined.RecordVoiceOver,
+                        title = "本地 ZipVoice", icon = Icons.Rounded.RecordVoiceOver,
                         subtitle = when {
                             bundle.running -> "正在释放内置模型 " + bundle.percent + "%（" + bundle.filesDone + "/" + bundle.filesTotal + "）…"
                             localReady -> null
@@ -164,21 +164,21 @@ fun VoiceProfileScreen(onBack: () -> Unit, vm: VoiceProfileViewModel = viewModel
                     )
                     HorizontalDivider(color = LineSubtle)
                     YsRow(
-                        title = "本地 Suxin-Light", icon = Icons.Outlined.RecordVoiceOver,
+                        title = "本地 Suxin-Light", icon = Icons.Rounded.RecordVoiceOver,
                         subtitle = if (suxinReady) "固定轻量音色，可离线备用；中文优先，英文支持较弱" else "模型文件缺失（models/suxin-light）",
                         help = "固定音色 sx:light；不提供 ZipVoice 的零样本克隆，英文仅适合短句试听",
                         value = if (suxinReady) "就绪" else "缺失",
                     )
                     HorizontalDivider(color = LineSubtle)
                     YsRow(
-                        title = "本地 Matcha-Baker", icon = Icons.Outlined.RecordVoiceOver,
+                        title = "本地 Matcha-Baker", icon = Icons.Rounded.RecordVoiceOver,
                         subtitle = if (matchaReady) "固定中文女声，合成快，可离线备用" else "模型文件缺失（语音控制页可下载，或 zip 导入）",
                         help = "固定音色 mt:baker；不做克隆，中文朗读最稳",
                         value = if (matchaReady) "就绪" else "缺失",
                     )
                     HorizontalDivider(color = LineSubtle)
                     YsRow(
-                        title = "本地 MOSS-TTS-Nano", icon = Icons.Outlined.RecordVoiceOver,
+                        title = "本地 MOSS-TTS-Nano", icon = Icons.Rounded.RecordVoiceOver,
                         subtitle = if (mossReady) "18 个内置音色（中 / 英 / 日），LLM 式语音模型，可离线备用" else "模型文件缺失（语音控制页可下载，约 684 MB，或 zip 导入）",
                         help = "内置音色 moss:君浩 等；不做克隆，48 kHz 输出；100M 参数，比 Matcha 慢、比 ZipVoice 快",
                         value = if (mossReady) "就绪" else "缺失",
@@ -186,7 +186,7 @@ fun VoiceProfileScreen(onBack: () -> Unit, vm: VoiceProfileViewModel = viewModel
                     HorizontalDivider(color = LineSubtle)
                     YsRow(
                         title = "云端 CosyVoice2",
- icon = Icons.Outlined.Star,
+ icon = Icons.Rounded.Star,
                         subtitle = if (cloudReady) "8 个预设 + 云端克隆" else "还没填 API Key（AI 设置 · 播讲声音，或语音控制）",
                         help = "填了 Key 才能借云端的声音",
                         value = if (cloudReady) "已配置" else "未配置",
@@ -194,7 +194,7 @@ fun VoiceProfileScreen(onBack: () -> Unit, vm: VoiceProfileViewModel = viewModel
                 }
             }
             item {
-                YsPrimaryButton("克隆一个音色", { showClone = true }, icon = Icons.Outlined.MicNone)
+                YsPrimaryButton("克隆一个音色", { showClone = true }, icon = Icons.Rounded.MicNone)
             }
             item {
                 YsCard {
@@ -209,7 +209,7 @@ fun VoiceProfileScreen(onBack: () -> Unit, vm: VoiceProfileViewModel = viewModel
                     if (prefs.voiceMode == "fixed") {
                         val fixed = entries.firstOrNull { it.profile.id == prefs.voiceId }
                         YsRow(
-                            title = "固定音色", icon = Icons.Outlined.RecordVoiceOver,
+                            title = "固定音色", icon = Icons.Rounded.RecordVoiceOver,
                             subtitle = fixed?.reason ?: fixed?.meta?.note,
                             help = "点一下选，下一条就用它",
                             value = fixed?.meta?.name ?: "未选",
@@ -405,8 +405,8 @@ private fun CloneSheet(vm: VoiceProfileViewModel, cloudReady: Boolean, onDismiss
             com.yousheng.live.ui.components.YsButtonRow(
                 left = { m -> YsSecondaryButton(if (rec) (if (target == null) "停止并导入" else "停止并上传") else "录 12 秒", {
                     if (!micOk) askMic() else vm.toggleRecord(name, text, target)
-                }, icon = Icons.Outlined.MicNone, enabled = (text.isNotBlank() || rec) && (target == null || cloudReady), modifier = m, fill = true) },
-                right = { m -> YsSecondaryButton("选音频文件", { pickAudio.launch(arrayOf("audio/*")) }, icon = Icons.Outlined.RecordVoiceOver, enabled = text.isNotBlank() && !rec && (target == null || cloudReady), modifier = m, fill = true) },
+                }, icon = Icons.Rounded.MicNone, enabled = (text.isNotBlank() || rec) && (target == null || cloudReady), modifier = m, fill = true) },
+                right = { m -> YsSecondaryButton("选音频文件", { pickAudio.launch(arrayOf("audio/*")) }, icon = Icons.Rounded.RecordVoiceOver, enabled = text.isNotBlank() && !rec && (target == null || cloudReady), modifier = m, fill = true) },
             )
             if (target == null) {
                 HorizontalDivider(color = LineSubtle)
@@ -453,7 +453,7 @@ private fun VoiceCard(
                     style = MaterialTheme.typography.labelSmall.copy(lineHeight = 18.sp), color = cs.onSurfaceVariant,
                 )
             }
-            YsPill(if (v.favorite) "已收藏" else "收藏", v.favorite, onFavorite, icon = Icons.Outlined.Star)
+            YsPill(if (v.favorite) "已收藏" else "收藏", v.favorite, onFavorite, icon = Icons.Rounded.Star)
         }
         // 自动停用的本地克隆：说清是参考文本的问题并指向「编辑」，而不是笼统的「已禁用」
         e.fixHint?.let { Text("需修正 · " + it + " — 点「编辑」改成中文参考文本", style = MaterialTheme.typography.labelSmall.copy(lineHeight = 18.sp), color = cs.error) }

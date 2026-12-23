@@ -67,6 +67,7 @@ import com.yousheng.live.engine.tts.AudioPost
 import com.yousheng.live.engine.tts.CloudTtsConfig
 import com.yousheng.live.engine.tts.CloudTtsEngine
 import com.yousheng.live.engine.tts.PcmDecoder
+import com.yousheng.live.engine.tts.NumberSpeech
 import com.yousheng.live.engine.tts.PolyphoneFixer
 import com.yousheng.live.engine.tts.SoundScriptRenderer
 import com.yousheng.live.engine.tts.SpeechParts
@@ -202,6 +203,7 @@ class PlaybackService : MediaSessionService() {
     /** 按住说话期间为 true：合成循环在条目边界前等待，不起新的 TTS 任务。 */
     @Volatile private var pttHold = false
     private var itemStartedAt = 0L   // 当前条目实际开始时间，用于计算音乐/留白段被跳过时的真实时长
+    private var nonSpeechAccumMs = 0L   // 音乐/留白段的已播时长（暂停时不累加，供进度条每秒走字）
     private var itemAudioMs = 0L     // 当前语音条目缓存音频的真实时长（播完统计用它，不用估算的 durationMs）
     private var musicVolumeBeforePtt: Float? = null
     private var refreshJob: Job? = null
@@ -295,6 +297,7 @@ class PlaybackService : MediaSessionService() {
         mediaSession?.let { addSession(it) }
         // 留白段要播的静音文件：服务一起来就在 IO 线程备好，主线程只拿路径；顺带把 filesDir / cacheDir 首次访问（查目录、建目录）也放在这里
         scope.launch { withContext(Dispatchers.IO) { ensureSilenceFile(); filesDir; cacheDir } }
+        startTicker()
         // 多音字规则升级（ADR 0017）：旧缓存是按旧读法合成的，整体作废、按新规则重合成；这是用户听到「改了规则还是旧读法」的根因
         scope.launch {
             val cur = com.yousheng.live.core.data.AppGraph.settings.settings.first()
@@ -510,6 +513,7 @@ class PlaybackService : MediaSessionService() {
                 PlaybackLink.emitResult(CommandResult("", com.yousheng.live.core.model.CommandStatus.FAILED, "还没有节目方案：先在首页放入示例内容，或到 AI 创作室建一个节目"))
                 return@withLock
             }
+        if (s.lastPlanId != p.id) withContext(Dispatchers.IO) { runCatching { com.yousheng.live.core.data.AppGraph.settings.setPlan(p.id) } }
         val segs = PlanCodec.decodeSegments(p.segmentsJson)
         plan = p; segments = segs
         pool = loadPool(segs)
@@ -735,6 +739,7 @@ class PlaybackService : MediaSessionService() {
         speech.volume = if (boosted) 0.6f else bedFull()
         speech.prepare(); speech.play()
         currentItem = QueueItem(UUID.randomUUID().toString(), session!!.id, plan?.revision ?: 1, "music-only", schedule.segmentIndex, SegmentKind.MUSIC, plannedMs = minutes * 60_000L, audioState = AudioState.NOT_REQUIRED, status = QueueItemStatus.PLAYING, position = nextPosition(), enqueuedAt = System.currentTimeMillis())
+        itemStartedAt = nowMs(); nonSpeechAccumMs = 0L; placeholder = false
         statusText = status
         publish()
         startPhaseTimer(minutes * 60_000L)
@@ -749,6 +754,7 @@ class PlaybackService : MediaSessionService() {
         placeholder = false
         when (item.kind) {
             SegmentKind.MUSIC -> {
+                nonSpeechAccumMs = 0L
                 val minutes = ((item.plannedMs ?: 60_000L) / 60_000f).roundToInt()
                 stopBed()
                 speech.setMediaItem(bedMusic())
@@ -760,6 +766,7 @@ class PlaybackService : MediaSessionService() {
                 startPhaseTimer(item.plannedMs ?: 60_000L)
             }
             SegmentKind.SILENCE -> {
+                nonSpeechAccumMs = 0L
                 val minutes = ((item.plannedMs ?: 60_000L) / 60_000f).roundToInt()
                 stopBed()
                 speech.setMediaItem(silenceItem("留白", "静享 " + minutes + " 分钟"))
@@ -1001,10 +1008,18 @@ class PlaybackService : MediaSessionService() {
     private fun startTicker() {
         tickerJob?.cancel()
         tickerJob = scope.launch {
-            while (isActive && phase == SessionState.PLAYING && currentItem?.kind == SegmentKind.SPEECH && !placeholder) {
-                publish()
-                // 进度按秒显示，500 ms 一次只多一倍重组与通知刷新（第二十三轮掉帧实测）
+            var last = nowMs()
+            while (isActive) {
                 delay(1000)
+                val now = nowMs()
+                val dt = (now - last).coerceIn(0L, 5_000L)
+                last = now
+                if (session != null || phase != SessionState.IDLE) {
+                    val active = phase == SessionState.PLAYING || phase == SessionState.MUSIC_ONLY || phase == SessionState.SILENCE
+                    val speechRunning = currentItem?.kind == SegmentKind.SPEECH && !placeholder
+                    if (active && !speechRunning) nonSpeechAccumMs += dt
+                    publish()
+                }
             }
         }
     }
@@ -1128,7 +1143,9 @@ class PlaybackService : MediaSessionService() {
             AudioPost.VERSION.toString(), AudioPost.CLOUD_NORM_VERSION.toString(),
             // 云端合成语速（云端音色才生效）、ZipVoice 步数（ZipVoice 音色才生效）、文本归一规则版本（复审 M5：改了这些，旧音频此前不作废）
             if (v.engineId == CloudTtsEngine.ID || duo?.engineId == CloudTtsEngine.ID) "%.2f".format(cloudSpeedForSig()) else "-",
-            if (v.engineId == ZipVoiceTtsEngine.ID || duo?.engineId == ZipVoiceTtsEngine.ID) s.zipSteps.toString() else "-",
+            // MOSS 数字读法规则版本只在 MOSS 行占位，非 MOSS 非 ZipVoice 行保持 "-"，不改动其它引擎既有签名（2026-12-23）
+            if (v.engineId == ZipVoiceTtsEngine.ID || duo?.engineId == ZipVoiceTtsEngine.ID) s.zipSteps.toString()
+            else if (v.engineId == MossTtsEngine.ID || duo?.engineId == MossTtsEngine.ID) "mnum" + NumberSpeech.VERSION else "-",
             "st" + SpokenText.VERSION).joinToString("\u0001")
         com.yousheng.live.core.data.TextNormalizer.sha256(raw)
     }
@@ -1848,14 +1865,25 @@ class PlaybackService : MediaSessionService() {
         if (r.removed.isNotEmpty()) com.yousheng.live.engine.tts.ZipVoiceProfiles.purgeAudio(db, r.removed.map { it.id })
         if (!r.changed) return@withContext
         // 被删 / 被停用的克隆若正是主音色或对话音色：清掉设置，不让后续播讲悄悄退回别的音色（2026-12-21 男声克隆变女声事故）
-        val hit = (r.removed + r.disabled)
+        val hit = (r.removed + r.disabled).distinctBy { it.id }
         val touched = listOfNotNull(settings.voiceId.takeIf { id -> hit.any { it.id == id } }, settings.duoVoiceId.takeIf { id -> hit.any { it.id == id } })
         if (touched.isNotEmpty()) {
             if (settings.voiceId in touched) AppGraph.settings.setVoice("")
             if (settings.duoVoiceId in touched) AppGraph.settings.setDuoVoiceId("")
-            val why = hit.filter { it.id in touched }.joinToString("、") { "「" + it.displayName + "」" + (if (it.id in r.removed.map { r -> r.id }) "的参考音频已丢失" else "的参考文本为空或含英文") }
-            log("VOICE", "主音色不可用，已清空", mapOf("voices" to touched.joinToString(","), "reason" to why))
-            PlaybackLink.emitResult(CommandResult("voice:" + System.currentTimeMillis(), CommandStatus.FAILED, why + "，已从主音色移除；请到音色管理重新克隆或修正参考文本"))
+            val removedIds = r.removed.map { it.id }.toSet()
+            val brokenIds = r.disabled.map { it.id }.toSet()
+            val retiredOnly = touched.all { tid -> hit.first { it.id == tid }.let { it.builtin && it.id in removedIds && it.id !in brokenIds } }
+            if (retiredOnly) {
+                // 下架示例（如语晴）：静默切到默认音色（远山），不弹「参考音频丢失」报错
+                AppGraph.ensureDefaultVoice()
+                log("VOICE", "示例音色已下架，已切换默认音色", mapOf("voices" to touched.joinToString(",")))
+            } else {
+                val why = hit.filter { it.id in touched }.joinToString("、") {
+                    "「" + it.displayName + "」" + (if (it.id in brokenIds) "的参考文本为空或含英文" else "的参考音频已丢失")
+                }
+                log("VOICE", "主音色不可用，已清空", mapOf("voices" to touched.joinToString(","), "reason" to why))
+                PlaybackLink.emitResult(CommandResult("voice:" + System.currentTimeMillis(), CommandStatus.FAILED, why + "，已从主音色移除；请到音色管理重新克隆或修正参考文本"), sticky = true)
+            }
         }
         if (voice != null && hit.any { it.id == voice!!.id }) { voice = pickVoiceFor(eng); refreshReadyAudio() }
     }
@@ -1878,8 +1906,11 @@ class PlaybackService : MediaSessionService() {
         // 本地 ZipVoice：参考文本含英文的音色不可用（引擎会拒绝），一律跳过
         val usable = all.filter { v -> eng !is ZipVoiceTtsEngine || ZipVoiceTtsEngine.voiceUsable(applicationContext, v.id) }
         settings.voiceId.takeIf { it.isNotBlank() }?.let { sid -> usable.firstOrNull { it.id == sid } }?.let { return@withContext it }
+        // 固定引擎没选它自家音色时用引擎默认（MOSS 默认灵语，2026-12-23 用户指定），别落到列表第一个
+        FixedLocalEngines.spec(eng.id)?.let { s -> usable.firstOrNull { it.id == s.defaultVoiceId } }?.let { return@withContext it }
         usable.firstOrNull { it.favorite }?.let { return@withContext it }
         usable.firstOrNull { it.id.startsWith(ZipVoiceTtsEngine.VOICE_ID_PREFIX) && !it.id.startsWith(ZipVoiceTtsEngine.TEST_VOICE_ID_PREFIX) && it.engineId == eng.id }?.let { return@withContext it }
+        usable.firstOrNull { it.id == ZipVoiceTtsEngine.TEST_VOICE_ID_PREFIX + "leijun-1" }?.let { return@withContext it }
         eng.listVoices().firstOrNull()?.let { fv -> all.firstOrNull { it.id == fv.id } } ?: all.firstOrNull()
     }
 
@@ -2455,6 +2486,7 @@ class PlaybackService : MediaSessionService() {
             speech.volume = 1f
             speech.prepare(); speech.play()
             currentItem = QueueItem(UUID.randomUUID().toString(), session!!.id, plan?.revision ?: 1, "silence", schedule.segmentIndex, SegmentKind.SILENCE, plannedMs = minutes * 60_000L, audioState = AudioState.NOT_REQUIRED, status = QueueItemStatus.PLAYING, position = nextPosition(), enqueuedAt = System.currentTimeMillis())
+            itemStartedAt = nowMs(); nonSpeechAccumMs = 0L; placeholder = false
             statusText = "留白 · " + minutes + " 分钟"
             publish()
             startPhaseTimer(minutes * 60_000L)
@@ -2662,7 +2694,7 @@ class PlaybackService : MediaSessionService() {
                 if (fail != null && my == previewGen.get()) PlaybackLink.emitResult(CommandResult("preview:" + System.currentTimeMillis(), CommandStatus.FAILED, fail))
             } finally { onDemand.decrementAndGet(); previewing.set(false) }
         }
-        return CommandStatus.QUEUED to "正在准备试听（" + t.length + " 字）：合成好就开始播…"
+        return CommandStatus.QUEUED to ""
     }
 
     /** [previewVoice] 的主体，在独立协程里跑：返回 null 表示已经出声，否则是给用户看的失败原因（被新的试听顶掉也返回 null，不报错） */
@@ -2674,7 +2706,7 @@ class PlaybackService : MediaSessionService() {
         val wantId = if (!cloud) FixedLocalEngines.spec(settings.ttsEngine)?.let { s -> if (s.isVoice(voiceId)) voiceId else s.defaultVoiceId } ?: voiceId else voiceId
         val profileEngine = withContext(Dispatchers.IO) { db.voiceProfileDao().byId(wantId)?.engineId }
         val eng = when { cloud -> cloudEngine(); profileEngine == SuxinLightTtsEngine.ID -> suxinEngine(); profileEngine == MatchaTtsEngine.ID -> matchaEngine(); profileEngine == MossTtsEngine.ID -> mossEngine(); else -> zipEngine() }
-            ?: return "所选音色对应的 TTS 引擎未就绪"
+            ?: return "所选音色对应的声音引擎还没准备好"
         // 先有引擎再查音色：新导入的本地音色靠引擎拉起时同步进 voice_profiles
         if (com.yousheng.live.core.data.isLegacyVoiceId(voiceId)) return "这个音色来自已停用的引擎，用不了了，请换一个音色"
         val v = withContext(Dispatchers.IO) { db.voiceProfileDao().byId(wantId) } ?: run { Log.e(TAG, "试听失败：音色不存在 " + wantId); return "音色不存在：" + wantId }
@@ -2816,7 +2848,7 @@ class PlaybackService : MediaSessionService() {
             val who = if (pairs.size == 1) "「" + m.title + "」的开头（" + (audio.durationMs / 1000) + " 秒）" else pairs.size.toString() + " 条的开头（" + pairs.joinToString("、") { it.first.title } + "）"
             PlaybackLink.emitResult(CommandResult("preview:" + System.currentTimeMillis(), CommandStatus.APPLIED, "正在试听 " + who + (if (resumeAfter) "，播讲已暂停，试听完自动继续" else "")))
         }
-        return CommandStatus.QUEUED to "正在合成试听（" + targets.size + " 条，只读开头），合成好就开始播…"
+        return CommandStatus.QUEUED to ""
     }
 
         override fun setAiRatio(value: Float): Boolean {
@@ -2961,6 +2993,8 @@ class PlaybackService : MediaSessionService() {
         withContext(Dispatchers.IO) { db.playEventDao().insert(PlayEvent(0, sess.id, materialId, type, System.currentTimeMillis(), positionMs, note)) }
     }
 
+    private fun musicTitle(): String = bedMusic().mediaMetadata.title?.toString()?.takeIf { it.isNotBlank() && it != "只听音乐" } ?: "纯音乐"
+
     private fun materialById(id: String?): Material? = id?.let { i -> pool.byCategory.values.firstOrNull { l -> l.any { it.id == i } }?.firstOrNull { it.id == i } }
 
     private fun publish() {
@@ -2976,15 +3010,19 @@ class PlaybackService : MediaSessionService() {
                 segmentName = seg?.let { categoryNames[it.categoryId] ?: it.categoryId }.orEmpty(),
                 segmentIndex = schedule.segmentIndex, segmentCount = segments.size,
                 title = when {
-                    placeholder -> statusText.ifEmpty { plan?.name.orEmpty() }
-                    item == null -> plan?.name.orEmpty()
-                    isSpeech -> mat?.title.orEmpty()
-                    item.kind == SegmentKind.MUSIC -> "只听音乐"
+                    item == null && phase != SessionState.MUSIC_ONLY -> plan?.name.orEmpty()
+                    item?.kind == SegmentKind.MUSIC -> musicTitle()
+                    isSpeech -> mat?.title?.takeIf { it.isNotBlank() } ?: plan?.name.orEmpty()
                     else -> "留白"
                 },
-                subtitle = if (isSpeech && mat != null) listOfNotNull(mat.author?.takeIf { it.isNotBlank() }, categoryNames[mat.categoryId]).joinToString(" · ") else "",
-                positionMs = if (isSpeech && !placeholder) speech.currentPosition.coerceAtLeast(0L) else 0L,
-                durationMs = if (isSpeech) item?.durationMs ?: 0L else item?.plannedMs ?: 0L,
+                subtitle = when {
+                    isSpeech && mat != null -> listOfNotNull(mat.author?.takeIf { it.isNotBlank() && !it.equals("AI", ignoreCase = true) }, categoryNames[mat.categoryId]).joinToString(" · ")
+                    item?.kind == SegmentKind.MUSIC -> if (phase == SessionState.MUSIC_ONLY) "只听音乐" else "音乐时间"
+                    item?.kind == SegmentKind.SILENCE -> "安静留白"
+                    else -> ""
+                },
+                positionMs = if (isSpeech && !placeholder) speech.currentPosition.coerceAtLeast(0L) else nonSpeechAccumMs.coerceAtLeast(0L),
+                durationMs = if (isSpeech) (item?.durationMs ?: 0L) else (item?.plannedMs ?: 0L),
                 voiceId = voice?.id.orEmpty(), voiceName = voice?.displayName.orEmpty(),
                 voiceVolume = settings.voiceVolume, musicVolume = settings.musicVolume, autogen = settings.autogen,
                 engineReady = cloudCfg?.isConfigured == true || (modelFiles?.get(ZipVoiceTtsEngine.ID)?.ready == true),   // 云端已配置或本地模型就位（读缓存，不碰磁盘）
@@ -2993,6 +3031,7 @@ class PlaybackService : MediaSessionService() {
                 favorite = mat?.favorite == true,
                 status = statusText,
                 stage = stageNow,
+                itemKind = item?.kind,
             )
         )
         // Media3 只在自身判定需要时刷新媒体通知；在这里主动触发一次，保证通知标题/按钮与实际条目一致。

@@ -28,19 +28,19 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.LibraryAdd
-import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.outlined.Difference
-import androidx.compose.material.icons.outlined.FileDownload
-import androidx.compose.material.icons.outlined.FileUpload
-import androidx.compose.material.icons.outlined.GraphicEq
-import androidx.compose.material.icons.outlined.PlayCircle
-import androidx.compose.material.icons.outlined.PlayArrow
-import androidx.compose.material.icons.outlined.PushPin
-import androidx.compose.material.icons.outlined.Star
-import androidx.compose.material.icons.outlined.StarBorder
+import androidx.compose.material.icons.rounded.LibraryAdd
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Difference
+import androidx.compose.material.icons.rounded.FileDownload
+import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.PlayCircle
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
@@ -219,7 +219,7 @@ fun MaterialScreen(vm: MaterialViewModel = viewModel(factory = MaterialViewModel
         },
         showTopBar = false,
         snackbarHost = { SnackbarHost(snackbar) },
-        floatingActionButton = { if (!f.trash) YsFab("新建素材", Icons.Outlined.Add) { onEdit(null) } },
+        floatingActionButton = { if (!f.trash) YsFab("新建素材", Icons.Rounded.Add) { onEdit(null) } },
     ) { padding ->
         LazyColumn(
             Modifier.fillMaxSize(),
@@ -234,16 +234,16 @@ fun MaterialScreen(vm: MaterialViewModel = viewModel(factory = MaterialViewModel
             }
             item {
                 ToolGrid {
-                    ToolTile("导入", Icons.Outlined.FileDownload, Modifier.weight(1f)) { importLauncher.launch(arrayOf("application/json", "text/*", "application/csv", "application/octet-stream")) }
+                    ToolTile("导入", Icons.Rounded.FileDownload, Modifier.weight(1f)) { importLauncher.launch(arrayOf("application/json", "text/*", "application/csv", "application/octet-stream")) }
                     Box(Modifier.weight(1f)) {
-                        ToolTile("导出", Icons.Outlined.FileUpload) { menuOpen = true }
+                        ToolTile("导出", Icons.Rounded.FileUpload) { menuOpen = true }
                         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                             DropdownMenuItem(text = { Text("导出 JSON" + if (sel.isNotEmpty()) "（已选 " + sel.size + " 条）" else "（当前列表）") }, onClick = { exportItems = exportScope(); menuOpen = false; exportJson.launch("yousheng-materials.json") })
                             DropdownMenuItem(text = { Text("导出 CSV" + if (sel.isNotEmpty()) "（已选 " + sel.size + " 条）" else "（当前列表）") }, onClick = { exportItems = exportScope(); menuOpen = false; exportCsv.launch("yousheng-materials.csv") })
                         }
                     }
-                    ToolTile("去重", Icons.Outlined.Difference, Modifier.weight(1f)) { scope.launch { dedupeGroups = vm.nearDuplicateGroups() } }
-                    ToolTile("回收站", Icons.Outlined.Delete, Modifier.weight(1f)) { vm.setFilter { it.copy(trash = !it.trash) }; vm.clearSelection() }
+                    ToolTile("去重", Icons.Rounded.Difference, Modifier.weight(1f)) { scope.launch { dedupeGroups = vm.nearDuplicateGroups() } }
+                    ToolTile("回收站", Icons.Rounded.Delete, Modifier.weight(1f)) { vm.setFilter { it.copy(trash = !it.trash) }; vm.clearSelection() }
                 }
             }
             if (!f.trash) {
@@ -261,7 +261,7 @@ fun MaterialScreen(vm: MaterialViewModel = viewModel(factory = MaterialViewModel
                     val scope = (catName?.let { "「" + it + "」" } ?: if (f.categoryIds.size > 1) "所选 " + f.categoryIds.size + " 个栏目" else "全库") + " " + pendingHere.size + " 条待讲解"
                     YsCard {
                         YsRow(
-                            title = "AI 写成节目稿", icon = Icons.Outlined.AutoAwesome,
+                            title = "AI 写成节目稿", icon = Icons.Rounded.AutoAwesome,
                             subtitle = if (aiBusy) "正在写，每条约一分钟…" else scope,
                             value = if (aiBusy) "…" else null,
                             onClick = { vm.loadStyles(); showAi = true }, enabled = !aiBusy,
@@ -276,7 +276,7 @@ fun MaterialScreen(vm: MaterialViewModel = viewModel(factory = MaterialViewModel
                     // 选了（恰好一个）栏目后多一条路：让 AI 直接给这个栏目写新内容（不是改写已有条目）
                     val writeCat = f.categoryId ?: f.categoryIds.singleOrNull()
                     if (catName != null) YsRow(
-                        title = "AI 写新内容", icon = Icons.Outlined.AutoAwesome,
+                        title = "AI 写新内容", icon = Icons.Rounded.AutoAwesome,
                         subtitle = if (aiBusy) "正在写，每条约一分钟…" else "给「" + catName + "」写几条新节目稿（按栏目规则与主播档案）",
                         value = if (aiBusy) "…" else null,
                         onClick = { vm.loadStyles(); showWrite = true }, enabled = !aiBusy,
@@ -294,7 +294,7 @@ fun MaterialScreen(vm: MaterialViewModel = viewModel(factory = MaterialViewModel
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             TextAction(if (showFilters) "收起筛选" else if (activeFilters > 0) "筛选 · " + activeFilters else "筛选", { showFilters = !showFilters })
                             Spacer(Modifier.weight(1f))
-                            YsSecondaryButton("随机抽取 3 条试听", { vm.randomPreview(3) }, icon = Icons.Outlined.PlayArrow)
+                            YsSecondaryButton("随机抽取 3 条试听", { vm.randomPreview(3) }, icon = Icons.Rounded.PlayArrow)
                         }
                         if (showFilters) FilterPanel(state, f, vm)
                     }
@@ -302,7 +302,7 @@ fun MaterialScreen(vm: MaterialViewModel = viewModel(factory = MaterialViewModel
                 item {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         item { YsPill("全部", f.categoryId == null && f.categoryIds.isEmpty() && !f.sketchOnly, { vm.setFilter { it.copy(categoryId = null, categoryIds = emptySet(), sketchOnly = false) } }) }
-                        if (state.sketchTotal > 0) item { YsPill("待讲解 " + state.sketchTotal, f.sketchOnly, { vm.setFilter { it.copy(sketchOnly = !it.sketchOnly) } }, icon = Icons.Outlined.AutoAwesome, soft = true) }
+                        if (state.sketchTotal > 0) item { YsPill("待讲解 " + state.sketchTotal, f.sketchOnly, { vm.setFilter { it.copy(sketchOnly = !it.sketchOnly) } }, icon = Icons.Rounded.AutoAwesome, soft = true) }
                         // 栏目多选：胶囊可多选（用户 12-22：要能一次筛几个栏目）
                         items(state.categories.entries.filter { it.value.isNotEmpty() }.sortedBy { it.value }, key = { it.key }) { (id, name) ->
                             YsPill(name, vm.categorySelected(id), { vm.toggleCategory(id) })
@@ -325,7 +325,7 @@ fun MaterialScreen(vm: MaterialViewModel = viewModel(factory = MaterialViewModel
                     // 库本身是空的：给「导入」和「AI 起草」两条路，而不是一句「没有匹配」
                     noFilter -> YsEmptyGuide(
                         "素材库还是空的", "三种起步方式：放入示例内容包（通用生活内容，随时可删）；用上面的「导入」放自己的素材包（JSON / CSV）；或到 AI 创作室按主播档案起草。AI 生成的内容默认直接入库（可在 AI 设置里改成先审核）。",
-                        icon = Icons.Outlined.LibraryAdd,
+                        icon = Icons.Rounded.LibraryAdd,
                         primary = "导入示例内容包" to { vm.importSample() },
                         secondary = "AI 起草" to onOpenStudio,
                     )
@@ -561,18 +561,18 @@ private fun MaterialRow(
     Spacer(Modifier.height(4.dp))
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
         if (!trash) {
-            YsIconButton(if (m.favorite) Icons.Outlined.Star else Icons.Outlined.StarBorder, contentDescription = if (m.favorite) "取消收藏" else "收藏", onClick = onFav, tint = if (m.favorite) GoldPrimary else muted)
-            YsIconButton(Icons.Outlined.PushPin, contentDescription = if (m.pinned) "取消必播" else "必播", onClick = onPin, tint = if (m.pinned) GoldPrimary else muted)
+            YsIconButton(if (m.favorite) Icons.Rounded.Star else Icons.Rounded.StarBorder, contentDescription = if (m.favorite) "取消收藏" else "收藏", onClick = onFav, tint = if (m.favorite) GoldPrimary else muted)
+            YsIconButton(Icons.Rounded.PushPin, contentDescription = if (m.pinned) "取消必播" else "必播", onClick = onPin, tint = if (m.pinned) GoldPrimary else muted)
             // 「播放」= 进直播队列立即播（计播放次数）；卡片不再放「试听」（与播放并存易混，快速试听走搜索旁「随机抽取 3 条试听」）。
             // 单条合成：有缓存 = 重新合成（灰），没有 = 合成（金）
-            YsIconButton(Icons.Outlined.PlayCircle, contentDescription = "播放", onClick = onPlay, tint = GoldPrimary)
-            YsIconButton(Icons.Outlined.GraphicEq, contentDescription = if (audioReady) "重新合成语音" else "合成语音", onClick = onSynth, tint = if (audioReady) muted else GoldPrimary)
+            YsIconButton(Icons.Rounded.PlayCircle, contentDescription = "播放", onClick = onPlay, tint = GoldPrimary)
+            YsIconButton(Icons.Rounded.GraphicEq, contentDescription = if (audioReady) "重新合成语音" else "合成语音", onClick = onSynth, tint = if (audioReady) muted else GoldPrimary)
         } else {
             if (blocked) TextAction("解除屏蔽", onUnblock)
             TextAction("恢复", onRestore)
         }
         if (!trash) TextAction("屏蔽", onBlock)
-        YsIconButton(Icons.Outlined.Delete, contentDescription = if (trash) "彻底删除" else "移入回收站", onClick = onDelete, tint = Danger)
+        YsIconButton(Icons.Rounded.Delete, contentDescription = if (trash) "彻底删除" else "移入回收站", onClick = onDelete, tint = Danger)
     }
 }
 

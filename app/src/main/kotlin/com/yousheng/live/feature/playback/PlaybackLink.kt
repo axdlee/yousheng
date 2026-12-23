@@ -17,6 +17,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import androidx.compose.runtime.Immutable
+import androidx.compose.material3.SnackbarHostState
+import com.yousheng.live.core.model.SegmentKind
 
 /** 播放快照全是不可变值：标 @Immutable 让首页卡片在无关重组时可以跳过（第五轮审计 P3） */
 @Immutable
@@ -47,6 +49,8 @@ data class PlaybackSnapshot(
     val status: String = "",
     /** 当前直播阶段 key（StageRules.DEFAULT_KEY 或档案自定义阶段） */
     val stage: String = "",
+    /** 当前条目类型：SPEECH / MUSIC / SILENCE，首页据此显示人声进度还是音乐/留白进度 */
+    val itemKind: SegmentKind? = null,
 )
 
 /** UI / 通知 / 语音只通过这里读状态、投递命令；PlaybackService 是唯一写入者（真相源）。 */
@@ -58,10 +62,14 @@ object PlaybackLink {
     private val dispatcher = MutableStateFlow<CommandDispatcher?>(null)
 
     internal fun publish(s: PlaybackSnapshot) { _state.value = s }
-    internal fun emitResult(r: CommandResult) {
+    /** 全应用唯一的消息条宿主：由 MainActivity 统一收集 results 投递，YsScaffold 负责挂在本地 snackbar 上方（不重叠） */
+    val snackbar = SnackbarHostState()
+
+    internal fun emitResult(r: CommandResult, sticky: Boolean = false) {
+        if (r.message.isBlank()) return
         _results.tryEmit(r)
-        // 失败类结果粘住：服务在后台发现的问题（如主音色参考文本坏了被清空）要等用户回到首页也看得到
-        if (r.status == com.yousheng.live.core.model.CommandStatus.FAILED) _notice.value = r.message
+        // 只有明确要求粘性展示的后台故障才上首页红卡（试听失败等临时结果只走 snackbar，不留下关不掉的红卡）
+        if (sticky && r.status == com.yousheng.live.core.model.CommandStatus.FAILED) _notice.value = r.message
     }
     /** 最近一条需要用户处理的失败提示；首页显示，用户看到后 clearNotice() */
     val notice: StateFlow<String?> get() = _notice

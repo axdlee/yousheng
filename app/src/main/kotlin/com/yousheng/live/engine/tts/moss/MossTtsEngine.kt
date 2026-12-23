@@ -5,7 +5,7 @@ import android.os.SystemClock
 import android.util.Log
 import com.yousheng.live.engine.model.ModelPackages
 import com.yousheng.live.engine.tts.FaultReportingTtsEngine
-import com.yousheng.live.engine.tts.SpokenText
+import com.yousheng.live.engine.tts.NumberSpeech
 import com.yousheng.live.engine.tts.SynthesisResult
 import com.yousheng.live.engine.tts.TtsCapabilities
 import com.yousheng.live.engine.tts.TtsEngine
@@ -82,8 +82,8 @@ class MossTtsEngine(private val context: Context, private val numThreads: Int = 
     override fun capabilities() = TtsCapabilities(id, modelVersion, SAMPLE_RATE, voices.size, supportsSpeed = false)
 
     override suspend fun synthesize(text: String, params: TtsParams, target: File): SynthesisResult = withContext(Dispatchers.IO) {
-        // 分词器本身认识数字与字母，只做清洗不做中文数字改写
-        val clean = SpokenText.clean(text).trim()
+        // 分词前做数字读法归一（BPE 会把 1234 切成 [12,3,4] 碎片导致逐位念）；只动数字，英文单词原样保留，展开后再按 75 token 切块
+        val clean = NumberSpeech.normalize(text)
         if (clean.isEmpty()) throw TtsException("空文本")
         // 帧循环里没有挂起点：协程取消只能靠 isActive 每步检查，抛 CancellationException 原样上抛（不算引擎故障）
         val job = coroutineContext[Job]
@@ -332,7 +332,8 @@ class MossTtsEngine(private val context: Context, private val numThreads: Int = 
             "Trump" to "特朗普", "Ava" to "艾娃", "Bella" to "贝拉", "Adam" to "亚当", "Nathan" to "内森",
             "Soyo" to "素世", "Saki" to "沙姬", "Mortis" to "莫蒂斯", "Umiri" to "海里", "Mei" to "鸣", "Anon" to "花音", "Arisa" to "有纱",
         )
-        const val DEFAULT_VOICE_ID = VOICE_ID_PREFIX + "Junhao"
+        // 默认灵语（2026-12-23 用户指定；内置音色列表与 speakerId 下标仍按 manifest 顺序不动）
+        const val DEFAULT_VOICE_ID = VOICE_ID_PREFIX + "Lingyu"
         internal fun prettyName(v: MossManifest.BuiltinVoice): String = PRETTY[v.voice] ?: v.voice
         fun prettyNameOf(voiceId: String): String = PRETTY[voiceId.removePrefix(VOICE_ID_PREFIX)] ?: voiceId.removePrefix(VOICE_ID_PREFIX)
 

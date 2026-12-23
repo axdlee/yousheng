@@ -175,6 +175,10 @@ object ZipVoiceProfiles {
     /** 同步后的禁用态：用户手动禁用一直保留；系统停用只在参考文本不可用时成立 */
     internal fun disabledAfterSync(userDisabled: Boolean, broken: Boolean): Boolean = userDisabled || broken
 
+    /** 已下架的模型自带示例（如噪声大的晓岚）：表里还有旧行但已不在扫描列表中，归入 removed 让调用方连带清缓存与主/副音色设置 */
+    internal fun retiredSamples(existing: Map<String, VoiceProfile>, freshIds: Set<String>): List<VoiceProfile> =
+        existing.values.filter { it.id !in freshIds && it.builtin && it.id.startsWith(ZipVoiceTtsEngine.TEST_VOICE_ID_PREFIX) }
+
     suspend fun sync(context: Context, dao: VoiceProfileDao, voices: List<TtsVoice>): SyncResult {
         val existing = dao.all().filter { it.id.startsWith(ZipVoiceTtsEngine.VOICE_ID_PREFIX) }.associateBy { it.id }
         val fresh = voices.map { fv ->
@@ -199,11 +203,14 @@ object ZipVoiceProfiles {
         fresh.filter { it.id !in lost }.forEach { fv -> dao.upsert(fv.copy(disabled = disabledAfterSync(fv.userDisabled, fv.id in brokenIds))) }
         if (lost.isNotEmpty()) android.util.Log.i("YS/Model", "清理参考音频已丢的本地克隆 " + lost.joinToString(","))
         if (broken.isNotEmpty()) android.util.Log.i("YS/Model", "本地克隆参考文本不可用，已停用待修正 " + broken.joinToString(",") { it.id })
+        val freshIds = fresh.map { it.id }.toSet()
+        val retired = retiredSamples(existing, freshIds)
         (existing.keys + lost).filter { k -> fresh.none { it.id == k } || k in lost }.distinct().forEach { k -> dao.deleteById(k) }
-        return SyncResult(removed = fresh.filter { it.id in lost }, disabled = broken)
+        if (retired.isNotEmpty()) android.util.Log.i("YS/Model", "清理已下架的模型示例音色 " + retired.joinToString(",") { it.id })
+        return SyncResult(removed = fresh.filter { it.id in lost } + retired, disabled = broken)
     }
 
-    /** 同步删掉的克隆（参考音频已丢）：连带清掉它们合成的音频文件与缓存行，否则是永远清不掉的孤儿（第十轮审计）。 */
+    /** 同步删掉的克隆（参考音频已丢）与下架示例：连带清掉它们合成的音频文件与缓存行，否则是永远清不掉的孤儿（第十轮审计）。 */
     suspend fun purgeAudio(db: com.yousheng.live.core.data.db.YouShengDatabase, voiceIds: Collection<String>) {
         for (id in voiceIds) {
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { db.audioCacheDao().byVoiceRows(id).forEach { r -> runCatching { File(r.path).delete() } } }

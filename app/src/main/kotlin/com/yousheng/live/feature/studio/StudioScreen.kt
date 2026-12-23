@@ -13,7 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -320,7 +320,7 @@ private fun UnreviewedRow(m: Material, categoryName: String, checked: Boolean, o
             Text(m.title, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(categoryName + " · 文本 " + (m.speechText ?: m.displayText ?: "").length + " 字", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp))
         }
-        YsIconButton(Icons.Outlined.PlayArrow, "试听", onPlay, tint = GoldPrimary)
+        YsIconButton(Icons.Rounded.PlayArrow, "试听", onPlay, tint = GoldPrimary)
     }
 }
 

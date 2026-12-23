@@ -7,8 +7,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
@@ -107,7 +107,7 @@ fun CategoryListScreen(
             }
             if (categories.isEmpty()) YsEmptyGuide(
                 "还没有栏目", "栏目 = 一类内容的规则（讲什么、多长、什么语气）。新建一个，或让 AI 在首次引导里按你的档案建议几个。",
-                icon = Icons.Outlined.Add,
+                icon = Icons.Rounded.Add,
                 primary = "新建栏目" to { onEdit(null) },
                 secondary = "放入示例栏目" to { vm.importSample() },
             )
@@ -126,7 +126,7 @@ fun CategoryListScreen(
                     }
                 }
             }
-            YsPrimaryButton("新建栏目", { onEdit(null) }, icon = Icons.Outlined.Add)
+            YsPrimaryButton("新建栏目", { onEdit(null) }, icon = Icons.Rounded.Add)
             deleteTarget?.let { c ->
                 androidx.compose.material3.AlertDialog(
                     onDismissRequest = { deleteTarget = null },
@@ -212,7 +212,7 @@ fun CategoryEditScreen(
                     YsHelpTip("这些规则会进 AI 写稿的提示词；音乐提示还会用来选底乐。不确定的留空即可。")
                 }
                 if (aiOk) {
-                    YsSecondaryButton(if (busy) "AI 补全中…" else "AI 补全规则", enabled = !busy && form.name.isNotBlank(), icon = Icons.Outlined.AutoAwesome, onClick = { vm.aiFill(form) { form = it } })
+                    YsSecondaryButton(if (busy) "AI 补全中…" else "AI 补全规则", enabled = !busy && form.name.isNotBlank(), icon = Icons.Rounded.AutoAwesome, onClick = { vm.aiFill(form) { form = it } })
                 }
                 InField("内容目的") { YsField(form.purpose, { form = form.copy(purpose = it) }, "如 让观众学会一个打磨小常识", maxLines = 2) }
                 InField("默认长度（字，区间）") { YsField(form.defaultLength, { form = form.copy(defaultLength = it) }, "如 500-900") }

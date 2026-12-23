@@ -1,13 +1,35 @@
-package com.yousheng.live.ui.components
 
+package com.yousheng.live.ui.components
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.HelpOutline
+import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.MenuBook
+import androidx.compose.material.icons.rounded.PlayCircle
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.style.TextOverflow
+import com.yousheng.live.R
+import com.yousheng.live.feature.playback.PlaybackLink
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -17,7 +39,6 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.statusBars
@@ -39,12 +60,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.outlined.Apps
-import androidx.compose.material.icons.outlined.ChevronRight
-import androidx.compose.material.icons.outlined.Layers
-import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FloatingActionButton
@@ -99,14 +114,12 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
@@ -117,6 +130,8 @@ import com.yousheng.live.ui.theme.GoldInk
 import com.yousheng.live.feature.plan.TextAction
 import com.yousheng.live.ui.theme.GoldPrimary
 import com.yousheng.live.ui.theme.Danger
+import androidx.compose.foundation.layout.requiredSize
+
 
 /**
  * 深夜书斋设计系统（design/tokens.css + app.css）的 Compose 版本：
@@ -159,6 +174,21 @@ fun YsTopbarTitleStyle(): TextStyle = MaterialTheme.typography.headlineSmall.cop
 fun YsCardTitleStyle(): TextStyle = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Medium, letterSpacing = 1.2.sp)
 
 /**
+ * 统一消息条宿主：页面本地 snackbar 与全局 PlaybackLink.snackbar 在同一个 Column 里上下排列，
+ * 不再像 MainActivity 以前那样悬浮叠在页面底部，造成两条提示重叠（2026-12-23 试听双消息修复）。
+ */
+@Composable
+fun YsSnackbarStack(local: (@Composable () -> Unit)? = null) {
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (local != null) local()
+        SnackbarHost(hostState = PlaybackLink.snackbar)
+    }
+}
+
+/**
  * 二级页面统一骨架：透明顶栏（返回 40dp 圆钮 + 居中宋体标题 + 右侧动作）+ 夜色背景；[bottomBar] 可放根页底部导航。
  * 内容区拿到的 padding 已含顶栏高度与系统栏，LazyColumn / YsScrollColumn 直接用即可。
  */
@@ -176,7 +206,7 @@ fun YsScaffold(
     Scaffold(
         containerColor = Color.Transparent,
         bottomBar = bottomBar,
-        snackbarHost = snackbarHost,
+        snackbarHost = { YsSnackbarStack(snackbarHost) },
         floatingActionButton = floatingActionButton,
         // 云端等待态画在页面骨架里（顶栏下、内容上，内容整体下移），不再悬浮盖住 FAB / 顶栏按钮（第二十一轮；首页在大卡里自己画）
         topBar = {
@@ -201,7 +231,7 @@ private fun YsTopBar(title: String, onBack: (() -> Unit)?, actions: @Composable 
     Box(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.statusBars).height(56.dp).padding(horizontal = 8.dp)) {
         if (onBack != null) {
             IconButton(onClick = onBack, modifier = Modifier.size(48.dp).align(Alignment.CenterStart)) {   // 触控目标 48dp
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回", tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(22.dp))
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回", tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(22.dp))
             }
         }
         Text(
@@ -250,15 +280,21 @@ fun YsBrandHeader(name: String, greeting: String, modifier: Modifier = Modifier,
     }
 }
 
-/** 品牌印章：34dp 暗色圆角块 + 金色灯线稿 */
+/** 品牌印章：34dp 暗色圆角块 + 纸灯插画 */
 @Composable
 private fun LampSeal() {
     Box(
-        Modifier.size(34.dp).clip(RoundedCornerShape(9.dp))
-            .background(Brush.linearGradient(listOf(Color(0xFF2A2620), Color(0xFF15151A))))
-            .border(1.dp, GoldPrimary.copy(alpha = 0.35f), RoundedCornerShape(9.dp)),
+        modifier = Modifier.size(34.dp).clip(RoundedCornerShape(10.dp)).background(Color(0xFF242428)),
         contentAlignment = Alignment.Center,
-    ) { Icon(LampIcon, contentDescription = null, tint = GoldPrimary, modifier = Modifier.size(20.dp)) }
+    ) {
+        Image(
+            painter = painterResource(R.drawable.hero_lantern),
+            contentDescription = null,
+            modifier = Modifier.fillMaxSize(),
+            contentScale = ContentScale.Crop,
+            alignment = Alignment.TopEnd,
+        )
+    }
 }
 
 /** 根页「新建」悬浮按钮：常规尺寸是带文字的胶囊；小窗 / 分屏（高 < 560dp 或宽 < 320dp）改 56dp 圆钮只放图标，不挡列表（第二十一轮） */
@@ -274,17 +310,6 @@ fun YsFab(text: String, icon: ImageVector, onClick: () -> Unit) {
 }
 
 /** 灯：底部导航「陪伴」与品牌印章用的线稿图标（SVG 路径来自 design/app.css tabbar） */
-val LampIcon: ImageVector by lazy {
-    ImageVector.Builder("Lamp", 24.dp, 24.dp, 24f, 24f).apply {
-        for (d in listOf("M9 4h6l-1 3h-4z", "M8 7h8v2a4 4 0 0 1-8 0z", "M12 13v3", "M9 20h6", "M12 16c-1.5 1-1.5 2.5 0 4 1.5-1.5 1.5-3 0-4z")) {
-            addPath(
-                pathData = addPathNodes(d), fill = null, stroke = SolidColor(Color.White), strokeLineWidth = 1.8f,
-                strokeLineCap = androidx.compose.ui.graphics.StrokeCap.Round, strokeLineJoin = androidx.compose.ui.graphics.StrokeJoin.Round,
-            )
-        }
-    }.build()
-}
-
 /** 可滚动的内容列：20dp 左右边距、14dp 行距，配合 YsScaffold 使用 */
 @Composable
 fun YsScrollColumn(padding: PaddingValues, bottomSpace: Dp = 72.dp, scrollState: ScrollState = rememberScrollState(), content: @Composable ColumnScope.() -> Unit) {
@@ -309,47 +334,100 @@ fun YsCard(modifier: Modifier = Modifier, contentPadding: Dp = 18.dp, content: @
     }
 }
 
-/** 小节标签：3×12dp 金竖条 + 12sp 字距 2sp 的灰字；[more] 可带右侧金色动作 */
+/** 小节标签：3×12dp 金竖条 + 12sp 字距 1.7sp 的灰字；[more] 可带右侧金色动作 */
 @Composable
 fun YsSectionLabel(text: String, modifier: Modifier = Modifier, more: String? = null, onMore: (() -> Unit)? = null, help: String? = null) {
     Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.width(3.dp).height(12.dp).clip(RoundedCornerShape(2.dp)).background(GoldPrimary))
         Spacer(Modifier.width(8.dp))
         Text(text, style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 1.7.sp, fontSize = 12.sp), color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (help != null) { Spacer(Modifier.width(6.dp)); YsHelpTip(help) }
+        if (help != null) YsHelpTip(help)
         if (more != null && onMore != null) {
             Spacer(Modifier.weight(1f))
             Text(more, style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.2.sp, fontSize = 12.sp), color = GoldPrimary,
-                modifier = Modifier.clip(YsShape.Pill).clickableNoRipple(onMore).padding(horizontal = 6.dp, vertical = 4.dp))
+                modifier = Modifier.clip(YsShape.Pill).clickableNoRipple(onMore).padding(horizontal = 10.dp, vertical = 8.dp))
         }
     }
 }
 
 /**
- * 说明按需展开：标题旁一枚 18dp「?」，点开才显示一段说明；页面默认不堆解释文字。
- * 用 M3 下拉菜单承载（有遮罩、点外面收起），不占版面也不挤布局。
+ * 说明按需展开：18dp 矢量问号视觉紧贴文字，44×44dp 触控区用 requiredSize 居中扩出来，
+ * 不再靠 padding(13.dp) 撑出四周透明空隙（否则「?」会和标题错开半行）。
  */
 @Composable
 fun YsHelpTip(text: String, modifier: Modifier = Modifier) {
-    val cs = MaterialTheme.colorScheme
     var open by remember { mutableStateOf(false) }
-    Box(modifier) {
+    Box(modifier = modifier.size(width = 24.dp, height = 44.dp), contentAlignment = Alignment.Center) {
         Box(
-            // 视觉是 18dp 小圆，触控区用 padding 撑到 44dp（原先只有 18dp，手指点不中）；读屏要能区分是哪条说明
-            Modifier.clip(CircleShape).clickableNoRipple { open = true }.padding(13.dp)
+            modifier = Modifier
+                .requiredSize(44.dp)
+                .clip(CircleShape)
+                .clickableNoRipple { open = true }
                 .semantics { role = Role.Button; contentDescription = "说明：" + text.take(20) },
             contentAlignment = Alignment.Center,
         ) {
-            Box(Modifier.size(18.dp).border(1.dp, cs.onSurfaceVariant.copy(alpha = 0.55f), CircleShape), contentAlignment = Alignment.Center) {
-                Text("?", style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium), color = cs.onSurfaceVariant)
+            Icon(Icons.Rounded.HelpOutline, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+        }
+        YsHelpMenu(open = open, text = text, onDismiss = { open = false })
+    }
+}
+
+@Composable
+private fun YsHelpMenu(open: Boolean, text: String, onDismiss: () -> Unit) {
+    if (open) {
+        DropdownMenu(expanded = true, onDismissRequest = onDismiss, shape = YsShape.Tile) {
+            Box(Modifier.padding(horizontal = 14.dp, vertical = 8.dp).widthIn(max = 280.dp)) {
+                Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
             }
         }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }, shape = YsShape.Tile) {
-            DropdownMenuItem(
-                text = { Text(text, style = MaterialTheme.typography.bodySmall.copy(lineHeight = 19.sp), color = cs.onSurface, modifier = Modifier.widthIn(max = 264.dp)) },
-                onClick = { open = false },
-            )
+    }
+}
+
+/**
+ * 标题 + 紧跟末字的「?」：用 InlineTextContent 把图标嵌在标题文本末尾，
+ * 换行时跟在最后一行最后一个字后面，不会悬空在标题块右侧；触控区 44×44dp 居中扩出。
+ */
+@Composable
+fun YsHelpTitle(title: String, help: String?, style: TextStyle, color: Color, modifier: Modifier = Modifier, maxLines: Int = Int.MAX_VALUE) {
+    if (help.isNullOrBlank()) {
+        Text(title, style = style, color = color, maxLines = maxLines, overflow = TextOverflow.Clip, modifier = modifier)
+        return
+    }
+    val slotW = with(LocalDensity.current) { 26.dp.toSp() }
+    val text = buildAnnotatedString {
+        append(title)
+        appendInlineContent("yshelp", "")
+    }
+    Text(
+        text = text,
+        style = style,
+        color = color,
+        maxLines = maxLines,
+        overflow = TextOverflow.Clip,
+        modifier = modifier,
+        inlineContent = mapOf(
+            "yshelp" to InlineTextContent(Placeholder(width = slotW, height = 22.sp, placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter)) {
+                InlineHelpBubble(help)
+            },
+        ),
+    )
+}
+
+@Composable
+private fun InlineHelpBubble(text: String) {
+    var open by remember { mutableStateOf(false) }
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Box(
+            modifier = Modifier
+                .requiredSize(44.dp)
+                .clip(CircleShape)
+                .clickableNoRipple { open = true }
+                .semantics { role = Role.Button; contentDescription = "说明：" + text.take(20) },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.Rounded.HelpOutline, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
         }
+        YsHelpMenu(open = open, text = text, onDismiss = { open = false })
     }
 }
 
@@ -459,10 +537,10 @@ fun YsRow(
     val cs = MaterialTheme.colorScheme
     // 窄屏 / 大字号（1.3× 360dp）下标题列只剩 130dp，「本地 MOSS-TTS-Nano」会在 Na|no 处断词：
     // 右侧状态字改到副标题下面单独一行，把宽度让给标题（第十四轮）
-    val narrow = (LocalConfiguration.current.screenWidthDp - 188) / LocalDensity.current.fontScale < 160
+    val narrow = (LocalConfiguration.current.screenWidthDp - 170) / LocalDensity.current.fontScale < 160
     // 小窗 / 分屏（≈220dp）下卡片内只有 144dp：标题旁的「?」与尾部箭头会把「AI 写成节目稿」挤成竖排，
     // 这时「?」挪到标题下面、箭头不画（第二十一轮）
-    val tight = (LocalConfiguration.current.screenWidthDp - 188) / LocalDensity.current.fontScale < 100
+    val tight = (LocalConfiguration.current.screenWidthDp - 170) / LocalDensity.current.fontScale < 100
     Row(
         modifier.fillMaxWidth().heightIn(min = 64.dp)
             .then(if (onClick != null) Modifier.clickableNoRipple(enabled, onClick) else Modifier)
@@ -470,25 +548,18 @@ fun YsRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (icon != null) {
-            Box(Modifier.size(40.dp).clip(YsShape.Tile).background(cs.surfaceVariant), contentAlignment = Alignment.Center) {
-                Icon(icon, contentDescription = null, tint = GoldPrimary, modifier = Modifier.size(20.dp))
-            }
-            Spacer(Modifier.width(14.dp))
+            Icon(icon, contentDescription = null, tint = GoldPrimary, modifier = Modifier.size(22.dp))
+            Spacer(Modifier.width(12.dp))
         }
         Column(Modifier.weight(1f)) {
-            if (help != null && !tight) Row(verticalAlignment = Alignment.Top) {
-                Text(title, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium, lineHeight = 22.sp), color = cs.onSurface.copy(alpha = if (enabled) 1f else 0.5f), modifier = Modifier.weight(1f, fill = false))
-                Spacer(Modifier.width(6.dp))
-                YsHelpTip(help, Modifier.offset(y = 2.dp))
-            } else
-                Text(title, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium, lineHeight = 22.sp), color = cs.onSurface.copy(alpha = if (enabled) 1f else 0.5f))
+            YsHelpTitle(title, if (tight) null else help, MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium, lineHeight = 22.sp), cs.onSurface.copy(alpha = if (enabled) 1f else 0.5f))
             if (help != null && tight) YsHelpTip(help)
             if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.sp), color = cs.onSurfaceVariant)
             if (value != null && narrow) Text(value, style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
         }
         if (value != null && !narrow) { Spacer(Modifier.width(8.dp)); Text(value, style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant) }
         if (trailing != null) { Spacer(Modifier.width(8.dp)); trailing() }
-        if (showChevron && !tight) { Spacer(Modifier.width(6.dp)); Icon(Icons.Outlined.ChevronRight, contentDescription = null, tint = cs.onSurfaceVariant, modifier = Modifier.size(18.dp)) }
+        if (showChevron && !tight) { Spacer(Modifier.width(6.dp)); Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = cs.onSurfaceVariant, modifier = Modifier.size(20.dp)) }
     }
 }
 
@@ -568,12 +639,7 @@ fun YsSwitchRow(title: String, subtitle: String? = null, checked: Boolean, onCha
     // 整行可点（原生开关行习惯），语义挂在行上；开关本体只负责画，免得读屏读出两个可点目标
     Row(modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChange), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
-            if (help != null) Row(verticalAlignment = Alignment.Top) {
-                Text(title, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium), color = cs.onSurface.copy(alpha = if (enabled) 1f else 0.5f), modifier = Modifier.weight(1f, fill = false))
-                Spacer(Modifier.width(6.dp))
-                YsHelpTip(help, Modifier.offset(y = 3.dp))
-            } else
-                Text(title, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium), color = cs.onSurface.copy(alpha = if (enabled) 1f else 0.5f))
+            YsHelpTitle(title, help, MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium), cs.onSurface.copy(alpha = if (enabled) 1f else 0.5f))
             if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
         }
         Spacer(Modifier.width(12.dp))
@@ -710,10 +776,10 @@ fun YsEmptyGuide(
         Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (primary != null || secondary != null) {
             Spacer(Modifier.height(14.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                secondary?.let { (label, onClick) -> YsSecondaryButton(label, onClick, modifier = Modifier.weight(1f), fill = true) }
-                primary?.let { (label, onClick) -> YsPrimaryButton(label, onClick, modifier = Modifier.weight(1f)) }
-            }
+            YsButtonRow(
+                left = { m -> secondary?.let { (l, c) -> YsSecondaryButton(l, c, modifier = m, fill = true) } },
+                right = { m -> primary?.let { (l, c) -> YsPrimaryButton(l, c, modifier = m) } },
+            )
         }
     }
 }
@@ -729,25 +795,23 @@ fun YsNavigationBar(selected: RootTab, onSelect: (RootTab) -> Unit) {
     val cs = MaterialTheme.colorScheme
     val haptic = LocalHapticFeedback.current
     val pick: (RootTab) -> Unit = { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onSelect(it) }
+    val itemColors = NavigationBarItemDefaults.colors(
+        selectedIconColor = GoldPrimary,
+        selectedTextColor = GoldPrimary,
+        unselectedIconColor = cs.onSurfaceVariant,
+        unselectedTextColor = cs.onSurfaceVariant,
+        indicatorColor = GoldPrimary.copy(alpha = 0.14f),
+    )
     NavigationBar(
         containerColor = cs.surface, tonalElevation = 0.dp,
         modifier = Modifier.drawBehind { drawLine(LineSubtle, Offset(0f, 0f), Offset(size.width, 0f), 1.dp.toPx()) },
     ) {
-        NavigationBarItem(selected == RootTab.Home, { pick(RootTab.Home) }, icon = { Icon(LampIcon, null, modifier = Modifier.size(24.dp)) }, label = { Text(RootTab.Home.label, style = MaterialTheme.typography.labelSmall) }, colors = navItemColors())
-        NavigationBarItem(selected == RootTab.Plans, { pick(RootTab.Plans) }, icon = { Icon(Icons.Outlined.Layers, null, modifier = Modifier.size(24.dp)) }, label = { Text(RootTab.Plans.label, style = MaterialTheme.typography.labelSmall) }, colors = navItemColors())
-        NavigationBarItem(selected == RootTab.Materials, { pick(RootTab.Materials) }, icon = { Icon(Icons.Outlined.MenuBook, null, modifier = Modifier.size(24.dp)) }, label = { Text(RootTab.Materials.label, style = MaterialTheme.typography.labelSmall) }, colors = navItemColors())
-        NavigationBarItem(selected == RootTab.More, { pick(RootTab.More) }, icon = { Icon(Icons.Outlined.Apps, null, modifier = Modifier.size(24.dp)) }, label = { Text(RootTab.More.label, style = MaterialTheme.typography.labelSmall) }, colors = navItemColors())
+        NavigationBarItem(selected == RootTab.Home, { pick(RootTab.Home) }, icon = { Icon(Icons.Rounded.PlayCircle, null, modifier = Modifier.size(24.dp)) }, label = { Text(RootTab.Home.label, style = MaterialTheme.typography.labelSmall) }, colors = itemColors)
+        NavigationBarItem(selected == RootTab.Plans, { pick(RootTab.Plans) }, icon = { Icon(Icons.Rounded.Layers, null, modifier = Modifier.size(24.dp)) }, label = { Text(RootTab.Plans.label, style = MaterialTheme.typography.labelSmall) }, colors = itemColors)
+        NavigationBarItem(selected == RootTab.Materials, { pick(RootTab.Materials) }, icon = { Icon(Icons.Rounded.MenuBook, null, modifier = Modifier.size(24.dp)) }, label = { Text(RootTab.Materials.label, style = MaterialTheme.typography.labelSmall) }, colors = itemColors)
+        NavigationBarItem(selected == RootTab.More, { pick(RootTab.More) }, icon = { Icon(Icons.Rounded.Apps, null, modifier = Modifier.size(24.dp)) }, label = { Text(RootTab.More.label, style = MaterialTheme.typography.labelSmall) }, colors = itemColors)
     }
 }
-
-@Composable
-private fun navItemColors() = NavigationBarItemDefaults.colors(
-    indicatorColor = Color.Transparent,
-    selectedIconColor = GoldPrimary,
-    selectedTextColor = GoldPrimary,
-    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-)
 
 /** 云端模型统一等待态：只要有调用在进行就显示「AI 正在…」，让用户知道 App 没有卡死；点一下展开说明 */
 @Composable

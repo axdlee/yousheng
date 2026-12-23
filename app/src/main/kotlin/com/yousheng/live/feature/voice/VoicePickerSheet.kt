@@ -17,8 +17,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.RecordVoiceOver
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -148,7 +148,7 @@ fun VoicePickerSheet(
                     }
                 }
             }
-            if (entries.none { it.usable }) YsPrimaryButton("去克隆一个本地音色", icon = Icons.Outlined.RecordVoiceOver, onClick = onManage, modifier = Modifier.padding(top = 10.dp))
+            if (entries.none { it.usable }) YsPrimaryButton("去克隆一个本地音色", icon = Icons.Rounded.RecordVoiceOver, onClick = onManage, modifier = Modifier.padding(top = 10.dp))
         }
     }
 }
@@ -169,7 +169,7 @@ private fun PickRow(name: String, sub: String?, note: String?, selected: Boolean
             if (reason != null) Text(reason, style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.sp), color = cs.error, maxLines = 2)
         }
         Spacer(Modifier.width(8.dp))
-        if (selected) Icon(Icons.Outlined.Check, contentDescription = "已选", tint = cs.primary, modifier = Modifier.size(20.dp))
+        if (selected) Icon(Icons.Rounded.Check, contentDescription = "已选", tint = cs.primary, modifier = Modifier.size(20.dp))
     }
 }
 

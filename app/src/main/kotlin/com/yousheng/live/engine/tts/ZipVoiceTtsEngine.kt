@@ -155,6 +155,9 @@ class ZipVoiceTtsEngine(private val context: Context, private val numThreads: In
         const val MODEL_DIR = "zipvoice-distill-int8"
         const val VOICE_ID_PREFIX = "zv:"
         const val TEST_VOICE_ID_PREFIX = "zv:test-"
+        /** 默认隐藏的模型自带测试参考：news-female-2（语晴）噪声最重，2026-12-23 用户拍板隐藏语晴、保留晓岚、默认远山；音频文件保留供基准评测 */
+        internal val HIDDEN_TEST_STEMS = setOf("news-female-2")
+        internal fun includeTestStem(stem: String): Boolean = stem !in HIDDEN_TEST_STEMS
         const val SAMPLE_RATE = 24000
         const val DEFAULT_THREADS = 4
         /**
@@ -211,10 +214,10 @@ class ZipVoiceTtsEngine(private val context: Context, private val numThreads: In
                     val wav = line.substring(0, idx).trim()
                     val text = line.substring(idx + 1).trim()
                     val stem = wav.substringBeforeLast('.')
-                    if (text.isEmpty() || !File(dir, "test_wavs/" + wav).exists()) null
+                    if (!includeTestStem(stem) || text.isEmpty() || !File(dir, "test_wavs/" + wav).exists()) null
                     else TtsVoice(id = TEST_VOICE_ID_PREFIX + stem, speakerId = -1, displayName = "测试参考 " + stem, lang = "zh", ref = File(dir, "test_wavs/" + wav).absolutePath)
                 }
-            }
+            }.sortedBy { if (it.id == TEST_VOICE_ID_PREFIX + "leijun-1") 0 else 1 }.mapIndexed { i, v -> v.copy(speakerId = i) }
         }
 
         /** 参考文本：用户音色在 files/voices/<id>.txt；测试参考在模型包 test_wavs/prompt.txt */
