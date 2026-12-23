@@ -56,7 +56,8 @@ android {
   fun requireBundleDir() {
     if (!listOf("model.int8.onnx", "tokens.txt", "lexicon.txt").all { File(bundleDir, "models/suxin-light/$it").isFile } ||
       !File(bundleDir, "models/zipvoice-distill-int8/decoder.int8.onnx").isFile ||
-      !File(bundleDir, "models/sherpa-onnx-paraformer-zh-small-2024-03-09/model.int8.onnx").isFile
+      !File(bundleDir, "models/sherpa-onnx-paraformer-zh-small-2024-03-09/model.int8.onnx").isFile ||
+      !File(bundleDir, "models/dpdfnet2-48k/dpdfnet2_48khz_hr.onnx").isFile
     ) throw GradleException("app/bundled-models 缺少模型文件：先运行 scripts/bundle-models.sh（见 ADR 0016）")
   }
   if (bundleModelsProp == true) { requireBundleDir(); sourceSets.getByName("debug").assets.srcDir(bundleDir) }

@@ -221,20 +221,25 @@ class ZipVoiceTtsEngine(private val context: Context, private val numThreads: In
          * 导入参考音色：任意可解码音频 → 单声道 24 kHz PCM16，超过 [MAX_REF_SECONDS] 截断。
          * 参考文本必须与音频内容严格对应（ZipVoice 对齐敏感）。
          */
-        fun importVoice(context: Context, uri: Uri, displayName: String, referenceText: String): TtsVoice {
+        fun importVoice(context: Context, uri: Uri, displayName: String, referenceText: String, onNote: (String) -> Unit = {}): TtsVoice {
             val text = referenceText.trim()
             require(text.isNotEmpty()) { "参考文本不能为空" }
             require(!text.any { it in 'A'..'Z' || it in 'a'..'z' }) { "参考文本请用中文（并配中文语音）：当前模型对英文参考文本会失控" }
             val pcm = PcmDecoder.decode(context, uri, SAMPLE_RATE, MAX_REF_SECONDS) ?: throw TtsException("无法解码该音频（请选 wav / mp3 / m4a）")
-            return saveVoicePcm(context, pcm, displayName, text)
+            return saveVoicePcm(context, pcm, displayName, text, onNote)
         }
 
-        /** 已是 24 kHz 单声道 PCM16 的参考音频落盘（录音导入用） */
-        fun saveVoicePcm(context: Context, pcm: ShortArray, displayName: String, referenceText: String): TtsVoice {
+        /**
+         * 已是 24 kHz 单声道 PCM16 的参考音频落盘（录音导入用）。
+         * 落盘前先过 [refCheckAndDenoise]：削顶/爆裂的参考直接拒绝（抛 IllegalArgumentException，message 是给用户看的原因），
+         * 停顿底噪偏高的先降噪；[onNote] 收集「已降噪 / 偏短」这类说明，拼进成功提示。
+         */
+        fun saveVoicePcm(context: Context, pcm: ShortArray, displayName: String, referenceText: String, onNote: (String) -> Unit = {}): TtsVoice {
             val text = referenceText.trim()
             require(text.isNotEmpty()) { "参考文本不能为空" }
             require(pcm.size > SAMPLE_RATE / 2) { "参考音频太短（至少 0.5 秒）" }
             val pcmCapped = if (pcm.size > SAMPLE_RATE * MAX_REF_SECONDS) pcm.copyOf(SAMPLE_RATE * MAX_REF_SECONDS) else pcm
+            val kept = refCheckAndDenoise(context, pcmCapped, onNote)
             val name = displayName.trim().ifEmpty { "音色" }
             val stem = System.currentTimeMillis().toString(36) + "_" + name.map { if (it.isLetterOrDigit()) it else '_' }.joinToString("").take(16)
             val dir = voicesDir(context)
@@ -242,7 +247,7 @@ class ZipVoiceTtsEngine(private val context: Context, private val numThreads: In
             val exts = listOf("wav", "txt", "name")
             val staged = exts.map { File(dir, stem + "." + it + ".tmp") }
             try {
-                WavIo.write(staged[0], pcmCapped, SAMPLE_RATE)
+                WavIo.write(staged[0], kept, SAMPLE_RATE)
                 staged[1].writeText(text)
                 staged[2].writeText(name)
                 exts.forEachIndexed { i, ext -> if (!staged[i].renameTo(File(dir, stem + "." + ext))) error("音色文件改名失败：$ext") }
@@ -252,6 +257,31 @@ class ZipVoiceTtsEngine(private val context: Context, private val numThreads: In
                 throw e
             }
             return TtsVoice(id = VOICE_ID_PREFIX + stem, speakerId = -1, displayName = name, lang = "zh", ref = File(dir, stem + ".wav").absolutePath)
+        }
+
+        /**
+         * 导入体检 + 条件降噪（ADR 0024）。零样本克隆会把参考里的停顿底噪和削顶毛刺原样学走，事后在合成输出上救不回来：
+         * 削顶/爆裂直接拒绝；停顿底噪偏高才用 DPDFNet2 降噪一次，干净参考不经过任何模型。
+         */
+        private fun refCheckAndDenoise(context: Context, pcm: ShortArray, onNote: (String) -> Unit): ShortArray {
+            val before = RefAudioCheck.measure(pcm, SAMPLE_RATE)
+            val verdict = RefAudioCheck.judge(before)
+            Log.i(TAG, "参考体检 " + RefAudioCheck.describe(before))
+            verdict.rejectReason?.let { Log.w(TAG, "参考体检不通过：$it"); throw IllegalArgumentException(it) }
+            var out = pcm
+            if (verdict.shouldDenoise) {
+                val denoised = RefAudioDenoiser.denoise(context, pcm, SAMPLE_RATE)
+                if (denoised == null) {
+                    onNote("底噪偏高，但降噪模型不可用，已按原样导入")
+                } else {
+                    val after = RefAudioCheck.measure(denoised, SAMPLE_RATE)
+                    out = if (denoised.size > SAMPLE_RATE * MAX_REF_SECONDS) denoised.copyOf(SAMPLE_RATE * MAX_REF_SECONDS) else denoised
+                    Log.i(TAG, "参考降噪后 " + RefAudioCheck.describe(after))
+                    onNote("底噪偏高，已降噪：停顿底噪 " + "%.1f".format(before.pauseDb) + " → " + "%.1f".format(after.pauseDb) + " dB")
+                }
+            }
+            verdict.warnings.forEach(onNote)
+            return out
         }
 
         /** 参考文本可用：非空且不含英文字母（英文参考文本会让模型失控，2026-12-19 Mac 复现） */

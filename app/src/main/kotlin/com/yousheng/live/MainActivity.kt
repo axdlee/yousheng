@@ -155,6 +155,23 @@ class MainActivity : ComponentActivity() {
                 android.util.Log.i("YS/DEBUG", "脚本试听 " + voiceId + " → " + r.status + " " + r.message)
             }
         }
+        // 脚本导入参考音频：am start … --es debugImportVoice <设备上的绝对路径>|<参考文本>|<名字>，走与音色页「选音频导入」同一条链路
+        // （解码 → 体检 → 条件降噪 → 落盘），结果看 YS/DEBUG「脚本导入参考」
+        intent.getStringExtra("debugImportVoice")?.let { spec ->
+            intent.removeExtra("debugImportVoice")
+            val parts = spec.split('|')
+            lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                val r = runCatching {
+                    val f = java.io.File(parts[0].trim())
+                    require(f.isFile) { "文件不存在：" + parts[0] }
+                    val notes = ArrayList<String>()
+                    val v = com.yousheng.live.engine.tts.ZipVoiceTtsEngine.importVoice(
+                        applicationContext, android.net.Uri.fromFile(f), parts.getOrNull(2)?.trim() ?: "", parts.getOrNull(1)?.trim() ?: "") { notes += it }
+                    "OK " + v.id + "「" + v.displayName + "」" + (if (notes.isEmpty()) "" else "（" + notes.joinToString("；") + "）")
+                }
+                android.util.Log.i("YS/DEBUG", "脚本导入参考 " + parts[0].trim().substringAfterLast('/') + " → " + r.fold({ it }, { "FAIL " + (it.message ?: it.toString()) }))
+            }
+        }
         val cloudKey = intent.getStringExtra("cloudApiKey")?.trim()
         val llmKey = intent.getStringExtra("llmApiKey")?.trim()
         if (cloudKey == null && llmKey == null) return

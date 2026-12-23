@@ -16,6 +16,8 @@ object ModelStore {
     /** POC-08 候选（ADR 0005）：Paraformer 小模型 int8、X-ASR Zipformer 流式 int8（480 ms chunk，Transducer 支持热词）。 */
     const val PARAFORMER_DIR = "models/sherpa-onnx-paraformer-zh-small-2024-03-09"
     const val XASR_DIR = "models/sherpa-onnx-x-asr-480ms-streaming-zipformer-transducer-zh-en-int8-2026-06-05"
+    /** 参考音频降噪（ADR 0024）：DPDFNet2 48 kHz，导入克隆参考且停顿底噪偏高时才跑一次；release 随 APK 内置，debug 由 scripts/push-models.sh 推送 */
+    const val DPDFNET_DIR = "models/dpdfnet2-48k"
     /** POC-09 轻量本地 TTS 候选（ADR 0010 候选）：放在 models/poc09/ 下，声码器与模型目录同级。 */
     const val POC09_DIR = "models/poc09"
 
@@ -111,6 +113,10 @@ object ModelStore {
         val ruleFsts = if (model == Poc09Model.MATCHA) listOf("phone.fst", "date.fst", "number.fst").joinToString(",") { p(it) } else ""
         return OfflineTtsConfig(model = m, ruleFsts = ruleFsts, maxNumSentences = 1)
     }
+
+    /** DPDFNet2 48 kHz 模型文件；没装（或文件明显不完整）返回 null，调用方按原样导入 */
+    fun dpdfnetModel(context: Context): File? =
+        File(resolve(context, DPDFNET_DIR), "dpdfnet2_48khz_hr.onnx").takeIf { it.isFile && it.length() > 1_000_000L }
 
     fun senseVoiceConfig(context: Context, numThreads: Int): OfflineRecognizerConfig? {
         val d = senseVoiceDir(context)

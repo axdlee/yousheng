@@ -149,10 +149,13 @@ class VoiceProfileViewModel(private val db: YouShengDatabase, private val settin
         ZipVoiceProfiles.sync(AppGraph.appCtx, db.voiceProfileDao(), ZipVoiceTtsEngine.scanVoices(AppGraph.appCtx))
     }
 
+    /** 导入时体检 / 降噪的说明拼进成功提示（拒绝的原因走异常 message） */
+    private fun notesText(notes: List<String>) = if (notes.isEmpty()) "" else "（" + notes.joinToString("；") + "）"
+
     fun importVoice(uri: Uri, name: String, text: String) = viewModelScope.launch {
         cloneMsg.value = "导入中…"
         cloneMsg.value = withContext(Dispatchers.IO) {
-            runCatching { val v = ZipVoiceTtsEngine.importVoice(AppGraph.appCtx, uri, name, text); "已导入「" + v.displayName + "」，点「试听」听听像不像" }
+            runCatching { val notes = ArrayList<String>(); val v = ZipVoiceTtsEngine.importVoice(AppGraph.appCtx, uri, name, text) { notes += it }; "已导入「" + v.displayName + "」" + notesText(notes) + "，点「试听」听听像不像" }
                 .getOrElse { "导入失败：" + (it.message ?: it.toString()) }
         }
         refreshLocal()
@@ -192,7 +195,7 @@ class VoiceProfileViewModel(private val db: YouShengDatabase, private val settin
         if (cloudModel != null) { uploadClone(CloudTtsEngine.wavBytes(res.samples, res.sampleRate), "audio/wav", "ref.wav", name, text, cloudModel); return@launch }
         val pcm = PcmDecoder.resample(res.samples, res.sampleRate, ZipVoiceTtsEngine.SAMPLE_RATE)
         cloneMsg.value = withContext(Dispatchers.IO) {
-            runCatching { val v = ZipVoiceTtsEngine.saveVoicePcm(AppGraph.appCtx, pcm, name, text); "已导入「" + v.displayName + "」（录了 " + res.durationMs / 1000.0 + " 秒），点「试听」听听像不像" }
+            runCatching { val notes = ArrayList<String>(); val v = ZipVoiceTtsEngine.saveVoicePcm(AppGraph.appCtx, pcm, name, text) { notes += it }; "已导入「" + v.displayName + "」（录了 " + res.durationMs / 1000.0 + " 秒）" + notesText(notes) + "，点「试听」听听像不像" }
                 .getOrElse { "导入失败：" + (it.message ?: it.toString()) }
         }
         refreshLocal()

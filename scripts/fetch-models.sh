@@ -44,3 +44,14 @@ if [ ! -f "$ZV/vocos_24khz.onnx" ] || [ ! -f "$ZV/decoder.int8.onnx" ]; then
   (cd "$ZV" && shasum -a 256 *.onnx lexicon.txt tokens.txt > ../../SHA256SUMS.zipvoice && cat ../../SHA256SUMS.zipvoice)
 fi
 du -sh "$ZV"
+
+# ---- 参考音频降噪（ADR 0024）：DPDFNet2 48 kHz，导入克隆参考且停顿底噪偏高时跑一次（10.6 MB，Apache-2.0，sherpa-onnx 官方发布）----
+DN=../dpdfnet2-48k
+mkdir -p "$DN"
+fetch https://github.com/k2-fsa/sherpa-onnx/releases/download/speech-enhancement-models/dpdfnet2_48khz_hr.onnx "$DN/dpdfnet2_48khz_hr.onnx"
+if [ -f ../SHA256SUMS.dpdfnet ]; then
+  (cd "$DN" && shasum -a 256 -c ../SHA256SUMS.dpdfnet) || { echo "sha256 与 models/SHA256SUMS.dpdfnet 不一致：确认来源无误后删除该文件重新生成" >&2; exit 1; }
+else
+  (cd "$DN" && shasum -a 256 dpdfnet2_48khz_hr.onnx > ../SHA256SUMS.dpdfnet && cat ../SHA256SUMS.dpdfnet)
+fi
+du -sh "$DN"

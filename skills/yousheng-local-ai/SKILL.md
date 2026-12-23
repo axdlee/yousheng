@@ -207,3 +207,14 @@ ddescription: 有声小筑端侧 AI 的选型结论与实测数据：TTS 云端 
 - 落库的播放/调用时间戳仍是墙上钟，但读的地方要 @coerceAtLeast(0L)@（冷却、「N 天内播过」、历史时长），启动清理以最近一条播放事件为基准而不是当前时间。
 - @AiCallLog.at@ 记完成时刻（不是请求开始时刻），否则跨零点的大稿算进昨天。
 - 「今日已用 token」「今日主题日期」用 @core/data/DayFlow.dayStartFlow()@：页面停过午夜会刷新；以前只发一次。
+
+## 参考音频导入体检与条件降噪（2026-12-23，ADR 0024）
+
+- 文件导入与录音导入都汇到 `ZipVoiceTtsEngine.saveVoicePcm`，体检在落盘前：`RefAudioCheck.measure/judge`（20 ms 帧；停顿底噪 = 比中位电平低 15 dB 以上帧的中位数；大跳变 = 相邻样本差 > 0.3 的次数/秒，按原始电平不归一）。
+- 判定：大跳变 > 40 次/秒拒绝（削顶/爆裂，降噪救不了，文案要求离远一点或调低增益重录）；停顿底噪 > −55 dB 落盘前降噪一次；< 3 秒只提醒；拒绝优先。阈值标定数据见 ADR 0024。
+- 降噪：`RefAudioDenoiser` = sherpa-onnx `OfflineSpeechDenoiser` + DPDFNet2 48 kHz（`models/dpdfnet2-48k`，10.6 MB，随 release 内置），不限幅（E3：不限幅的输出端停顿底噪 −61.9 dB / 爆裂 3.8 次/秒 / 声纹 0.736，优于限幅 6 dB 与不降噪）；输出是 48 kHz，要 `PcmDecoder.resample` 回 24 kHz；模型缺失或异常 → 原样导入并在界面提示。
+- 阈值的来路：削顶比例、平台段长度在真实文件上分不开（有损解码已把削顶抹平），别再试；只有「原始电平的大跳变密度」能分开削顶参考（84 次/秒）与真人录音（13–21），按峰值归一后就分不开了。
+- 合成输出后降噪不要做（E2 会把语音当噪声吃掉）；按住说话前置降噪、VAD 裁剪暂不做，等真机出问题。
+- 模拟器实测：leijun-1 停顿 −45.0 → −51.7 dB（6.1 秒参考耗时 1.24 秒），设备降噪输出与 Mac 端同模型输出相关 0.9999996；A/B 合成声纹相似度 0.697 vs 0.761（不伤音色），输出停顿底噪 −58.0 vs −59.7 dB。单次对比的噪声底很大（同配置两次生成的相似度差 0.05–0.2、输出停顿底噪随文本能差 50 dB），别拿一次结果下结论。
+- 脚本验证：debug 包 `am start --es debugImportVoice '<设备路径>|<参考文本>|<名字>'`（adb shell 外层要加引号，否则 | 被当管道）；外部目录 `files/models/` 不存在时 `adb push 目录 目标/` 会把文件直接放进目标而不建子目录，先 mkdir。
+- 接口坑：sherpa-onnx Python 的 `SpeakerEmbeddingExtractor` 没有 `destroy_stream`；kotlin.random.Random 没有 `nextGaussian`（单测用 Box–Muller）。

@@ -45,6 +45,13 @@ if [ -d "$SX" ]; then
 else
   echo "缺少 $SX（可选：本地兜底引擎 Suxin-Light）"
 fi
+# 参考音频降噪（ADR 0024，可选）：导入克隆参考且底噪偏高时用
+DN="models/dpdfnet2-48k"
+if [ -d "$DN" ]; then
+  $ADB push "$DN" "$DEST/"
+else
+  echo "缺少 $DN（可选：参考音频降噪，先跑 scripts/fetch-models.sh）"
+fi
 $ADB shell "chmod -R a+rX $DEST"
 $ADB shell "du -sh $DEST/*; ls -ld $DEST/*"
 echo "完成。打开 App「更多 → 语音 / 浮窗」应显示本地模型状态（ZipVoice-Distill / Suxin-Light）；debug 包「更多 → 阶段 00 探针」设备页显示 Paraformer、X-ASR、POC-09 候选状态。"
