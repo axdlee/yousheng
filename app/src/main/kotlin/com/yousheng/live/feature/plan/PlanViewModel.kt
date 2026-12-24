@@ -204,12 +204,21 @@ class PlanViewModel(private val repo: PlanRepository, private val settings: Sett
         }
     }
 
-    fun duplicate(id: String) { viewModelScope.launch { repo.duplicate(id) } }
+    /** 复制 / 删除都要有回执：此前点了没有任何提示，用户不知道有没有成功（v0.4.4） */
+    fun duplicate(id: String) = viewModelScope.launch {
+        val name = repo.plan(id)?.name
+        val nid = repo.duplicate(id)
+        if (nid != null && name != null) toast.emit("已复制为「" + name + "（副本）」") else toast.emit("复制失败：方案不存在")
+    }
 
     fun delete(id: String) {
         viewModelScope.launch {
             val p = repo.plan(id) ?: return@launch
-            try { repo.delete(p); refreshStock(); if (com.yousheng.live.core.data.AppGraph.settings.settings.first().lastPlanId == id) com.yousheng.live.core.data.AppGraph.settings.setPlan("") } catch (e: Exception) { _editor.value = _editor.value.copy(message = e.message) }
+            try {
+                repo.delete(p); refreshStock()
+                if (com.yousheng.live.core.data.AppGraph.settings.settings.first().lastPlanId == id) com.yousheng.live.core.data.AppGraph.settings.setPlan("")
+                toast.emit("已删除方案「" + p.name + "」")
+            } catch (e: Exception) { _editor.value = _editor.value.copy(message = e.message) }
         }
     }
 

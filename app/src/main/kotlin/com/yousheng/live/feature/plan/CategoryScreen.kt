@@ -34,8 +34,11 @@ import com.yousheng.live.feature.plan.TextAction
 import com.yousheng.live.core.model.Category
 import com.yousheng.live.engine.ai.AiMissingPrompt
 import com.yousheng.live.feature.playback.PlaybackLink
+import com.yousheng.live.ui.components.YsBannerTone
 import com.yousheng.live.ui.components.YsCard
+import com.yousheng.live.ui.components.YsConfirmDialog
 import com.yousheng.live.ui.components.YsEmptyGuide
+import com.yousheng.live.ui.components.YsInlineBanner
 import com.yousheng.live.ui.components.YsField
 import com.yousheng.live.ui.components.YsHelpTip
 import com.yousheng.live.ui.components.YsPrimaryButton
@@ -74,18 +77,35 @@ fun CategoryListScreen(
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(Unit) { vm.message.collect { snackbar.showSnackbar(it) } }
     // 预合成「完成」回执走 MainActivity 根级 snackbar，页面不再重复提示
+    // 页面说明改为标题旁「?」（与全 App 口径一致，v0.4.4）：此前首屏先占一整段说明，列表被压到下半屏
     YsScaffold(title = "栏目管理", onBack = onBack, snackbarHost = { SnackbarHost(snackbar) }, actions = {
+        YsHelpTip("每个栏目可以定内容目的、长度、语气、语速、音色、音乐、原创比例、重复冷却、事实规则、禁止内容和示例；AI 写稿与选底乐会按这些来。留空的项沿用引擎按栏目类型的默认值。任何栏目都能删：它下面的素材进回收站，节目方案里引用它的段一并去掉。")
         TextAction("AI 建议", onClick = { vm.suggest() })
         TextAction("新建", onClick = { onEdit(null) })
     }) { padding ->
         YsScrollColumn(padding) {
-            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                Text("每个栏目可以定内容目的、长度、语气、语速、音色、音乐、原创比例、重复冷却、事实规则、禁止内容和示例；AI 写稿与选底乐会按这些来。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-                YsHelpTip("留空的项沿用引擎按栏目类型的默认值。任何栏目都能删：它下面的素材进回收站，节目方案里引用它的段一并去掉。")
+            // AI 建议的等待提示与结果卡放在列表之前（v0.4.4）：此前挂在页面最底部，列表一长用户以为「AI 建议」没反应
+            if (suggesting) Text("AI 正在按主播档案与现有栏目想新点子…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (suggestions.isNotEmpty()) {
+                YsCard {
+                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        Text("AI 建议的新栏目", style = com.yousheng.live.ui.components.YsCardTitleStyle(), modifier = Modifier.weight(1f))
+                        TextAction("收起", onClick = { vm.dismissSuggestions() })
+                    }
+                    suggestions.forEach { d ->
+                        androidx.compose.material3.HorizontalDivider(color = com.yousheng.live.ui.components.LineSubtle)
+                        Text(d.name + (if (d.style.isNotBlank()) "  ·  " + d.style else ""), style = MaterialTheme.typography.titleSmall, color = GoldPrimary, modifier = Modifier.padding(top = 10.dp))
+                        Text(d.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
+                        Row { TextAction("加入栏目", onClick = { vm.addSuggestion(d) }) }
+                    }
+                }
             }
             YsCard {
                 YsField(value = query, onValueChange = { query = it }, placeholder = "搜索栏目")
-                categories.filter { query.isBlank() || it.name.contains(query, true) }.forEachIndexed { i, c ->
+                val shown = categories.filter { query.isBlank() || it.name.contains(query, true) }
+                // 搜索无结果要说清楚，不能只剩一个空卡（v0.4.4）
+                if (shown.isEmpty() && categories.isNotEmpty()) Text("没有名字含「" + query + "」的栏目。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 12.dp))
+                shown.forEachIndexed { i, c ->
                     if (i > 0) androidx.compose.material3.HorizontalDivider(color = com.yousheng.live.ui.components.LineSubtle)
                     YsRow(
                         title = c.name,
@@ -111,21 +131,6 @@ fun CategoryListScreen(
                 primary = "新建栏目" to { onEdit(null) },
                 secondary = "放入示例栏目" to { vm.importSample() },
             )
-            if (suggesting) Text("AI 正在按主播档案与现有栏目想新点子…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (suggestions.isNotEmpty()) {
-                YsCard {
-                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                        Text("AI 建议的新栏目", style = com.yousheng.live.ui.components.YsCardTitleStyle(), modifier = Modifier.weight(1f))
-                        TextAction("收起", onClick = { vm.dismissSuggestions() })
-                    }
-                    suggestions.forEach { d ->
-                        androidx.compose.material3.HorizontalDivider(color = com.yousheng.live.ui.components.LineSubtle)
-                        Text(d.name + (if (d.style.isNotBlank()) "  ·  " + d.style else ""), style = MaterialTheme.typography.titleSmall, color = GoldPrimary, modifier = Modifier.padding(top = 10.dp))
-                        Text(d.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
-                        Row { TextAction("加入栏目", onClick = { vm.addSuggestion(d) }) }
-                    }
-                }
-            }
             YsPrimaryButton("新建栏目", { onEdit(null) }, icon = Icons.Rounded.Add)
             deleteTarget?.let { c ->
                 androidx.compose.material3.AlertDialog(
@@ -176,10 +181,17 @@ fun CategoryEditScreen(
     var loaded by remember { mutableStateOf(false) }
     var initial by remember { mutableStateOf(vm.initialForm(categoryId)) }
     var confirmBack by rememberSaveable { mutableStateOf(false) }
+    var confirmDelete by rememberSaveable { mutableStateOf(false) }
     // 只有加载完以后才把修改写回缓存：首次进入时空白初值若先写进缓存，load() 会直接命中缓存、永远读不到库里的栏目
     LaunchedEffect(form, loaded) { if (loaded) vm.rememberForm(categoryId, form) }
     // 13 个字段的表单：改过没保存就返回（顶栏箭头、系统返回键、返回手势）都要确认（第六轮审计）
     val dirty = loaded && initial != null && form != initial
+    // 本地校验（v0.4.4）：栏目名 1 个字 / 默认长度不是「下限-上限」就在字段旁说清楚并禁用保存，不再靠用户猜
+    val rules = CategoryFormRules.validate(form.name, form.defaultLength)
+    val nameError = rules.nameError
+    val nameHint = rules.nameHint
+    val lengthError = rules.lengthError
+    val canSave = form.name.isNotBlank() && rules.canSave
     BackHandler(enabled = dirty) { confirmBack = true }
     val busy by vm.busy.collectAsState()
     val aiOk by vm.aiConfigured.collectAsState()
@@ -194,12 +206,30 @@ fun CategoryEditScreen(
             dismissButton = { TextAction("继续编辑", { confirmBack = false }) },
         )
     }
-    YsScaffold(title = if (categoryId == null) "新建栏目" else "编辑栏目", onBack = { if (dirty) confirmBack = true else onBack() }, snackbarHost = { SnackbarHost(snackbar) }) { padding ->
+    // 删除是级联的（素材进回收站、方案去段），此前点「删除」直接执行；现在先确认，文案与列表页一致（v0.4.4）
+    if (confirmDelete && categoryId != null) {
+        YsConfirmDialog(
+            title = "删除栏目「" + form.name + "」？",
+            text = "这个栏目下的素材会进回收站，节目方案里引用它的段会一并去掉（段删光的方案跟着删）。内置栏目删了也能用「放入示例栏目」找回。",
+            onConfirm = { confirmDelete = false; vm.delete(categoryId, onBack) }, onDismiss = { confirmDelete = false },
+        )
+    }
+    // 顶栏加「保存」（与素材 / 方案编辑器一致）：13 个字段的表单此前只能滚到最底才能保存（v0.4.4）
+    YsScaffold(
+        title = if (categoryId == null) "新建栏目" else "编辑栏目",
+        onBack = { if (dirty) confirmBack = true else onBack() },
+        snackbarHost = { SnackbarHost(snackbar) },
+        actions = { TextAction("保存", { vm.save(form, onBack) }, enabled = !busy && canSave && dirty) },
+    ) { padding ->
         YsScrollColumn(padding) {
             if (!loaded) return@YsScrollColumn
             YsCard {
                 Text("基础", style = com.yousheng.live.ui.components.YsCardTitleStyle())
-                InField("栏目名（2–6 字）") { YsField(form.name, { form = form.copy(name = it) }, "如 手作常识") }
+                InField("栏目名（2–6 字）") {
+                    YsField(form.name, { form = form.copy(name = it) }, "如 手作常识")
+                    if (nameError != null) YsInlineBanner(nameError, YsBannerTone.Error)
+                    else if (nameHint != null) YsInlineBanner(nameHint, YsBannerTone.Info)
+                }
                 InField("一句话说明") { YsField(form.description, { form = form.copy(description = it) }, "这个栏目讲什么、给谁听", maxLines = 2) }
                 InField("重复冷却（天）") {
                     YsField(form.cooldownDays, { form = form.copy(cooldownDays = it.filter { c -> c.isDigit() }) }, "7", keyboardType = KeyboardType.Number)
@@ -215,7 +245,10 @@ fun CategoryEditScreen(
                     YsSecondaryButton(if (busy) "AI 补全中…" else "AI 补全规则", enabled = !busy && form.name.isNotBlank(), icon = Icons.Rounded.AutoAwesome, onClick = { vm.aiFill(form) { form = it } })
                 }
                 InField("内容目的") { YsField(form.purpose, { form = form.copy(purpose = it) }, "如 让观众学会一个打磨小常识", maxLines = 2) }
-                InField("默认长度（字，区间）") { YsField(form.defaultLength, { form = form.copy(defaultLength = it) }, "如 500-900") }
+                InField("默认长度（字，区间）") {
+                    YsField(form.defaultLength, { form = form.copy(defaultLength = it) }, "如 500-900")
+                    lengthError?.let { YsInlineBanner(it, YsBannerTone.Error) }
+                }
                 InField("语气") { YsField(form.tone, { form = form.copy(tone = it) }, "如 温和、像老朋友聊天", maxLines = 2) }
                 InField("语速") { YsField(form.pace, { form = form.copy(pace = it) }, "如 慢 / 中速 / 稍快") }
                 InField("音色") { YsField(form.voiceHint, { form = form.copy(voiceHint = it) }, "如 女声、偏暖", maxLines = 2) }
@@ -227,9 +260,9 @@ fun CategoryEditScreen(
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                 if (categoryId != null && !form.builtin) {
-                    YsSecondaryButton("删除", enabled = !busy, onClick = { vm.delete(categoryId, onBack) }, modifier = Modifier.weight(1f), fill = true)
+                    YsSecondaryButton("删除", enabled = !busy, onClick = { confirmDelete = true }, modifier = Modifier.weight(1f), fill = true)
                 }
-                YsPrimaryButton("保存", enabled = !busy && form.name.isNotBlank(), onClick = { vm.save(form, onBack) }, modifier = Modifier.weight(2f))
+                YsPrimaryButton("保存", enabled = !busy && canSave, onClick = { vm.save(form, onBack) }, modifier = Modifier.weight(2f))
             }
         }
     }

@@ -49,8 +49,8 @@ private val ORIGIN_PICK = listOf(MaterialOrigin.USER to "我的", MaterialOrigin
 
 /** F-10 素材编辑：单张长表单卡——原文与 TTS 文本分开、栏目、标签、来源、情绪/语气、音色/音乐提示。 */
 @Composable
-fun MaterialEditorScreen(materialId: String?, onBack: () -> Unit, vm: MaterialViewModel = viewModel(factory = MaterialViewModel.factory())) {
-    LaunchedEffect(materialId) { vm.openEditor(materialId) }
+fun MaterialEditorScreen(materialId: String?, onBack: () -> Unit, defaultCategoryId: String? = null, vm: MaterialViewModel = viewModel(factory = MaterialViewModel.factory())) {
+    LaunchedEffect(materialId) { vm.openEditor(materialId, defaultCategoryId) }
     val st by vm.editor.collectAsState()
     // VM 的提示走顶栏下的 snackbar：表单很长，放在页尾的消息用户看不到
     val snackbar = remember { SnackbarHostState() }

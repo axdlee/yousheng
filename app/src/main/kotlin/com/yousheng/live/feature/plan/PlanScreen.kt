@@ -40,6 +40,7 @@ import com.yousheng.live.ui.components.YsHelpTip
 import com.yousheng.live.ui.components.YsIconButton
 import com.yousheng.live.ui.components.YsPrimaryButton
 import com.yousheng.live.ui.components.YsScaffold
+import com.yousheng.live.ui.components.YsRow
 import com.yousheng.live.ui.components.YsEmptyGuide
 import com.yousheng.live.ui.components.YsScrollColumn
 import com.yousheng.live.ui.components.YsSecondaryButton
@@ -111,8 +112,12 @@ fun PlanScreen(vm: PlanViewModel = viewModel(factory = PlanViewModel.factory()),
                     val meta = if (row.plan.updatedAt <= 0) "" else if (row.plan.updatedAt < 1_701_000_000_000L) "内置方案 · 版本 " + row.plan.revision else "版本 " + row.plan.revision + " · " + java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.CHINA).format(Date(row.plan.updatedAt))
                     if (meta.isNotEmpty()) Text(meta, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     // 窄屏放不下两个就上下叠放，不让「使用并播放」省略成「使用并…」
+                    // 当前方案：按钮直说「正在使用」并禁用（此前是一颗没有解释的灰「使用并播放」）
                     com.yousheng.live.ui.components.YsButtonRow(
-                        left = { m -> YsSecondaryButton(if (idle) "使用并播放" else "当前条结束后切换", { vm.usePlan(context, row.plan.id) }, enabled = !current, icon = Icons.Rounded.PlayArrow, modifier = m, fill = true) },
+                        left = { m ->
+                            val label = when { current -> if (playback.phase == SessionState.PLAYING) "正在播放这份方案" else "正在使用（已暂停）"; idle -> "使用并播放"; else -> "当前条结束后切换" }
+                            YsSecondaryButton(label, { vm.usePlan(context, row.plan.id) }, enabled = !current, icon = Icons.Rounded.PlayArrow, modifier = m, fill = true)
+                        },
                         right = { m -> YsSecondaryButton("编辑", { onEdit(row.plan.id) }, icon = Icons.Rounded.Edit, modifier = m, fill = true) },
                     )
                 }
@@ -137,8 +142,24 @@ private fun ComposeCard(vm: PlanViewModel, categoryNames: Map<String, String>) {
     val draft by vm.planDraft.collectAsState()
     val composing by vm.composing.collectAsState()
     val context = LocalContext.current
+    // 默认折叠成一行：这张卡常驻时占了首屏三分之一，方案列表被挤到下面；有草案 / 正在编排时自动展开（v0.4.4）
+    var expanded by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    if (!expanded && draft == null && !composing) {
+        YsCard {
+            YsRow(
+                title = "一句话创建节目", icon = Icons.Rounded.AutoAwesome,
+                subtitle = "说一句今天想怎么听，AI 用已有栏目排一张方案",
+                onClick = { expanded = true },
+                help = "比如「今天想轻松一点，多讲点故事」。模型只用已有栏目排；满意就「保存并播放」，不满意直接丢弃。",
+            )
+        }
+        return
+    }
     YsCard {
-        Text("一句话创建节目", style = YsCardTitleStyle())
+        androidx.compose.foundation.layout.Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("一句话创建节目", style = YsCardTitleStyle(), modifier = Modifier.weight(1f))
+            if (draft == null && !composing) TextAction("收起", { expanded = false })
+        }
         Text("说一句今天想怎么听，比如「今天想轻松一点，多讲点故事」。模型只用已有栏目排一张方案；满意就「保存并播放」，不满意直接丢弃。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         YsField(value = sentence, onValueChange = { sentence = it }, placeholder = "今天想轻松一点，多讲点故事", enabled = draft == null && !composing, singleLine = false, maxLines = 2)
         if (draft == null) {

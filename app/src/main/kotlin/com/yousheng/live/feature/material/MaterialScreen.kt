@@ -24,15 +24,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.LibraryAdd
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.Difference
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -67,6 +66,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -120,12 +120,14 @@ private val ORIGIN_LABELS = listOf(MaterialOrigin.CURATED to "精选", MaterialO
 
 /** F-10 素材库页（根页）：品牌页头 + 四格工具（导入/导出/去重/回收站）+ 筛选卡 + 栏目胶囊 + 素材卡列表；多选时批量栏挂在底栏之上。 */
 @Composable
-fun MaterialScreen(vm: MaterialViewModel = viewModel(factory = MaterialViewModel.factory()), onEdit: (String?) -> Unit, autoImportPath: String? = null, onOpenStudio: () -> Unit = {}, onOpenCategories: () -> Unit = {}, initialCategory: String? = null, bottomBar: @Composable () -> Unit = {}) {
+fun MaterialScreen(vm: MaterialViewModel = viewModel(factory = MaterialViewModel.factory()), onEdit: (id: String?, defaultCategoryId: String?) -> Unit, autoImportPath: String? = null, onOpenStudio: () -> Unit = {}, onOpenCategories: () -> Unit = {}, initialCategory: String? = null, bottomBar: @Composable () -> Unit = {}) {
     val state by vm.list.collectAsState()
     val f by vm.filterState.collectAsState()
     val sel by vm.selection.collectAsState()
     // 多选态下系统返回先退出多选，不直接离开素材库（第二十轮）
     BackHandler(enabled = sel.isNotEmpty()) { vm.selection.value = emptySet() }
+    // 回收站是个「视图」，系统返回先回到素材库，不直接离开页面（v0.4.4：此前进回收站后只能再点一次格子才能出去）
+    BackHandler(enabled = sel.isEmpty() && f.trash) { vm.setFilter { it.copy(trash = false) } }
     val importRows by vm.importRows.collectAsState()
     val all by vm.allLive.collectAsState(initial = emptyList())
     val scope = rememberCoroutineScope()
@@ -219,7 +221,9 @@ fun MaterialScreen(vm: MaterialViewModel = viewModel(factory = MaterialViewModel
         },
         showTopBar = false,
         snackbarHost = { SnackbarHost(snackbar) },
-        floatingActionButton = { if (!f.trash) YsFab("新建素材", Icons.Rounded.Add) { onEdit(null) } },
+        // 新建素材默认带当前筛选的栏目（只选了一个栏目时；B1）：此前一律落「未分类」，用户得在编辑页再改一次
+        // 多选态不画新建钮：批栏已是焦点，宽胶囊只会盖住卡片右下的合成 / 更多按钮（v0.4.4 实测）
+        floatingActionButton = { if (!f.trash && sel.isEmpty()) YsFab("新建素材", Icons.Rounded.Add) { onEdit(null, f.categoryId ?: f.categoryIds.singleOrNull()) } },
     ) { padding ->
         LazyColumn(
             Modifier.fillMaxSize(),
@@ -229,7 +233,8 @@ fun MaterialScreen(vm: MaterialViewModel = viewModel(factory = MaterialViewModel
             item {
                 YsBrandHeader(heading, greet, actions = {
                     if (sel.isNotEmpty()) TextAction("全选", { vm.selectAllVisible() })
-                    TextAction("栏目", onClick = onOpenCategories)
+                    if (f.trash) TextAction("返回素材库", { vm.setFilter { it.copy(trash = false) } })
+                    else TextAction("栏目", onClick = onOpenCategories)
                 })
             }
             item {
@@ -242,8 +247,9 @@ fun MaterialScreen(vm: MaterialViewModel = viewModel(factory = MaterialViewModel
                             DropdownMenuItem(text = { Text("导出 CSV" + if (sel.isNotEmpty()) "（已选 " + sel.size + " 条）" else "（当前列表）") }, onClick = { exportItems = exportScope(); menuOpen = false; exportCsv.launch("yousheng-materials.csv") })
                         }
                     }
-                    ToolTile("去重", Icons.Rounded.Difference, Modifier.weight(1f)) { scope.launch { dedupeGroups = vm.nearDuplicateGroups() } }
-                    ToolTile("回收站", Icons.Rounded.Delete, Modifier.weight(1f)) { vm.setFilter { it.copy(trash = !it.trash) }; vm.clearSelection() }
+                    ToolTile("去重", Icons.Rounded.ContentCopy, Modifier.weight(1f)) { scope.launch { dedupeGroups = vm.nearDuplicateGroups() } }
+                    // 回收站是开关：进去后格子高亮，再点一次或系统返回都回素材库（原图标 Difference 看着像「新增文件」）
+                    ToolTile("回收站", Icons.Rounded.Delete, Modifier.weight(1f), selected = f.trash) { vm.setFilter { it.copy(trash = !it.trash) }; vm.clearSelection() }
                 }
             }
             if (!f.trash) {
@@ -337,7 +343,7 @@ fun MaterialScreen(vm: MaterialViewModel = viewModel(factory = MaterialViewModel
                     MaterialRow(
                         m = m, categoryName = state.categories[m.categoryId] ?: m.categoryId, blocked = m.id in state.blocked,
                         selected = m.id in sel, selectionMode = sel.isNotEmpty(), audioReady = m.id in audioIds,
-                        onClick = { if (sel.isNotEmpty()) vm.toggleSelect(m.id) else onEdit(m.id) },
+                        onClick = { if (sel.isNotEmpty()) vm.toggleSelect(m.id) else onEdit(m.id, m.categoryId) },
                         onToggleSelect = { vm.toggleSelect(m.id) },
                         onPreview = { vm.preview(m) },
                         onPlay = { vm.play(listOf(m.id)) },
@@ -442,10 +448,14 @@ private fun ToolGrid(content: @Composable FlowRowScope.() -> Unit) {
 
 /** 设计稿 .tools 四格：金图标 + 12sp 文字的小卡。 */
 @Composable
-private fun ToolTile(label: String, icon: ImageVector, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    YsCard(modifier = modifier.clickableNoRipple(onClick), contentPadding = 10.dp) {
+private fun ToolTile(label: String, icon: ImageVector, modifier: Modifier = Modifier, selected: Boolean = false, onClick: () -> Unit) {
+    // 选中态（回收站开着）：金色薄雾盖在卡片上 + 文字变金，与胶囊选中同一套语言
+    YsCard(
+        modifier = modifier.clickableNoRipple(onClick).then(if (selected) Modifier.drawWithContent { drawContent(); drawRect(GoldPrimary.copy(alpha = 0.14f)) } else Modifier),
+        contentPadding = 10.dp,
+    ) {
         Icon(icon, contentDescription = label, tint = GoldPrimary, modifier = Modifier.size(22.dp).align(Alignment.CenterHorizontally))
-        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.align(Alignment.CenterHorizontally))
+        Text(label, style = MaterialTheme.typography.labelSmall, color = if (selected) GoldPrimary else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.align(Alignment.CenterHorizontally))
     }
 }
 
@@ -541,17 +551,23 @@ private fun MaterialRow(
         if (selectionMode) Checkbox(checked = selected, onCheckedChange = { onToggleSelect() }, modifier = Modifier.semantics { contentDescription = "选中：" + m.title })
         Column(Modifier.weight(1f)) {
             Text(m.title, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            // 元信息：「已驳回」「已屏蔽」标红
-            val parts = buildList {
-                add(categoryName to false)
-                if (m.tagList.isNotEmpty()) add(m.tagList.take(3).joinToString(" ") { "#" + it } to false)
-                if (m.origin != MaterialOrigin.CURATED) add((ORIGIN_LABELS.firstOrNull { it.first == m.origin }?.second ?: "") to false)
-                if (m.reviewStatus != ReviewStatus.APPROVED) add((if (m.reviewStatus == ReviewStatus.REJECTED) "已驳回" else "未审核") to (m.reviewStatus == ReviewStatus.REJECTED))
-                if (m.playCount > 0) add("播过 " + m.playCount + " 次" to false)
-                if (blocked) add("已屏蔽" to true)
+            // 元信息：红 = 已驳回 / 已屏蔽，金 = 语音状态（待讲解的简注 / 已合成 / 未合成，此前从卡片上看不出哪些能直接播）
+            val parts: List<Pair<String, Int>> = buildList {
+                add(categoryName to 0)
+                if (m.tagList.isNotEmpty()) add(m.tagList.take(3).joinToString(" ") { "#" + it } to 0)
+                if (m.origin != MaterialOrigin.CURATED) add((ORIGIN_LABELS.firstOrNull { it.first == m.origin }?.second ?: "") to 0)
+                if (m.reviewStatus != ReviewStatus.APPROVED) add((if (m.reviewStatus == ReviewStatus.REJECTED) "已驳回" else "未审核") to (if (m.reviewStatus == ReviewStatus.REJECTED) 1 else 0))
+                if (m.playCount > 0) add(("播过 " + m.playCount + " 次") to 0)
+                if (!trash) add((if (ContentSpec.isSketch(m)) "待讲解" else if (audioReady) "语音已合成" else "未合成语音") to (if (ContentSpec.isSketch(m) || audioReady) 2 else 0))
+                if (blocked) add("已屏蔽" to 1)
             }.filter { it.first.isNotEmpty() }
             Text(
-                buildAnnotatedString { parts.forEachIndexed { i, (t, red) -> if (i > 0) append(" · "); withStyle(SpanStyle(color = if (red) Danger else muted)) { append(t) } } },
+                buildAnnotatedString {
+                    parts.forEachIndexed { i, (t, kind) ->
+                        if (i > 0) append(" · ")
+                        withStyle(SpanStyle(color = when (kind) { 1 -> Danger; 2 -> GoldPrimary; else -> muted })) { append(t) }
+                    }
+                },
                 style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
             // 设计稿 .mat .speech：正文色（非弱化色），两行截断
@@ -559,6 +575,7 @@ private fun MaterialRow(
         }
     }
     Spacer(Modifier.height(4.dp))
+    // 工具行只放日常动作（收藏 / 必播 / 播放 / 合成），屏蔽与删除收进「更多」：此前图标钮 + 「屏蔽」文字钮 + 红垃圾桶三种风格挤在一行，误触多（v0.4.4）
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
         if (!trash) {
             YsIconButton(if (m.favorite) Icons.Rounded.Star else Icons.Rounded.StarBorder, contentDescription = if (m.favorite) "取消收藏" else "收藏", onClick = onFav, tint = if (m.favorite) GoldPrimary else muted)
@@ -567,23 +584,39 @@ private fun MaterialRow(
             // 单条合成：有缓存 = 重新合成（灰），没有 = 合成（金）
             YsIconButton(Icons.Rounded.PlayCircle, contentDescription = "播放", onClick = onPlay, tint = GoldPrimary)
             YsIconButton(Icons.Rounded.GraphicEq, contentDescription = if (audioReady) "重新合成语音" else "合成语音", onClick = onSynth, tint = if (audioReady) muted else GoldPrimary)
+            MoreMenu(m.id, listOf("屏蔽…" to onBlock, "移入回收站" to onDelete), dangerLast = true)
         } else {
             if (blocked) TextAction("解除屏蔽", onUnblock)
             TextAction("恢复", onRestore)
+            MoreMenu(m.id, listOf("彻底删除" to onDelete), dangerLast = true)
         }
-        if (!trash) TextAction("屏蔽", onBlock)
-        YsIconButton(Icons.Rounded.Delete, contentDescription = if (trash) "彻底删除" else "移入回收站", onClick = onDelete, tint = Danger)
+    }
+}
+
+/** 卡片「更多」菜单：低频 / 不可逆动作收在这里，最后一项红色 */
+@Composable
+private fun MoreMenu(id: String, entries: List<Pair<String, () -> Unit>>, dangerLast: Boolean) {
+    var open by remember(id) { mutableStateOf(false) }
+    Box {
+        YsIconButton(Icons.Rounded.MoreVert, contentDescription = "更多操作", onClick = { open = true })
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            entries.forEachIndexed { i, (label, action) ->
+                DropdownMenuItem(text = { Text(label, color = if (dangerLast && i == entries.lastIndex) Danger else Color.Unspecified) }, onClick = { open = false; action() })
+            }
+        }
     }
 }
 
 /** 设计稿 .batch：底栏之上的批量操作条。 */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BatchBar(count: Int, trash: Boolean, onPlay: () -> Unit, onTags: () -> Unit, onMove: () -> Unit, onSynth: () -> Unit, onPin: () -> Unit, onDelete: () -> Unit, onRestore: () -> Unit, onCancel: () -> Unit) {
     Surface(color = MaterialTheme.colorScheme.surface) {
         Column {
             HorizontalDivider(color = LineSubtle)
-            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("已选 " + count, style = MaterialTheme.typography.titleMedium)
+            // 动作自动换行（此前横向滚动，「删除所选 / 取消」常在屏外看不见，v0.4.4）
+            FlowRow(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                Text("已选 " + count, style = MaterialTheme.typography.titleMedium, modifier = Modifier.align(Alignment.CenterVertically))
                 if (!trash) TextAction("播放所选", onPlay)
                 if (!trash) TextAction("合成语音", onSynth)
                 if (!trash) TextAction("改栏目", onMove)

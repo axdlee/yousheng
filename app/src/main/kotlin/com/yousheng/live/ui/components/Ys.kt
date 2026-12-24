@@ -112,6 +112,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -214,14 +215,31 @@ fun YsScaffold(
         floatingActionButton = floatingActionButton,
         // 云端等待态画在页面骨架里（顶栏下、内容上，内容整体下移），不再悬浮盖住 FAB / 顶栏按钮（第二十一轮；首页在大卡里自己画）
         topBar = {
-            Column {
-                if (showTopBar) YsTopBar(title, onBack, actions)
-                // 没有顶栏的根页自己躲开状态栏（有顶栏时顶栏已经吃掉了状态栏 inset）
-                YsAiWorking(
-                    Modifier.padding(start = 20.dp, end = 20.dp)
-                        .then(if (showTopBar) Modifier else Modifier.statusBarsPadding())
-                        .padding(top = if (showTopBar) 0.dp else 6.dp, bottom = 6.dp),
-                )
+            val bg = MaterialTheme.colorScheme.background
+            val statusBars = WindowInsets.statusBars
+            Box(
+                // 顶栏透明：列表滚到状态栏 / 标题底下时要有夜色遮罩，否则卡片图标与「5G」、信号叠在一起（v0.4.4 素材库走查）。
+                // 只画不加高：实色盖住 状态栏 + 顶栏，再接一段渐变，顶栏槽位高度与 v0.4.3 完全一致（内容位置不变）
+                Modifier.drawBehind {
+                    val sb = statusBars.getTop(this).toFloat()
+                    val bar = if (showTopBar) 56.dp.toPx() else 0f
+                    val grad = (if (showTopBar) 6.dp else 12.dp).toPx()
+                    drawRect(bg, topLeft = Offset(0f, 0f), size = Size(size.width, sb + bar))
+                    drawRect(
+                        Brush.verticalGradient(0f to bg, 1f to Color.Transparent, startY = sb + bar, endY = sb + bar + grad),
+                        topLeft = Offset(0f, sb + bar), size = Size(size.width, grad),
+                    )
+                },
+            ) {
+                Column {
+                    if (showTopBar) YsTopBar(title, onBack, actions)
+                    // 没有顶栏的根页自己躲开状态栏（有顶栏时顶栏已经吃掉了状态栏 inset）
+                    YsAiWorking(
+                        Modifier.padding(start = 20.dp, end = 20.dp)
+                            .then(if (showTopBar) Modifier else Modifier.statusBarsPadding())
+                            .padding(top = if (showTopBar) 0.dp else 6.dp, bottom = 6.dp),
+                    )
+                }
             }
         },
     ) { padding ->

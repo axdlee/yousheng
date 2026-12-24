@@ -304,7 +304,26 @@ description: 有声小筑（YouSheng）的 UI 设计规范与 Compose 实现约�
 
 ### uiautomator 脚本注意
 - `ModalBottomSheet` 内容只能向上滑浏览，手指向下滑会关闭抽屉；关闭后 dump 里只剩底层页面节点。
-- `TextView` 子节点不带禁用语义，禁用态看父节点 `enabled=false`；抽屉里弹出输入法后底部按钮会上移，先 `close_ime()` 再定位；长错误横幅会把主按钮顶出可视区，先小幅上滑。
+- `TextView` 子节点不带禁用语义；父节点的 `enabled` 对 Compose `Button(enabled=false)` 也**不可靠**（v0.4.4 栏目页顶栏「保存」灰显但 dump 仍 `enabled=true`），禁用态一律行为验证：点后仍在原页 = 生效；抽屉里弹出输入法后底部按钮会上移，先 `close_ime()` 再定位；长错误横幅会把主按钮顶出可视区，先小幅上滑。
 - 快速滑动（350 ms）后的 dump 位置会漂移，统一 800–900 ms 慢滑；`run_code` 单次 120 s 上限，设备脚本一律 `run_in_background` + `job_output`；`walk.py` 运行期间不得并发任何 uiautomator 操作（`UiAutomationService already registered`），且启动前先把 App 复位到首页（停在二级页会让首页入口两步 MISS）。
 
 ---
+
+## 内容主链路三页的交互口径与脚本铁律（v0.4.4，2026-12-24 实测）
+- 栏目管理：说明收进「?」；搜索无结果给空态「没有名字含「xx」的栏目。」；AI 建议卡放列表**之前**（等待卡「AI 正在按主播档案与现有栏目想新点子…」+ 骨架条「AI 正在建议新栏目 · N 秒」），每条「加入栏目」加入后提示并从卡里移除，卡头「收起」。
+- 栏目表单校验走纯函数 `feature/plan/CategoryFormRules.validate(name, defaultLength)`：栏目名 <2 字红横幅拦、>6 字只提示；默认长度必须 `下限-上限` 且下限 < 上限；顶栏「保存」`enabled = !busy && canSave && dirty`，有错时点保存不离开页面；编辑页删除先弹「删除栏目「X」？」（标题带「？」）。
+- 素材卡：「屏蔽 / 移入回收站」收进「更多操作」菜单；元信息带语音状态（待讲解 / 语音已合成 / 未合成语音）；多选态**不画**新建 FAB（宽胶囊会盖住卡片右下按钮）；回收站是视图，顶栏「返回素材库」+ `BackHandler` 回素材库；选中栏目胶囊后新建素材，编辑页预填该栏目（`MaterialEditorRoute.defaultCategoryId`）。
+- 方案页：「一句话创建节目」默认折叠成一行，有草案 / 正在编排自动展开，按钮「用这句话编排」；方案卡按钮四态（使用并播放 / 当前条结束后切换 / 正在播放这份方案 / 正在使用（已暂停））；编辑器「一句话重排这份方案」折叠 + 「AI 重排」，段操作叫「…这一段」（与栏目管理页的「编辑栏目」区分）；复制 / 删除方案给 toast 回执。
+- `YsScaffold` 顶栏槽的夜色遮罩用 `Modifier.drawBehind` 叠画（状态栏 + 56dp + 6/12dp 渐变），**不占布局高度**；`drawBehind` 来自 `androidx.compose.ui.draw`，不要再 import `androidx.compose.ui.graphics.drawBehind`（Unresolved reference）。
+- 脚本：snackbar 文案含目标名时用 `n.text == name` 不要 `has(name)`；列表末行「删除」可能贴屏底点不到，先 swipe；**Gboard 弹出时 `input swipe` 会变成滑行输入**（往输入框里打进「 GT」），先 `close_ime()`（弹出时 BACK 只收键盘）再滚动 / 返回；起 mock 前先 `lsof -i :PORT` 看是不是旧进程占着。
+
+
+---
+
+## 语音控制 / 主播设定 / 知识库的交互口径与脚本铁律（v0.4.5，2026-12-24 实测）
+- 语音控制页分三档：常用（播讲引擎短胶囊 + 一行动态说明、云端 TTS / 音色管理入口行）、按需（本地模型分节 + 按需下载一行 + 「下载源」折叠）、专家（「高级合成选项」折叠：过热保护 / 线程 2–8 / 步数 3–4）。胶囊标签不写括号解释，解释进一行动态说明或「?」。可选引擎（Suxin / Matcha / MOSS）缺失用中性色「未安装 · 可选备用」，只有主引擎 ZipVoice 缺失才红。
+- 折叠卡固定写法（与方案页一致）：收起 = `YsCard { YsRow(title, icon, subtitle = 当前值摘要, onClick = { open = true }, help) }`；展开 = 卡头 `Row { Text(标题, weight(1f)); TextAction("收起") }` + 原内容；状态 `rememberSaveable`。副标题要写**当前值**（「过热保护 宽松 · 4 线程 · 3 步」），不是功能描述。
+- 状态文字与按钮不放在同一个 Row 里各占 weight（离线 ASR 的「未加载」曾把三颗按钮挤成「导…」「预…」）：状态独占一行，按钮 Row 各 `weight(1f)` 铺满。
+- 主播设定：顶栏「保存」`enabled = !busy && rules.canSave && dirty`（`dirty = form != profile.normalized()`）；「有未保存的修改」横幅必须是内容**第一项**（放在卡底部 7 个字段之后，改首屏字段时看不见）；`BackHandler(enabled = dirty)` 与顶栏返回都先弹「放弃未保存的修改？」；主播名 / 阶段名不 `take(n)` 截断，走 `ProfileFormRules.validate(name, stages)`（≤12 / ≤8，超长红横幅 + 禁用保存）；删除阶段先确认。
+- 知识库：回执一律 `KnowledgeViewModel.toast`（MutableSharedFlow）→ 根级 snackbar；「AI 快速添加」= `vm.new(focusAi = true)`，对话框用 `FocusRequester` 聚焦口述框并清 `focusAi`；分类筛选胶囊只在 ≥2 个分类时显示（全部 + 条目里出现过的分类，`rememberSaveable`）；空库 `YsEmptyGuide`（新增 / AI 快速添加）、筛选空态 `YsEmpty`；对话框 dirty 时返回 / 取消先弹「放弃未保存的修改？」；新建按标题去重（追加到同名条目并提示重新确认，编辑不去重）。
+- 脚本：折叠区展开后目标常在折叠区**底部**（测速 / 步数 / 说明行），断言前 `to_visible`；收起钮在卡头，收起前先 `to_visible(卡标题)` 再点；带 `help` 的 YsRow / YsSectionLabel 文本会拼进内联「?」（「语音指令示例?」），匹配用子串 / startswith；量按钮宽度看可点击父容器 bounds（Text 节点宽度天然不等）；`uiautomator dump` 在对话框开合 / 输入法切换瞬间会挂 20 s，`ys_ui.dump` 已捕获 TimeoutExpired 重试 3 次；长脚本按段运行（`UX_SECTIONS=K python3 /tmp/run_ijk.py`）；`field_value_fast()` 返回节点，比对要 `.text`；重跑前先删上一轮留下的测试条目，否则同名走「追加」分支、snackbar 文案不同。

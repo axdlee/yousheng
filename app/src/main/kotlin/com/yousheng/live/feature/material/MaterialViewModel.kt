@@ -324,13 +324,14 @@ class MaterialViewModel(private val repo: MaterialRepository, private val savedS
         action()
     }
 
-    fun openEditor(id: String?) = viewModelScope.launch {
+    /** [defaultCategoryId]：从素材库按某个栏目筛选时新建，默认就落在那个栏目，不用再从头选（v0.4.4） */
+    fun openEditor(id: String?, defaultCategoryId: String? = null) = viewModelScope.launch {
         // 旋转重建页面会再调一次：同一条已加载就不重载，未保存的修改不丢（第六轮审计）
         val cur = _editor.value
         if (!cur.loading && cur.material != null && (id == null || cur.material?.id == id)) return@launch
         _editor.value = MaterialEditorState(loading = true)
         editorIsNew = id == null
-        val m = if (id == null) repo.draft(title = "") else repo.byId(id)
+        val m = if (id == null) repo.draft(title = "").let { d -> defaultCategoryId?.takeIf { it.isNotBlank() }?.let { d.copy(categoryId = it) } ?: d } else repo.byId(id)
         val loaded = m ?: repo.draft(title = "")
         // 进程被回收后重建：库里读到的只是已保存的内容，同一条（或同一个新建页）上次未保存的草稿优先（第二十轮审查）
         val draft = EditorDraft.decode<MaterialDraft>(savedState?.get<String>(EditorDraft.KEY))

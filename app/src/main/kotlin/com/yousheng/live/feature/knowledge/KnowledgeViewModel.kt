@@ -8,6 +8,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.yousheng.live.core.data.AppGraph
 import com.yousheng.live.engine.ai.AiMissingPrompt
 import com.yousheng.live.core.model.KnowledgeItem
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.stateIn
@@ -75,17 +76,22 @@ class KnowledgeViewModel(private val dao: com.yousheng.live.core.data.db.Knowled
     }
     val items = dao.observeAll().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val editing = MutableStateFlow<KnowledgeItem?>(null)
+    /** 对话框内的提示（AI 融进 / 生成失败）：对话框开着时页面级 snackbar 会被遮住，只能显示在对话框里；对话框关闭即清 */
     val message = MutableStateFlow<String?>(null)
+    /** 页面级一次性回执（已保存 / 已确认 / 已删除），页面用 snackbar 收（v0.4.5） */
+    val toast = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    /** 「AI 快速添加」：对话框打开后把焦点放到口述框 */
+    val focusAi = MutableStateFlow(false)
     /** 口述框 / 风格描述框的草稿放在 VM 里：对话框开着跳去「AI 设置」再返回，页面重建也不丢输入 */
     val draftLine = MutableStateFlow("")
     val styleDesc = MutableStateFlow("")
 
-    fun new() { message.value = null; editing.value = KnowledgeItem(UUID.randomUUID().toString(), "", "", "craft", false, System.currentTimeMillis(), System.currentTimeMillis()) }
-    fun edit(item: KnowledgeItem) { message.value = null; editing.value = item }
-    fun cancel() { editing.value = null; draftLine.value = ""; styleDesc.value = "" }
+    fun new(focusAi: Boolean = false) { message.value = null; this.focusAi.value = focusAi; editing.value = KnowledgeItem(UUID.randomUUID().toString(), "", "", "craft", false, System.currentTimeMillis(), System.currentTimeMillis()) }
+    fun edit(item: KnowledgeItem) { message.value = null; focusAi.value = false; editing.value = item }
+    fun cancel() { editing.value = null; draftLine.value = ""; styleDesc.value = ""; message.value = null; focusAi.value = false }
 
-    /** 保存；返回是否并进了已有的同标题条目（merged=true 时 appended 表示新内容追加在原文后、需重新确认） */
-    fun save(title: String, content: String, category: String, confirmed: Boolean, onDone: (merged: Boolean, appended: Boolean) -> Unit = { _, _ -> }) = viewModelScope.launch {
+    /** 保存；并进了已有的同标题条目时 appended=true 表示新内容追加在原文后、需重新确认。回执走 toast（对话框已关） */
+    fun save(title: String, content: String, category: String, confirmed: Boolean) = viewModelScope.launch {
         val cur = editing.value ?: return@launch
         val t = title.trim(); val c = content.trim()
         if (t.isEmpty() || c.isEmpty()) { message.value = "标题和内容都不能为空"; return@launch }
@@ -102,7 +108,12 @@ class KnowledgeViewModel(private val dao: com.yousheng.live.core.data.db.Knowled
         ))
         editing.value = null
         draftLine.value = ""
-        onDone(dup != null, appended)
+        message.value = null
+        toast.emit(when {
+            appended -> "已有同名条目，新内容已追加到「" + t + "」原文后，请重新确认"
+            dup != null -> "知识库里已有「" + t + "」，没有重复添加"
+            else -> "已保存知识「" + t + "」"
+        })
     }
 
     /** AI 起草的模板初稿特征：含「待补充」或以「示例：」开头，必须由主播填成真实内容后才能确认 */
@@ -114,16 +125,16 @@ class KnowledgeViewModel(private val dao: com.yousheng.live.core.data.db.Knowled
             if (drafts.isNotEmpty()) {
                 val real = ids - drafts.toSet()
                 if (real.isNotEmpty()) dao.setConfirmed(real, true, System.currentTimeMillis())
-                message.value = (if (real.isNotEmpty()) "已确认 " + real.size + " 条；" else "") + "有 " + drafts.size + " 条还是 AI 的模板初稿（含「待补充」），先点「编辑」填成你的真实情况再确认"
+                toast.emit((if (real.isNotEmpty()) "已确认 " + real.size + " 条；" else "") + "有 " + drafts.size + " 条还是 AI 的模板初稿（含「待补充」），先点「编辑」填成你的真实情况再确认")
                 return@launch
             }
         }
         if (ids.isEmpty()) return@launch
         dao.setConfirmed(ids, confirmed, System.currentTimeMillis())
-        message.value = if (confirmed) "已确认 " + ids.size + " 条，AI 原创会参考这些事实" else "已取消确认 " + ids.size + " 条"
+        toast.emit(if (confirmed) "已确认 " + ids.size + " 条，AI 原创会参考这些事实" else "已取消确认 " + ids.size + " 条")
     }
 
-    fun delete(ids: List<String>) = viewModelScope.launch { if (ids.isNotEmpty()) dao.delete(ids) }
+    fun delete(ids: List<String>) = viewModelScope.launch { if (ids.isNotEmpty()) { dao.delete(ids); toast.emit("已删除 " + ids.size + " 条知识") } }
 
     companion object {
         // 分类标签不绑定具体行业：经历/背景、方法/过程、专业知识、产品/参数，手作与任何主题都适用

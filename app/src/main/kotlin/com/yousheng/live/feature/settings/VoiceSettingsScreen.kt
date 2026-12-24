@@ -18,10 +18,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.MicNone
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.RecordVoiceOver
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
@@ -34,6 +36,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -330,19 +333,36 @@ fun VoiceSettingsScreen(onBack: () -> Unit, onOpenVoices: () -> Unit = {}, focus
         val modelTick2 by vm.modelTick.collectAsState()
         val bundle2 by com.yousheng.live.engine.model.BundledModels.progress.collectAsState()
         YsScrollColumn(padding, scrollState = scroll) {
-            YsSectionLabel("播讲引擎", help = "「自动」跟随所选音色：选了云端音色先云端（音质好、延迟低）、选了本地克隆先本地；没选固定音色时云端优先。没配 Key、云端失败或选「只用本地」时由本地 ZipVoice / Matcha / MOSS / Suxin 兜底（零样本克隆音色来自导入的参考音频 + 参考文本，离线可用）；全部不可用时底乐垫场。")
+            YsSectionLabel("播讲引擎", help = "「自动」跟随所选音色：选了云端音色先云端（音质好、延迟低）、选了本地克隆先本地；没选固定音色时云端优先。没配 Key、云端失败时由本地 ZipVoice / Matcha / MOSS / Suxin 兜底（零样本克隆音色来自导入的参考音频 + 参考文本，离线可用）；全部不可用时底乐垫场。")
             YsCard {
-                Text("引擎选择", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("auto" to "自动（云端优先）", "zipvoice" to "只用本地 ZipVoice", "suxin-light" to "只用本地 Suxin-Light（中文优先，英文较弱）", "matcha-baker" to "只用本地 Matcha-Baker（固定中文女声）", com.yousheng.live.engine.tts.moss.MossTtsEngine.ID to "只用本地 MOSS-TTS-Nano（18 个内置音色）", "cloud" to "只用云端").forEach { (k, label) ->
-                        YsPill(text = label, selected = settings.ttsEngine == k, onClick = { vm.setTtsEngine(k) }, fit = com.yousheng.live.ui.components.YsPillFit.Wrap)
+                    listOf("auto" to "自动", "zipvoice" to "ZipVoice", "suxin-light" to "Suxin-Light", "matcha-baker" to "Matcha-Baker", com.yousheng.live.engine.tts.moss.MossTtsEngine.ID to "MOSS-TTS-Nano", "cloud" to "只用云端").forEach { (k, label) ->
+                        YsPill(text = label, selected = settings.ttsEngine == k, onClick = { vm.setTtsEngine(k) })
                     }
                 }
+                // 一行动态说明：告诉使用者当前引擎意味着什么，替代原来每颗胶囊里的长括号（v0.4.5）
+                Text(
+                    when (settings.ttsEngine) {
+                        "zipvoice" -> "ZipVoice：用你导入的参考音频复刻音色，离线可用，约 1 倍实时；过热时自动让位。"
+                        "suxin-light" -> "Suxin-Light：本地备用引擎，中文优先、英文较弱，整句送模型、句间衔接自然。"
+                        "matcha-baker" -> "Matcha-Baker：本地备用引擎，固定一个中文女声，合成快、不用克隆。"
+                        com.yousheng.live.engine.tts.moss.MossTtsEngine.ID -> "MOSS-TTS-Nano：本地 100M 自回归模型，18 个内置音色（中 / 英 / 日），48 kHz；模型 683 MB 需先下载。"
+                        "cloud" -> "只用云端 CosyVoice2：需要 Key 和网络，断网或没 Key 时不出声。"
+                        else -> "自动：跟随所选音色——云端音色先云端，本地克隆先本地；没选固定音色时云端优先，失败换本地兜底。"
+                    },
+                    style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant,
+                )
+                Hairline()
                 YsRow(
                     title = "云端 TTS 设置",
                     subtitle = if (cloud.isConfigured) "已配置 · 点这里改 Key / 模型 / 音色" else "还没填 API Key：填了才会用云端 CosyVoice2，点这里填写",
                     onClick = { showCloud = true },
                 )
+                Hairline()
+                YsRow(title = "音色管理与克隆", icon = Icons.Rounded.RecordVoiceOver, help = "本地音色 = 3–12 秒参考音频 + 一字不差的参考文本；云端预设只能云端用，可借声音到本地", onClick = onOpenVoices)
+            }
+            YsSectionLabel("本地模型", help = "ZipVoice 随安装包内置；Suxin / Matcha / MOSS 是可选备用引擎，缺了不影响播讲，想用再去下载源下载。导入 zip 给从电脑拷模型包用。")
+            YsCard {
                 // 本地模型状态：导入 zip / 内置模型释放完成后重算（modelTick 与 bundle 进度任一变化都触发）
                 val modelTick by vm.modelTick.collectAsState()
                 val bundle by com.yousheng.live.engine.model.BundledModels.progress.collectAsState()
@@ -360,55 +380,75 @@ fun VoiceSettingsScreen(onBack: () -> Unit, onOpenVoices: () -> Unit = {}, focus
                     value = withContext(Dispatchers.IO) { com.yousheng.live.engine.tts.moss.MossTtsEngine.isModelReady(context) }
                 }
                 val zst = zstRaw ?: (File("") to emptyList())
-                Hairline()
                 if (bundle.running) StatusRow("内置模型释放中 " + bundle.percent + "% · " + bundle.current.substringAfterLast('/'), true)
-                else {
-                    StatusRow(if (zst.second.isEmpty()) "ZipVoice 本地模型就绪 · " + zst.first.name + (if (bundle.finished) "（安装包内置）" else "") else "ZipVoice 模型缺失 · " + zst.second.joinToString("、"), zst.second.isEmpty())
-                    StatusRow(if (sReady) "Suxin-Light 就绪 · 中文优先，英文支持较弱" else "Suxin-Light 模型缺失（可选备用）", sReady)
-                    StatusRow(if (mReady) "Matcha-Baker 就绪 · 固定中文女声，合成快" else "Matcha-Baker 模型缺失（可选备用，下方可下载）", mReady)
-                    StatusRow(if (moReady) "MOSS-TTS-Nano 就绪 · 18 个内置音色，48 kHz" else "MOSS-TTS-Nano 模型缺失（可选备用，下方可下载）", moReady)
-                }
+                else StatusRow(if (zst.second.isEmpty()) "ZipVoice 本地模型就绪 · " + zst.first.name + (if (bundle.finished) "（安装包内置）" else "") else "ZipVoice 模型缺失 · " + zst.second.joinToString("、"), zst.second.isEmpty())
+                // 可选引擎缺失不是故障：中性色 + 「可选」，只有主引擎缺失才红
+                StatusRow(if (sReady) "Suxin-Light 就绪 · 中文优先，英文较弱" else "Suxin-Light 未安装 · 可选备用", sReady, neutral = true)
+                StatusRow(if (mReady) "Matcha-Baker 就绪 · 固定中文女声，合成快" else "Matcha-Baker 未安装 · 可选备用", mReady, neutral = true)
+                StatusRow(if (moReady) "MOSS-TTS-Nano 就绪 · 18 个内置音色，48 kHz" else "MOSS-TTS-Nano 未安装 · 可选备用", moReady, neutral = true)
                 Hairline()
                 ImportModelRow(vm, importing, importMsg) { importLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")) }
                 Hairline()
-                Text("按需下载（官方 sherpa-onnx 发布归档或魔搭直链，HTTPS + SHA-256 校验；离开页面不中断，取消后可续传）", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
-                MirrorRow(vm)
+                Text("按需下载 · 官方归档或魔搭直链，HTTPS + SHA-256 校验；离开页面不中断，取消后可续传", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                 ModelDownloadRows(vm, modelTick, bundle.running to bundle.finished)
                 Hairline()
-                YsRow(title = "音色管理与克隆", icon = Icons.Rounded.RecordVoiceOver, help = "本地音色 = 3–12 秒参考音频 + 一字不差的参考文本；云端预设只能云端用，可借声音到本地", onClick = onOpenVoices)
-                Hairline()
-                Text("本地合成过热保护", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("relaxed" to "宽松 · 系统报严重过热才停", "standard" to "标准", "off" to "关").forEach { (k, label) ->
-                        YsPill(text = label, selected = settings.thermalGuard == k, onClick = { vm.setThermalGuard(k) })
+                // 下载源 9 颗胶囊 + 自填镜像平时用不到：收成一行，副标题显示当前策略，点开才展开（v0.4.5）
+                var srcOpen by rememberSaveable { mutableStateOf(false) }
+                if (!srcOpen) {
+                    YsRow(title = "下载源", icon = Icons.Rounded.CloudDownload, subtitle = mirrorSummary(vm), onClick = { srcOpen = true }, help = "默认自动：下载前在手机当前网络测速选最快，失败自动换源；镜像都是 GitHub 加速站，国内不翻墙也能下")
+                } else {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("下载源", style = com.yousheng.live.ui.components.YsCardTitleStyle(), color = cs.onSurface, modifier = Modifier.weight(1f))
+                        TextAction("收起", { srcOpen = false })
                     }
+                    MirrorRow(vm)
                 }
-                Text("只影响本地 ZipVoice 的后台补货与前瞻合成，云端合成不受影响；系统过热会自己降频，关掉也不会损坏手机。", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
-                Hairline()
-                Text("本地合成线程数", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(2, 3, 4, 5, 6, 8).forEach { n ->
-                        YsPill(text = "$n 线程", selected = settings.zipThreads == n, onClick = { vm.setZipThreads(n) })
-                    }
-                }
-                Text("真机实测（Ace 3，46 字）：2 线程 1.7 倍实时、4 线程 1.2–1.4、6 线程 1.5、8 线程 2.0 —— 不是越多越快，小核会拖后腿，默认 4 是最优。改了之后下次合成生效（引擎重新加载）。", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
-                Hairline()
-                Text("本地合成步数", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(3 to "3 步 · 均衡（默认）", 4 to "4 步 · 更稳").forEach { (n, label) ->
-                        YsPill(text = label, selected = settings.zipSteps == n, onClick = { vm.setZipSteps(n) })
-                    }
-                }
-                Text("2026-12-24 起去掉 2 步：分句长稿实测 2 步 CER 11%–16%（3 步 3%–4%），错字与拼接感明显。3 步约 1.0 倍实时、4 步 1.2–1.4 倍；8 步偏离蒸馏目标也不提供。语速请在方案或音色里调（播放器变速），合成内部固定 1 倍速以避免模型边界错位。", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
-            Hairline()
-            Text("快捷命令示例", style = MaterialTheme.typography.titleSmall)
-            Text(
-                "音乐小一点 / 人声调到六十 / 只放音乐五分钟 / 先安静两分钟\n" +
-                "换一个话题 / 插播一条笑话 / 接下来讲三个冷笑话 / 换成深夜电台\n" +
-                "换个温柔的女声 / 内容换一批 / 原创多一点 / 别再讲这一条 / 把这个收藏",
-                style = MaterialTheme.typography.bodyMedium, color = cs.onSurface,
-            )
             }
+            // 过热保护 / 线程 / 步数：默认值已是 Ace 3 实测最优，平时不用碰，收成一行（v0.4.5）
+            var advOpen by rememberSaveable { mutableStateOf(false) }
+            if (!advOpen) {
+                YsCard {
+                    YsRow(
+                        title = "高级合成选项",
+                        icon = Icons.Rounded.Tune,
+                        subtitle = "过热保护 " + (listOf("relaxed" to "宽松", "standard" to "标准", "off" to "关").firstOrNull { it.first == settings.thermalGuard }?.second ?: "") + " · " + settings.zipThreads + " 线程 · " + settings.zipSteps + " 步（默认已是 Ace 3 实测最优）",
+                        onClick = { advOpen = true },
+                        help = "只影响本地引擎的合成；直播期间以流畅和稳定为先，不确定就保持默认",
+                    )
+                }
+            } else {
+                YsCard {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("高级合成选项", style = com.yousheng.live.ui.components.YsCardTitleStyle(), color = cs.onSurface, modifier = Modifier.weight(1f))
+                        TextAction("收起", { advOpen = false })
+                    }
+                    Text("本地合成过热保护", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("relaxed" to "宽松 · 系统报严重过热才停", "standard" to "标准", "off" to "关").forEach { (k, label) ->
+                            YsPill(text = label, selected = settings.thermalGuard == k, onClick = { vm.setThermalGuard(k) })
+                        }
+                    }
+                    Text("只影响本地引擎的后台补货与前瞻合成，云端合成不受影响；系统过热会自己降频，关掉也不会损坏手机。", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                    Hairline()
+                    Text("本地合成线程数", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(2, 3, 4, 5, 6, 8).forEach { n ->
+                            YsPill(text = "$n 线程", selected = settings.zipThreads == n, onClick = { vm.setZipThreads(n) })
+                        }
+                    }
+                    Text("Ace 3 实测 4 线程最快（2 线程 1.7 倍实时、6 线程 1.5、8 线程 2.0），不是越多越快，小核会拖后腿；改了下次合成生效。", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                    Hairline()
+                    Text("本地合成步数", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(3 to "3 步 · 均衡（默认）", 4 to "4 步 · 更稳").forEach { (n, label) ->
+                            YsPill(text = label, selected = settings.zipSteps == n, onClick = { vm.setZipSteps(n) })
+                        }
+                    }
+                    Text("3 步约 1 倍实时，4 步更稳但慢两成；2 步错字多已移除。语速在方案或音色里调（播放器变速），合成固定 1 倍速。", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                }
+            }
+            YsSectionLabel("多音字纠正", help = "听到读错的词 → 换成读法唯一的同音字。自己加的规则全局替换、先于内置执行，可覆盖内置规则")
+            PolyphoneCard(vm, settings)
             PolyphoneCard(vm, settings)
             YsSectionLabel("底乐闪避", help = "播讲开始时底乐压低、说完回升的渐变时长；直播想更自然就调长一点，想干脆就调短")
             YsCard {
@@ -462,7 +502,27 @@ fun VoiceSettingsScreen(onBack: () -> Unit, onOpenVoices: () -> Unit = {}, focus
                     YsSwitchRow("识别后保留 ASR 常驻", help = "关：松手识别完即释放（省约 230 MB，下次多等 1.5 s）；开：直播期间更快", checked = ptt.keepAsrLoaded, onChange = { vm.setKeepAsr(it) })
                 }
             }
-            YsSectionLabel("离线 ASR")
+            // 快捷命令示例平时不占版面：收成一行，想看再点开（v0.4.5）
+            var cmdOpen by rememberSaveable { mutableStateOf(false) }
+            if (!cmdOpen) {
+                YsCard {
+                    YsRow(title = "语音指令示例", icon = Icons.Rounded.MicNone, subtitle = "音乐小一点 · 换一个话题 · 插播一条笑话 · 换成深夜电台 …", onClick = { cmdOpen = true }, help = "按住浮窗说话条或首页说话钮时这样说；文字指令栏也认同一套")
+                }
+            } else {
+                YsCard {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("语音指令示例", style = com.yousheng.live.ui.components.YsCardTitleStyle(), color = cs.onSurface, modifier = Modifier.weight(1f))
+                        TextAction("收起", { cmdOpen = false })
+                    }
+                    Text(
+                        "音乐小一点 / 人声调到六十 / 只放音乐五分钟 / 先安静两分钟\n" +
+                        "换一个话题 / 插播一条笑话 / 接下来讲三个冷笑话 / 换成深夜电台\n" +
+                        "换个温柔的女声 / 内容换一批 / 原创多一点 / 别再讲这一条 / 把这个收藏",
+                        style = MaterialTheme.typography.bodyMedium, color = cs.onSurface,
+                    )
+                }
+            }
+            YsSectionLabel("离线 ASR", help = "按住说话用的本地识别模型，默认不预加载、第一次按住说话时加载（约 1.5 秒）；POC-08 实测 Paraformer-Small 中文最准，SenseVoice 兜底，X-ASR 是可选的中英流式模型")
             YsCard {
                 // ASR 模型目录同样要读盘（StrictMode 抓到主线程 DiskRead）：放 IO 线程算，首帧按「就绪」显示不闪红，与上方本地模型状态一致
                 val asrRaw by produceState(initialValue = null as Triple<ModelStore.ModelStatus, ModelStore.ModelStatus, ModelStore.ModelStatus>?, modelTick2, bundle2.running, bundle2.finished) {
@@ -484,11 +544,12 @@ fun VoiceSettingsScreen(onBack: () -> Unit, onOpenVoices: () -> Unit = {}, focus
                 StatusRow("Paraformer-Small int8（主）：" + (if (para.ready) "模型就绪 " + para.name else "缺失 " + para.missing.joinToString()), para.ready)
                 StatusRow("SenseVoiceSmall int8（回退）：" + (if (sense.ready) "模型就绪" else "缺失 " + sense.missing.joinToString()), true)
                 StatusRow("X-ASR 流式 int8（可选，中英）：" + (if (xasr.ready) "模型就绪" else "缺失 " + xasr.missing.joinToString()), true)
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(if (asrLoaded) "已加载" else "未加载", style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium), modifier = Modifier.weight(1f))
-                    YsSecondaryButton("导入 zip", onClick = { importLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")) }, enabled = !importing)
-                    YsSecondaryButton(if (asrLoading) "加载中…" else "预加载", onClick = { vm.preload() }, enabled = (para.ready || sense.ready || xasr.ready) && !asrLoading)
-                    YsSecondaryButton("释放", onClick = { vm.release() })
+                // 状态单独一行，三颗按钮才铺得满（v0.4.5 模拟器实测：同行会把按钮挤成「导…」「预…」）
+                Text(if (asrLoaded) "已加载 · 按住说话即用" else "未加载 · 按住说话时自动加载", style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    YsSecondaryButton("导入 zip", onClick = { importLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")) }, enabled = !importing, fill = true, modifier = Modifier.weight(1f))
+                    YsSecondaryButton(if (asrLoading) "加载中…" else "预加载", onClick = { vm.preload() }, enabled = (para.ready || sense.ready || xasr.ready) && !asrLoading, fill = true, modifier = Modifier.weight(1f))
+                    YsSecondaryButton("释放", onClick = { vm.release() }, fill = true, modifier = Modifier.weight(1f))
                 }
             }
             YsSectionLabel("录音能力检查")
@@ -518,11 +579,11 @@ fun VoiceSettingsScreen(onBack: () -> Unit, onOpenVoices: () -> Unit = {}, focus
     }
 }
 
-/** 权限状态行：左侧 已授权 / 未授权，右侧「去授权」 */
+/** 权限 / 状态行：左侧 已授权 / 未授权，右侧「去授权」。neutral = 可选项缺失：不是故障，用中性色而不是红 */
 @Composable
-private fun StatusRow(text: String, ok: Boolean, action: (@Composable () -> Unit)? = null) {
+private fun StatusRow(text: String, ok: Boolean, neutral: Boolean = false, action: (@Composable () -> Unit)? = null) {
     Row(Modifier.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(text, style = MaterialTheme.typography.bodyMedium, color = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
+        Text(text, style = MaterialTheme.typography.bodyMedium, color = when { ok -> MaterialTheme.colorScheme.primary; neutral -> MaterialTheme.colorScheme.onSurfaceVariant; else -> MaterialTheme.colorScheme.error })
         if (action != null) action()
     }
 }
@@ -531,7 +592,21 @@ private fun StatusRow(text: String, ok: Boolean, action: (@Composable () -> Unit
 @Composable
 private fun Hairline() = HorizontalDivider(color = LineSubtle, thickness = 1.dp)
 
-/** 下载源：默认「自动」= 下载前在手机当前网络测速选最快；也可固定某个源。镜像都是 GitHub 加速站，国内不翻墙也能下。 */
+/** 下载源当前策略的一句话：折叠行的副标题与展开后的说明共用 */
+@Composable
+private fun mirrorSummary(vm: VoiceSettingsViewModel): String {
+    val prefs by vm.prefs.collectAsState()
+    val testing by vm.testing.collectAsState()
+    val rank = prefs.mirrorRank.mapNotNull { DownloadMirrors.byId(it) }
+    return when {
+        testing -> "正在测速：各源同时拉 512 KB，最多等 6 秒…"
+        prefs.mirrorId != DownloadMirrors.AUTO -> "固定用 " + (DownloadMirrors.byId(prefs.mirrorId)?.title ?: prefs.mirrorId) + "；它失败时仍会自动换源"
+        rank.isNotEmpty() -> "自动：优先 " + rank.first().title + "，失败自动换源"
+        else -> "自动：下载前测速选最快（约 6 秒），失败自动换源"
+    }
+}
+
+/** 下载源（v0.4.5 收进「本地模型」卡的折叠区）：默认「自动」= 下载前在手机当前网络测速选最快；也可固定某个源。镜像都是 GitHub 加速站，国内不翻墙也能下。 */
 @Composable
 private fun MirrorRow(vm: VoiceSettingsViewModel) {
     val cs = MaterialTheme.colorScheme
@@ -542,7 +617,7 @@ private fun MirrorRow(vm: VoiceSettingsViewModel) {
     val active by ModelDownloadManager.active.collectAsState()
     val busy = active?.progress?.state?.inProgress == true
     Column(Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 4.dp)) {
-        Text("下载源", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+        Text("自动 = 下载前测速选最快；也可固定一个源", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             YsPill(text = "自动（测速选最快）", selected = prefs.mirrorId == DownloadMirrors.AUTO, enabled = !busy, onClick = { vm.setMirror(DownloadMirrors.AUTO) })
             DownloadMirrors.all.forEach { m -> YsPill(text = m.title, selected = prefs.mirrorId == m.id, enabled = !busy, onClick = { vm.setMirror(m.id) }) }
@@ -553,14 +628,8 @@ private fun MirrorRow(vm: VoiceSettingsViewModel) {
         val customProblem = DownloadMirrors.customProblem(customText)
         YsField(value = customText, onValueChange = { customEdit = it; vm.setMirrorCustom(it) }, placeholder = "https://gh-proxy.com/", label = "其它加速镜像（前缀 + 原地址）", singleLine = true, modifier = Modifier.padding(top = 8.dp))
         Text(customProblem ?: "填了就多一个源参与测速；留空 = 不用", style = MaterialTheme.typography.bodySmall, color = if (customProblem != null) cs.error else cs.onSurfaceVariant)
-        val rank = prefs.mirrorRank.mapNotNull { DownloadMirrors.byId(it) }
-        val summary = when {
-            testing -> "正在测速：各源同时拉 512 KB，最多等 6 秒…"
-            prefs.mirrorId != DownloadMirrors.AUTO -> "固定用 " + (DownloadMirrors.byId(prefs.mirrorId)?.title ?: prefs.mirrorId) + "；它失败时仍会自动换源"
-            rank.isNotEmpty() -> "自动：优先 " + rank.first().title + "，失败自动换源（" + ago(prefs.mirrorTestedAt) + "测速，过期会在下次下载前重测）"
-            else -> "自动：还没测过速，第一次点下载前会自动测速（约 6 秒）"
-        }
-        Text(summary, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+        val summary = mirrorSummary(vm)
+        Text(summary + (if (prefs.mirrorRank.isNotEmpty() && prefs.mirrorId == DownloadMirrors.AUTO) "（" + ago(prefs.mirrorTestedAt) + "测速，过期会在下次下载前重测）" else ""), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
         Row(verticalAlignment = Alignment.CenterVertically) {
             val detail = probes?.joinToString(" · ") { p -> p.mirror.title + " " + (if (p.ok) speedText(p.bytesPerSec) else "失败（" + p.note + "）") }
             Text(detail ?: testMsg ?: "", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, modifier = Modifier.weight(1f))
@@ -656,7 +725,6 @@ private fun PolyphoneCard(vm: VoiceSettingsViewModel, settings: com.yousheng.liv
         YsSwitchRow("内置规则", subtitle = "干燥→甘燥、角色→爵色、慢慢地→慢慢的…共 " + PolyphoneFixer.builtinCount + " 条", checked = settings.polyphoneFix, onChange = { vm.setPolyphoneFix(it) })
         Hairline()
         Text("自己加规则", style = MaterialTheme.typography.titleSmall, color = cs.onSurface)
-        Text("听到读错的词 → 换成读法唯一的同音字。全局替换、先于内置执行，可覆盖内置规则。", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
         for (r in rules) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Text("「" + r.from + "」→「" + r.to + "」", style = MaterialTheme.typography.bodyMedium, color = cs.onSurface, modifier = Modifier.weight(1f))

@@ -68,7 +68,7 @@ class ProfileViewModel(
         val cats = AppGraph.db.categoryDao().all()
         val r = assistant.draftFromSentence(settings.llmConfig(), s, profile.value, cats.map { it.name }) { logs += it }
         logs.forEach { calls.insert(it) }
-        r.onSuccess { draft.value = it; message.emit("已按你的描述填好草稿，确认后点「保存档案」") }
+        r.onSuccess { draft.value = it; message.emit("已按你的描述填好草稿，改完点右上角「保存」") }
             .onFailure { message.emit("AI 填写失败：" + LlmClient.redact(it.message)) }
         busy.value = false
     }

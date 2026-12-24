@@ -172,7 +172,8 @@ fun SegmentEditorDialog(
     val speech = seg.kind == SegmentKind.SPEECH
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("编辑栏目") },
+        // 方案里的「段」不是栏目：标题与栏目管理页的「编辑栏目」区分开（v0.4.4）
+        title = { Text("编辑这一段") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

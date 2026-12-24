@@ -94,6 +94,8 @@ fun PlanEditorScreen(
     var confirmBack by rememberSaveable { mutableStateOf(false) }
     var confirmRemove by rememberSaveable { mutableStateOf<Int?>(null) }
     var showAdvanced by rememberSaveable { mutableStateOf(false) }
+    // 「一句话重排」默认折叠成一行：编辑器的正事是名称与段落顺序，AI 是辅助；展开后记住直到离开页面（v0.4.4）
+    var showAi by rememberSaveable { mutableStateOf(false) }
     var aiLine by rememberSaveable { mutableStateOf("") }
     val allTags = remember { mutableStateListOf<String>() }
     LaunchedEffect(Unit) { allTags.addAll(AppGraph.db.materialDao().allLive().flatMap { it.tagList }.distinct().sorted()) }
@@ -112,10 +114,22 @@ fun PlanEditorScreen(
     ) { padding ->
         if (st.loading) return@YsScaffold
         YsScrollColumn(padding) {
+            if (!showAi) {
+                YsCard {
+                    YsRow(
+                        title = "一句话重排这份方案", icon = Icons.Rounded.AutoAwesome,
+                        subtitle = "说一句想怎么调，AI 用现有栏目重排段落",
+                        onClick = { showAi = true },
+                        help = "用一句话说你想怎么调，AI 会用现有栏目重排段落；结果先写进编辑器，点「保存」才生效",
+                    )
+                }
+            }
             YsCard {
+                if (showAi) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("一句话重排这份方案", style = YsCardTitleStyle(), modifier = Modifier.weight(1f))
                     YsHelpTip("用一句话说你想怎么调，AI 会用现有栏目重排段落；结果先写进编辑器，点「保存」才生效")
+                    TextAction("收起", { showAi = false })
                 }
                 InField("比如：晚上 40 分钟，轻松一点，少讲知识多讲故事") {
                     YsField(value = aiLine, onValueChange = { aiLine = it }, placeholder = "")
@@ -128,8 +142,8 @@ fun PlanEditorScreen(
                     modifier = Modifier.fillMaxWidth(),
                     fill = true,
                 )
-            }
-            YsCard {
+                }
+                HorizontalDivider(color = LineSubtle)
                 InField("方案名称") { YsField(value = st.name, onValueChange = vm::setName, placeholder = "") }
                 InField("一句话描述（可选）") { YsField(value = st.description, onValueChange = vm::setDescription, placeholder = "") }
             }
@@ -137,8 +151,9 @@ fun PlanEditorScreen(
                 Text("语速 " + "%.2f".format(st.speed) + "×", style = MaterialTheme.typography.titleMedium)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("0.7×", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    YsStyledSlider(value = st.speed, onValueChange = vm::setSpeed, valueRange = 0.7f..1.3f, steps = 11, modifier = Modifier.weight(1f))
-                    Text("1.3×", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    // 0.7–1.4 与播放器变速范围一致（ADR 0023：语速走 Media3 变速），此前编辑器只给到 1.3
+                    YsStyledSlider(value = st.speed, onValueChange = vm::setSpeed, valueRange = 0.7f..1.4f, steps = 13, modifier = Modifier.weight(1f))
+                    Text("1.4×", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 DropdownField(
                     label = "默认音色（可选）", selected = st.defaultVoiceId?.let { id -> voices.firstOrNull { it.id == id }?.displayName },
@@ -179,10 +194,11 @@ fun PlanEditorScreen(
                     }
                     HorizontalDivider(color = LineSubtle, modifier = Modifier.padding(start = 44.dp))
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        if (seg.kind == SegmentKind.SPEECH) YsIconButton(Icons.Rounded.PlayArrow, contentDescription = "试听栏目", onClick = { vm.previewSegment(seg, now = false) }, tint = GoldPrimary)
-                        YsIconButton(Icons.Rounded.Edit, contentDescription = "编辑栏目", onClick = { editingIndex = index }, tint = GoldPrimary)
-                        YsIconButton(Icons.Rounded.ContentCopy, contentDescription = "复制栏目", onClick = { vm.duplicateSegment(index) }, tint = GoldPrimary)
-                        YsIconButton(Icons.Rounded.Delete, contentDescription = "删除栏目", onClick = { confirmRemove = index }, tint = Danger)
+                        // 说「这一段」而不是「栏目」：编辑 / 复制 / 删的是方案里的段，栏目本身不动（与栏目管理页区分）
+                        if (seg.kind == SegmentKind.SPEECH) YsIconButton(Icons.Rounded.PlayArrow, contentDescription = "试听这一段", onClick = { vm.previewSegment(seg, now = false) }, tint = GoldPrimary)
+                        YsIconButton(Icons.Rounded.Edit, contentDescription = "编辑这一段", onClick = { editingIndex = index }, tint = GoldPrimary)
+                        YsIconButton(Icons.Rounded.ContentCopy, contentDescription = "复制这一段", onClick = { vm.duplicateSegment(index) }, tint = GoldPrimary)
+                        YsIconButton(Icons.Rounded.Delete, contentDescription = "删除这一段", onClick = { confirmRemove = index }, tint = Danger)
                     }
                 }
             }

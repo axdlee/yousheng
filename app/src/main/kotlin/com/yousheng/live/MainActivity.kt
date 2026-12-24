@@ -86,7 +86,7 @@ private fun switchRootTab(backStack: MutableList<NavKey>, tab: com.yousheng.live
 @Serializable data class CategoryEditRoute(val categoryId: String?) : NavKey
 @Serializable data object MaterialListRoute : NavKey
     @Serializable data class MaterialCategoryRoute(val categoryId: String) : NavKey
-@Serializable data class MaterialEditorRoute(val materialId: String?) : NavKey
+@Serializable data class MaterialEditorRoute(val materialId: String?, val defaultCategoryId: String? = null) : NavKey
 @Serializable data object StudioRoute : NavKey
 @Serializable data object AiSettingsRoute : NavKey
 @Serializable data object VoiceSettingsRoute : NavKey
@@ -368,7 +368,7 @@ class MainActivity : ComponentActivity() {
                         entry<CategoryEditRoute> { key -> CategoryEditScreen(categoryId = key.categoryId, onBack = popBack) }
                         entry<MaterialListRoute> {
                             MaterialScreen(
-                                onEdit = { id -> backStack.add(MaterialEditorRoute(id)) }, autoImportPath = importPath,
+                                onEdit = { id, cat -> backStack.add(MaterialEditorRoute(id, cat)) }, autoImportPath = importPath,
                                 onOpenStudio = { backStack.add(StudioRoute) },
                                 onOpenCategories = { backStack.add(CategoryListRoute) },
                                 bottomBar = { com.yousheng.live.ui.components.YsNavigationBar(com.yousheng.live.ui.components.RootTab.Materials) { tab -> switchRootTab(backStack, tab) } },
@@ -376,11 +376,11 @@ class MainActivity : ComponentActivity() {
                         }
                         entry<MaterialCategoryRoute> { key ->
                             MaterialScreen(
-                                onEdit = { id -> backStack.add(MaterialEditorRoute(id)) }, initialCategory = key.categoryId,
+                                onEdit = { id, cat -> backStack.add(MaterialEditorRoute(id, cat)) }, initialCategory = key.categoryId,
                                 onOpenStudio = { backStack.add(StudioRoute) }, onOpenCategories = { backStack.add(CategoryListRoute) },
                             )
                         }
-                        entry<MaterialEditorRoute> { key -> MaterialEditorScreen(materialId = key.materialId, onBack = popBack) }
+                        entry<MaterialEditorRoute> { key -> MaterialEditorScreen(materialId = key.materialId, onBack = popBack, defaultCategoryId = key.defaultCategoryId) }
                         entry<StudioRoute> { StudioScreen(onBack = popBack, onOpenSettings = { backStack.add(AiSettingsRoute) }, onOpenPlans = { backStack.add(PlanListRoute) }, onOpenMaterials = { backStack.add(MaterialListRoute) }, onOpenCategories = { backStack.add(CategoryListRoute) }) }
                         entry<AiSettingsRoute> { AiSettingsScreen(onBack = popBack) }
                         entry<VoiceSettingsRoute> { VoiceSettingsScreen(onBack = popBack, onOpenVoices = { backStack.add(VoiceProfilesRoute) }, focusMic = micFocusOnce) }
