@@ -8,17 +8,17 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.File
 
 /**
- * POC-08 文本级预演：用 docs/testing/poc08-指令集.json 的 129 条口令跑本地指令引擎，
+ * POC-08 文本级预演：用 app/src/test/resources/poc08/command-set.json 的 129 条口令跑本地指令引擎，
  * 成功 = 解析出的单个动作与预期一致且无需确认（CONFIRM 预期必须确认；NONE 预期必须无命令）。
  * 目标 ≥97%（需求 F-20 白名单口径）。失败项打印到 stdout 便于逐条修正规则或样本。
  */
 class CommandSetBenchmarkTest {
     @Test fun textCommandSet_successRateAtLeast97() {
-        val file = listOf("docs/testing/poc08-指令集.json", "../docs/testing/poc08-指令集.json", "../../docs/testing/poc08-指令集.json").map { File(it) }.first { it.exists() }
-        val items = Json.parseToJsonElement(file.readText()).jsonObject["items"]!!.jsonArray
+        // 样本随仓库入库并打进测试 classpath：不依赖工作目录，也不依赖被 .gitignore 忽略的本地文件（新克隆同样可跑）
+        val stream = checkNotNull(javaClass.classLoader?.getResourceAsStream("poc08/command-set.json")) { "测试资源缺失：app/src/test/resources/poc08/command-set.json" }
+        val items = Json.parseToJsonElement(stream.readBytes().decodeToString()).jsonObject["items"]!!.jsonArray
         val p = LocalCommandParser()
         val fails = ArrayList<String>()
         var ok = 0

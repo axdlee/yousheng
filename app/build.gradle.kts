@@ -61,7 +61,12 @@ android {
     ) throw GradleException("app/bundled-models 缺少模型文件：先运行 scripts/bundle-models.sh（见 ADR 0016）")
   }
   if (bundleModelsProp == true) { requireBundleDir(); sourceSets.getByName("debug").assets.srcDir(bundleDir) }
-  if (bundleModelsProp != false) { requireBundleDir(); sourceSets.getByName("release").assets.srcDir(bundleDir) }
+  if (bundleModelsProp != false) {
+    sourceSets.getByName("release").assets.srcDir(bundleDir)
+    // 检查放在合并 release assets 之前，而不是配置阶段：新克隆没有 app/bundled-models 也能直接跑单测、debug 构建和 lint；
+    // 真要出 release 包时仍会报同一句错（lintRelease 不依赖 assets，不会被它挡住）。
+    tasks.matching { it.name == "mergeReleaseAssets" }.configureEach { doFirst { requireBundleDir() } }
+  }
 
   compileOptions {
     sourceCompatibility = JavaVersion.VERSION_21

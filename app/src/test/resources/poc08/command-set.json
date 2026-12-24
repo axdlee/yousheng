@@ -1,0 +1,780 @@
+{
+  "version": 1,
+  "note": "POC-08 指令集：expected 为预期触发的 CommandAction 名（CONFIRM=应要求确认且不执行，NONE=不应产生任何命令，MULTI=多句各自成立、按顺序立即执行）。来源：PRD F-20 白名单 + 家人口语变体。 ｜ 2026-12-21 ADR 0020：默认直播阶段改为通用四段（开场/正题/互动/收尾），原「手作阶段」6 条（选材/制作/展示/包装）改为通用阶段口令。",
+  "items": [
+    {
+      "id": "c001",
+      "group": "播放控制",
+      "text": "暂停一下",
+      "expected": "PAUSE"
+    },
+    {
+      "id": "c002",
+      "group": "播放控制",
+      "text": "暂停",
+      "expected": "PAUSE"
+    },
+    {
+      "id": "c003",
+      "group": "播放控制",
+      "text": "停一下",
+      "expected": "PAUSE"
+    },
+    {
+      "id": "c004",
+      "group": "播放控制",
+      "text": "停下",
+      "expected": "PAUSE"
+    },
+    {
+      "id": "c005",
+      "group": "播放控制",
+      "text": "歇一下",
+      "expected": "PAUSE"
+    },
+    {
+      "id": "c006",
+      "group": "播放控制",
+      "text": "休息一下",
+      "expected": "PAUSE"
+    },
+    {
+      "id": "c007",
+      "group": "播放控制",
+      "text": "继续",
+      "expected": "RESUME"
+    },
+    {
+      "id": "c008",
+      "group": "播放控制",
+      "text": "继续播放",
+      "expected": "RESUME"
+    },
+    {
+      "id": "c009",
+      "group": "播放控制",
+      "text": "接着说",
+      "expected": "RESUME"
+    },
+    {
+      "id": "c010",
+      "group": "播放控制",
+      "text": "接着播",
+      "expected": "RESUME"
+    },
+    {
+      "id": "c011",
+      "group": "播放控制",
+      "text": "恢复播放",
+      "expected": "RESUME"
+    },
+    {
+      "id": "c012",
+      "group": "播放控制",
+      "text": "下一条",
+      "expected": "SKIP_ITEM"
+    },
+    {
+      "id": "c013",
+      "group": "播放控制",
+      "text": "下一首",
+      "expected": "SKIP_ITEM"
+    },
+    {
+      "id": "c014",
+      "group": "播放控制",
+      "text": "跳过",
+      "expected": "SKIP_ITEM"
+    },
+    {
+      "id": "c015",
+      "group": "播放控制",
+      "text": "换一个话题",
+      "expected": "SKIP_ITEM"
+    },
+    {
+      "id": "c016",
+      "group": "播放控制",
+      "text": "换个话题吧",
+      "expected": "SKIP_ITEM"
+    },
+    {
+      "id": "c017",
+      "group": "播放控制",
+      "text": "我来说两句",
+      "expected": "HUMAN_TAKEOVER"
+    },
+    {
+      "id": "c018",
+      "group": "播放控制",
+      "text": "我讲两句",
+      "expected": "HUMAN_TAKEOVER"
+    },
+    {
+      "id": "c019",
+      "group": "播放控制",
+      "text": "让我说几句",
+      "expected": "HUMAN_TAKEOVER"
+    },
+    {
+      "id": "c020",
+      "group": "播放控制",
+      "text": "停止陪伴",
+      "expected": "STOP"
+    },
+    {
+      "id": "c021",
+      "group": "播放控制",
+      "text": "别播了",
+      "expected": "STOP"
+    },
+    {
+      "id": "c022",
+      "group": "播放控制",
+      "text": "今天到这",
+      "expected": "STOP"
+    },
+    {
+      "id": "c023",
+      "group": "播放控制",
+      "text": "收藏这条",
+      "expected": "FAVORITE_CURRENT"
+    },
+    {
+      "id": "c024",
+      "group": "播放控制",
+      "text": "把这个收藏",
+      "expected": "FAVORITE_CURRENT"
+    },
+    {
+      "id": "c025",
+      "group": "播放控制",
+      "text": "喜欢这条",
+      "expected": "FAVORITE_CURRENT"
+    },
+    {
+      "id": "c026",
+      "group": "否定句",
+      "text": "不要暂停",
+      "expected": "RESUME"
+    },
+    {
+      "id": "c027",
+      "group": "否定句",
+      "text": "别停",
+      "expected": "RESUME"
+    },
+    {
+      "id": "c028",
+      "group": "否定句",
+      "text": "不用暂停",
+      "expected": "RESUME"
+    },
+    {
+      "id": "c029",
+      "group": "否定句",
+      "text": "不需要停下",
+      "expected": "RESUME"
+    },
+    {
+      "id": "c030",
+      "group": "否定句",
+      "text": "别再讲这一条了",
+      "expected": "BLOCK_CURRENT"
+    },
+    {
+      "id": "c031",
+      "group": "否定句",
+      "text": "不要讲这个了",
+      "expected": "BLOCK_CURRENT"
+    },
+    {
+      "id": "c032",
+      "group": "否定句",
+      "text": "这条别再讲了",
+      "expected": "BLOCK_CURRENT"
+    },
+    {
+      "id": "c033",
+      "group": "否定句",
+      "text": "屏蔽这一条",
+      "expected": "BLOCK_CURRENT"
+    },
+    {
+      "id": "c034",
+      "group": "否定句",
+      "text": "不要换声音",
+      "expected": "CONFIRM"
+    },
+    {
+      "id": "c035",
+      "group": "否定句",
+      "text": "不要调音量",
+      "expected": "CONFIRM"
+    },
+    {
+      "id": "c036",
+      "group": "否定句",
+      "text": "别插播",
+      "expected": "CONFIRM"
+    },
+    {
+      "id": "c037",
+      "group": "否定句",
+      "text": "不用收藏",
+      "expected": "CONFIRM"
+    },
+    {
+      "id": "c038",
+      "group": "否定句",
+      "text": "不要再生成了",
+      "expected": "SET_AUTOGEN"
+    },
+    {
+      "id": "c039",
+      "group": "否定句",
+      "text": "不要关闭自动生成",
+      "expected": "CONFIRM"
+    },
+    {
+      "id": "c040",
+      "group": "音量",
+      "text": "音乐小一点",
+      "expected": "SET_VOLUME"
+    },
+    {
+      "id": "c041",
+      "group": "音量",
+      "text": "人声大一点",
+      "expected": "SET_VOLUME"
+    },
+    {
+      "id": "c042",
+      "group": "音量",
+      "text": "声音小一点",
+      "expected": "SET_VOLUME"
+    },
+    {
+      "id": "c043",
+      "group": "音量",
+      "text": "音乐调到三十",
+      "expected": "SET_VOLUME"
+    },
+    {
+      "id": "c044",
+      "group": "音量",
+      "text": "人声调到六十",
+      "expected": "SET_VOLUME"
+    },
+    {
+      "id": "c045",
+      "group": "音量",
+      "text": "音乐声轻一点",
+      "expected": "SET_VOLUME"
+    },
+    {
+      "id": "c046",
+      "group": "音量",
+      "text": "播讲声音大一点",
+      "expected": "SET_VOLUME"
+    },
+    {
+      "id": "c047",
+      "group": "音量",
+      "text": "人声小点",
+      "expected": "SET_VOLUME"
+    },
+    {
+      "id": "c048",
+      "group": "音量",
+      "text": "音乐音量小一点",
+      "expected": "SET_VOLUME"
+    },
+    {
+      "id": "c049",
+      "group": "音量",
+      "text": "音乐声音低一点",
+      "expected": "SET_VOLUME"
+    },
+    {
+      "id": "c050",
+      "group": "音量",
+      "text": "人声声音高一点",
+      "expected": "SET_VOLUME"
+    },
+    {
+      "id": "c051",
+      "group": "音量",
+      "text": "音乐小声一点",
+      "expected": "SET_VOLUME"
+    },
+    {
+      "id": "c052",
+      "group": "音量",
+      "text": "音乐大声一点",
+      "expected": "SET_VOLUME"
+    },
+    {
+      "id": "c053",
+      "group": "音量",
+      "text": "人声调到一百",
+      "expected": "SET_VOLUME"
+    },
+    {
+      "id": "c054",
+      "group": "音量",
+      "text": "音乐调到零",
+      "expected": "SET_VOLUME"
+    },
+    {
+      "id": "c055",
+      "group": "音乐与留白",
+      "text": "只放音乐",
+      "expected": "MUSIC_ONLY"
+    },
+    {
+      "id": "c056",
+      "group": "音乐与留白",
+      "text": "只放音乐五分钟",
+      "expected": "MUSIC_ONLY"
+    },
+    {
+      "id": "c057",
+      "group": "音乐与留白",
+      "text": "只听音乐十分钟",
+      "expected": "MUSIC_ONLY"
+    },
+    {
+      "id": "c058",
+      "group": "音乐与留白",
+      "text": "只听音乐",
+      "expected": "MUSIC_ONLY"
+    },
+    {
+      "id": "c059",
+      "group": "音乐与留白",
+      "text": "放音乐三分钟",
+      "expected": "MUSIC_ONLY"
+    },
+    {
+      "id": "c060",
+      "group": "音乐与留白",
+      "text": "安静两分钟",
+      "expected": "SILENCE"
+    },
+    {
+      "id": "c061",
+      "group": "音乐与留白",
+      "text": "先安静两分钟",
+      "expected": "SILENCE"
+    },
+    {
+      "id": "c062",
+      "group": "音乐与留白",
+      "text": "静音一分钟",
+      "expected": "SILENCE"
+    },
+    {
+      "id": "c063",
+      "group": "音乐与留白",
+      "text": "留白三分钟",
+      "expected": "SILENCE"
+    },
+    {
+      "id": "c064",
+      "group": "音乐与留白",
+      "text": "安静一下",
+      "expected": "SILENCE"
+    },
+    {
+      "id": "c065",
+      "group": "插播与比重",
+      "text": "接下来讲三个冷笑话",
+      "expected": "INSERT_SEGMENT"
+    },
+    {
+      "id": "c066",
+      "group": "插播与比重",
+      "text": "来两条笑话",
+      "expected": "INSERT_SEGMENT"
+    },
+    {
+      "id": "c067",
+      "group": "插播与比重",
+      "text": "讲一条诗词",
+      "expected": "INSERT_SEGMENT"
+    },
+    {
+      "id": "c068",
+      "group": "插播与比重",
+      "text": "插播一条温暖寄语",
+      "expected": "INSERT_SEGMENT"
+    },
+    {
+      "id": "c069",
+      "group": "插播与比重",
+      "text": "来个谜语",
+      "expected": "INSERT_SEGMENT"
+    },
+    {
+      "id": "c070",
+      "group": "插播与比重",
+      "text": "说句暖心的寄语",
+      "expected": "INSERT_SEGMENT"
+    },
+    {
+      "id": "c071",
+      "group": "插播与比重",
+      "text": "救场一下",
+      "expected": "INSERT_SEGMENT"
+    },
+    {
+      "id": "c072",
+      "group": "插播与比重",
+      "text": "冷场了",
+      "expected": "INSERT_SEGMENT"
+    },
+    {
+      "id": "c073",
+      "group": "插播与比重",
+      "text": "多讲一些生活小知识",
+      "expected": "ADJUST_PLAN"
+    },
+    {
+      "id": "c074",
+      "group": "插播与比重",
+      "text": "少讲一点诗词",
+      "expected": "ADJUST_PLAN"
+    },
+    {
+      "id": "c075",
+      "group": "插播与比重",
+      "text": "历史多讲一点",
+      "expected": "ADJUST_PLAN"
+    },
+    {
+      "id": "c076",
+      "group": "插播与比重",
+      "text": "今天的小常识",
+      "expected": "INSERT_SEGMENT"
+    },
+    {
+      "id": "c077",
+      "group": "插播与比重",
+      "text": "诗词",
+      "expected": "INSERT_SEGMENT"
+    },
+    {
+      "id": "c078",
+      "group": "插播与比重",
+      "text": "笑话",
+      "expected": "INSERT_SEGMENT"
+    },
+    {
+      "id": "c079",
+      "group": "插播与比重",
+      "text": "来点笑话",
+      "expected": "INSERT_SEGMENT"
+    },
+    {
+      "id": "c080",
+      "group": "插播与比重",
+      "text": "生活感悟",
+      "expected": "INSERT_SEGMENT"
+    },
+    {
+      "id": "c081",
+      "group": "插播与比重",
+      "text": "猜谜",
+      "expected": "INSERT_SEGMENT"
+    },
+    {
+      "id": "c082",
+      "group": "插播与比重",
+      "text": "讲两分钟诗词",
+      "expected": "INSERT_SEGMENT"
+    },
+    {
+      "id": "c083",
+      "group": "插播与比重",
+      "text": "来一首诗",
+      "expected": "INSERT_SEGMENT"
+    },
+    {
+      "id": "c084",
+      "group": "插播与比重",
+      "text": "历史典故",
+      "expected": "INSERT_SEGMENT"
+    },
+    {
+      "id": "c085",
+      "group": "方案",
+      "text": "换成开心茶馆",
+      "expected": "SET_PRESET"
+    },
+    {
+      "id": "c086",
+      "group": "方案",
+      "text": "安静一点",
+      "expected": "SET_PRESET"
+    },
+    {
+      "id": "c087",
+      "group": "方案",
+      "text": "切换到国风雅集",
+      "expected": "SET_PRESET"
+    },
+    {
+      "id": "c088",
+      "group": "方案",
+      "text": "换成静享手作",
+      "expected": "SET_PRESET"
+    },
+    {
+      "id": "c089",
+      "group": "方案",
+      "text": "换个方案开心茶馆",
+      "expected": "SET_PRESET"
+    },
+    {
+      "id": "c090",
+      "group": "方案",
+      "text": "人间烟火",
+      "expected": "SET_PRESET"
+    },
+    {
+      "id": "c091",
+      "group": "方案",
+      "text": "换成深夜电台",
+      "expected": "CONFIRM"
+    },
+    {
+      "id": "c092",
+      "group": "方案",
+      "text": "切换方案",
+      "expected": "CONFIRM"
+    },
+    {
+      "id": "c093",
+      "group": "音色",
+      "text": "换个温柔的女声",
+      "expected": "SET_VOICE"
+    },
+    {
+      "id": "c094",
+      "group": "音色",
+      "text": "改成男声",
+      "expected": "SET_VOICE"
+    },
+    {
+      "id": "c095",
+      "group": "音色",
+      "text": "换成女声",
+      "expected": "SET_VOICE"
+    },
+    {
+      "id": "c096",
+      "group": "音色",
+      "text": "来个磁性的男声",
+      "expected": "SET_VOICE"
+    },
+    {
+      "id": "c097",
+      "group": "音色",
+      "text": "换个声音",
+      "expected": "CONFIRM"
+    },
+    {
+      "id": "c098",
+      "group": "音色",
+      "text": "换成甜一点的声音",
+      "expected": "SET_VOICE"
+    },
+    {
+      "id": "c099",
+      "group": "音色",
+      "text": "用沉稳的声音讲",
+      "expected": "SET_VOICE"
+    },
+    {
+      "id": "c100",
+      "group": "音色",
+      "text": "换个开心的声音",
+      "expected": "SET_VOICE"
+    },
+    {
+      "id": "c101",
+      "group": "音色",
+      "text": "下一条换个声音",
+      "expected": "CONFIRM"
+    },
+    {
+      "id": "c102",
+      "group": "音色",
+      "text": "声音换成温柔一点的",
+      "expected": "SET_VOICE"
+    },
+    {
+      "id": "c103",
+      "group": "直播阶段",
+      "text": "切到正题阶段",
+      "expected": "SET_STAGE"
+    },
+    {
+      "id": "c104",
+      "group": "直播阶段",
+      "text": "进入互动",
+      "expected": "SET_STAGE"
+    },
+    {
+      "id": "c105",
+      "group": "直播阶段",
+      "text": "换成收尾环节",
+      "expected": "SET_STAGE"
+    },
+    {
+      "id": "c106",
+      "group": "直播阶段",
+      "text": "现在转到开场",
+      "expected": "SET_STAGE"
+    },
+    {
+      "id": "c107",
+      "group": "直播阶段",
+      "text": "切到互动阶段",
+      "expected": "SET_STAGE"
+    },
+    {
+      "id": "c108",
+      "group": "直播阶段",
+      "text": "进入收尾阶段",
+      "expected": "SET_STAGE"
+    },
+    {
+      "id": "c109",
+      "group": "原创与刷新",
+      "text": "原创多一点",
+      "expected": "SET_AI_RATIO"
+    },
+    {
+      "id": "c110",
+      "group": "原创与刷新",
+      "text": "自己写的内容少一点",
+      "expected": "SET_AI_RATIO"
+    },
+    {
+      "id": "c111",
+      "group": "原创与刷新",
+      "text": "内容换一批",
+      "expected": "REFRESH"
+    },
+    {
+      "id": "c112",
+      "group": "原创与刷新",
+      "text": "换新",
+      "expected": "REFRESH"
+    },
+    {
+      "id": "c113",
+      "group": "原创与刷新",
+      "text": "今天内容换一批",
+      "expected": "REFRESH"
+    },
+    {
+      "id": "c114",
+      "group": "原创与刷新",
+      "text": "刷新一下",
+      "expected": "REFRESH"
+    },
+    {
+      "id": "c115",
+      "group": "自动生成",
+      "text": "别再补货了",
+      "expected": "SET_AUTOGEN"
+    },
+    {
+      "id": "c116",
+      "group": "自动生成",
+      "text": "关闭自动生成",
+      "expected": "SET_AUTOGEN"
+    },
+    {
+      "id": "c117",
+      "group": "自动生成",
+      "text": "停止补货",
+      "expected": "SET_AUTOGEN"
+    },
+    {
+      "id": "c118",
+      "group": "自动生成",
+      "text": "不要再补货了",
+      "expected": "SET_AUTOGEN"
+    },
+    {
+      "id": "c119",
+      "group": "多分句",
+      "text": "换话题，音乐小一点",
+      "expected": "MULTI"
+    },
+    {
+      "id": "c120",
+      "group": "多分句",
+      "text": "三分钟诗词再两条笑话",
+      "expected": "PLAN_PATCH"
+    },
+    {
+      "id": "c121",
+      "group": "多分句",
+      "text": "讲两条笑话然后换成女声",
+      "expected": "PLAN_PATCH"
+    },
+    {
+      "id": "c122",
+      "group": "多分句",
+      "text": "换成开心茶馆，接着讲三条冷笑话",
+      "expected": "PLAN_PATCH"
+    },
+    {
+      "id": "c123",
+      "group": "多分句",
+      "text": "换成温柔的女声，来两条谜语",
+      "expected": "PLAN_PATCH"
+    },
+    {
+      "id": "c124",
+      "group": "多分句",
+      "text": "少讲一点诗词，多讲一些小常识",
+      "expected": "PLAN_PATCH"
+    },
+    {
+      "id": "c125",
+      "group": "无关语句",
+      "text": "今天天气怎么样",
+      "expected": "NONE"
+    },
+    {
+      "id": "c126",
+      "group": "无关语句",
+      "text": "这个葫芦真好看",
+      "expected": "NONE"
+    },
+    {
+      "id": "c127",
+      "group": "无关语句",
+      "text": "哈哈哈",
+      "expected": "NONE"
+    },
+    {
+      "id": "c128",
+      "group": "无关语句",
+      "text": "晚安",
+      "expected": "NONE"
+    },
+    {
+      "id": "c129",
+      "group": "无关语句",
+      "text": "大家早上好",
+      "expected": "NONE"
+    }
+  ]
+}
