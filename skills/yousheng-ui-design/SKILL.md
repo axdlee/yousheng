@@ -292,3 +292,19 @@ description: 有声小筑（YouSheng）的 UI 设计规范与 Compose 实现约�
 - 验收：播讲中首页 jank.py 掉帧应接近待命基线（模拟器 5% 左右；1 Hz 重组下 7–9% 可接受，真机另测）。
 
 ---
+
+## 表单、弹层与提示的交互铁律（v0.4.3 全应用走查，2026-12-24）
+详细实测见 `docs/testing/全应用UI交互优化与实测-2026-12-24.md`。
+- **一次性提示只能用 `MutableSharedFlow` + 页面 `LaunchedEffect(Unit) { vm.message.collect { snackbar.showSnackbar(it) } }`**。`StateFlow<String?> + consume()` 会在 `showSnackbar` 真正显示前把 key 置空、让 `LaunchedEffect(msg)` 自取消——音乐中心所有提示因此从未显示过（AGENTS 硬性约定 14）。
+- 内联反馈统一用 `YsInlineBanner`（`YsBannerTone = Error / Success / Progress / Info`，可带动作与关闭）；表单超范围**不要静默夹取**，保存时按 `AiFormRules` 出红卡写清「项名 + 合法范围 + 当前值」；有未保存修改时返回先弹 `YsConfirmDialog`「放弃未保存的修改？」。
+- 等待态要说明「在做什么、会不会动现有数据、能不能取消」：云端试听合成中显示字数与已等秒数并给「取消」；恢复备份预检显示「不会改动当前数据」；失败文案给下一步出路（`CloudTtsErrorText`、`LlmClient.friendly`），并把 Key 字面值脱敏。
+- 以 `stateIn` / Flow 为数据源的弹层，输入框 `remember` 必须以**已保存配置**为 key（`remember(savedCfg.baseUrl)`），否则首帧空占位会被当成初值，重开面板再保存就把自定义值写回默认（v0.4.3 真 Bug）。
+- 底部抽屉里放列表：`weight(1f, fill = false).heightIn(max = …)` + `navigationBarsPadding()`，键盘弹起时只在剩余空间滚动；标题行给「取消」（先收键盘）；空态必须给出路（「去拉取」「清空搜索」）。
+- 不可逆操作（恢复备份 / 重置 / 删除）先预检再确认：确认框写清**会动什么、不动什么**，危险动作用 `YsSecondaryButton(danger = true)`。
+
+### uiautomator 脚本注意
+- `ModalBottomSheet` 内容只能向上滑浏览，手指向下滑会关闭抽屉；关闭后 dump 里只剩底层页面节点。
+- `TextView` 子节点不带禁用语义，禁用态看父节点 `enabled=false`；抽屉里弹出输入法后底部按钮会上移，先 `close_ime()` 再定位；长错误横幅会把主按钮顶出可视区，先小幅上滑。
+- 快速滑动（350 ms）后的 dump 位置会漂移，统一 800–900 ms 慢滑；`run_code` 单次 120 s 上限，设备脚本一律 `run_in_background` + `job_output`；`walk.py` 运行期间不得并发任何 uiautomator 操作（`UiAutomationService already registered`），且启动前先把 App 复位到首页（停在二级页会让首页入口两步 MISS）。
+
+---

@@ -99,6 +99,8 @@ import kotlinx.coroutines.withContext
 class VoiceSettingsViewModel(private val settings: SettingsRepository) : ViewModel() {
     val ptt = settings.pttSettings.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), PttSettings())
     val asrLoaded = MutableStateFlow(false)
+    val asrLoading = MutableStateFlow(false)
+    val checkingMic = MutableStateFlow(false)
     val check = MutableStateFlow("尚未检查")
     val prefs = settings.settings.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), com.yousheng.live.core.data.Settings())
 
@@ -205,12 +207,19 @@ class VoiceSettingsViewModel(private val settings: SettingsRepository) : ViewMod
         } finally { importing.value = false; modelTick.value++ }
     }
 
-    fun preload() = viewModelScope.launch { withContext(Dispatchers.IO) { asrLoaded.value = AppGraph.asr.load() } }
+    fun preload() = viewModelScope.launch {
+        if (asrLoading.value) return@launch
+        asrLoading.value = true
+        try { withContext(Dispatchers.IO) { asrLoaded.value = AppGraph.asr.load() } } finally { asrLoading.value = false }
+    }
     fun release() = viewModelScope.launch { withContext(Dispatchers.IO) { AppGraph.asr.release(); asrLoaded.value = false } }
 
     /** 录音能力检查：录 2 秒，看能否拿到有效声音、是否被系统静音，并用 ASR 回识别。 */
     fun runCheck(context: Context) = viewModelScope.launch {
-        check.value = "录音 2 秒…"
+        if (checkingMic.value) return@launch
+        checkingMic.value = true
+        try {
+        check.value = "正在录音 2 秒，请对着手机说一句话…"
         val r = withContext(Dispatchers.IO) {
             val rec = PttRecorder(context, 2)
             val err = rec.start()
@@ -229,6 +238,7 @@ class VoiceSettingsViewModel(private val settings: SettingsRepository) : ViewMod
             }
         }
         check.value = r
+        } finally { checkingMic.value = false }
     }
 
     // ---------------------------------------------------------------- 多音字消歧（ADR 0015）
@@ -277,6 +287,8 @@ fun VoiceSettingsScreen(onBack: () -> Unit, onOpenVoices: () -> Unit = {}, focus
     val ptt by vm.ptt.collectAsState()
     val asrLoaded by vm.asrLoaded.collectAsState()
     val check by vm.check.collectAsState()
+    val checkingMic by vm.checkingMic.collectAsState()
+    val asrLoading by vm.asrLoading.collectAsState()
     val settings by vm.prefs.collectAsState()
     var overlayOk by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
     var micOk by remember { mutableStateOf(PttController.hasMicPermission(context)) }
@@ -475,14 +487,32 @@ fun VoiceSettingsScreen(onBack: () -> Unit, onOpenVoices: () -> Unit = {}, focus
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(if (asrLoaded) "已加载" else "未加载", style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium), modifier = Modifier.weight(1f))
                     YsSecondaryButton("导入 zip", onClick = { importLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")) }, enabled = !importing)
-                    YsSecondaryButton("预加载", onClick = { vm.preload() }, enabled = para.ready || sense.ready || xasr.ready)
+                    YsSecondaryButton(if (asrLoading) "加载中…" else "预加载", onClick = { vm.preload() }, enabled = (para.ready || sense.ready || xasr.ready) && !asrLoading)
                     YsSecondaryButton("释放", onClick = { vm.release() })
                 }
             }
             YsSectionLabel("录音能力检查")
             YsCard {
-                YsPrimaryButton("录 2 秒并检查", onClick = { if (micOk) vm.runCheck(context.applicationContext) }, enabled = micOk)
-                Text(check, style = MaterialTheme.typography.bodyMedium, color = if (check.startsWith("录音失败")) cs.error else cs.onSurfaceVariant)
+                YsPrimaryButton(if (checkingMic) "正在录音检查…" else "录 2 秒并检查", onClick = { if (micOk && !checkingMic) vm.runCheck(context.applicationContext) }, enabled = micOk && !checkingMic)
+                Spacer(Modifier.height(10.dp))
+                if (!micOk) {
+                    com.yousheng.live.ui.components.YsInlineBanner(
+                        text = "还没有麦克风权限，没法试录音。去授权后回来再录 2 秒检查。",
+                        tone = com.yousheng.live.ui.components.YsBannerTone.Info,
+                        actionLabel = "去授权",
+                        onAction = { askMic() },
+                    )
+                } else if (check == "尚未检查") {
+                    Text("录 2 秒你说的一句话，检查麦克风有没有被直播 App 占用、能不能听清并识别中文。", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                } else {
+                    val bad = check.startsWith("录音失败") || check.contains("被系统静音") || check.contains("几乎听不到") || check.contains("录音太短")
+                    com.yousheng.live.ui.components.YsInlineBanner(
+                        text = check,
+                        tone = if (bad) com.yousheng.live.ui.components.YsBannerTone.Error else com.yousheng.live.ui.components.YsBannerTone.Success,
+                        actionLabel = if (!checkingMic) "再测一次" else null,
+                        onAction = if (!checkingMic) ({ vm.runCheck(context.applicationContext) }) else null,
+                    )
+                }
             }
         }
     }

@@ -90,6 +90,39 @@ object PlaybackLink {
 suspend fun undo(token: String): CommandResult? = withContext(Dispatchers.Main) { dispatcher.value?.undo(token) }?.also { emitResult(it) }
     /** 云端音色表变了：让播放服务下次用云端引擎时重新拉取克隆音色（服务没在跑就不用管，它启动时本来就会拉） */
     suspend fun invalidateCloudVoices() = withContext(Dispatchers.Main) { dispatcher.value?.invalidateCloudVoices() }
+    private val _cloudPreview = MutableStateFlow<CloudPreviewState>(CloudPreviewState.Idle)
+    val cloudPreview: StateFlow<CloudPreviewState> get() = _cloudPreview
+    internal fun publishCloudPreview(s: CloudPreviewState) { _cloudPreview.value = s }
+
+    /** 云端好声音弹层内试听：不弹全局 snackbar；合成与错误只回报到 [cloudPreview]。 */
+    suspend fun startCloudPreview(
+        context: Context,
+        cfg: com.yousheng.live.engine.tts.CloudTtsConfig,
+        voiceRef: String,
+        voiceModel: String?,
+        label: String,
+        text: String,
+    ) {
+        val app = context.applicationContext
+        val d = withContext(Dispatchers.Main) {
+            if (dispatcher.value == null) runCatching { prepare(app) }
+            val t0 = android.os.SystemClock.uptimeMillis()
+            while (dispatcher.value == null && android.os.SystemClock.uptimeMillis() - t0 < 4_000) kotlinx.coroutines.delay(100)
+            dispatcher.value
+        }
+        if (d == null) {
+            _cloudPreview.value = CloudPreviewState.Failed("播放服务没能启动：请回首页点一次「开始」后再试")
+            return
+        }
+        withContext(Dispatchers.Main) { d.previewCloudVoice(cfg, voiceRef, voiceModel, label, text) }
+    }
+
+    /** 非挂起：关弹层、点「停止试听」或按返回时立即停掉云试听并恢复直播（若直播是被它暂停的） */
+    fun stopCloudPreview() {
+        kotlinx.coroutines.CoroutineScope(Dispatchers.Main.immediate).launch {
+            withContext(Dispatchers.Main) { dispatcher.value?.stopCloudPreview() }
+        }
+    }
 
     /**
      * UI 投递入口：服务没在跑就先把它拉起来（只预加载引擎，不开会话），最多等 4 秒再投递。

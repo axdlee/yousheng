@@ -54,6 +54,8 @@ class BackupManager(private val context: Context, private val settings: Settings
     )
 
     companion object {
+        private const val MAX_BACKUP_FILE_BYTES = 2L * 1024 * 1024 * 1024
+        private const val MAX_EXTRACT_BYTES = 4L * 1024 * 1024 * 1024
         const val FORMAT = 1
         /** 把当前偏好整理成备份形状（纯函数，单测直接比对字段是否漏带）。 */
         fun prefsOf(s: Settings, ptt: PttSettings): Prefs = Prefs(
@@ -109,63 +111,95 @@ class BackupManager(private val context: Context, private val settings: Settings
         } finally { snapshot.delete() }
     }
 
-    /** 校验、替换数据库文件、恢复偏好；返回旧备份的元信息。 */
-    suspend fun restoreFrom(input: InputStream): Result<Meta> = withContext(Dispatchers.IO) {
+    private data class Extracted(
+        val meta: Meta, val prefs: Prefs?, val dbFile: File,
+        val voicesTmp: File, val musicTmp: File,
+        val voiceFiles: Int, val musicFiles: Int,
+        val planOk: Boolean, val voiceOk: Boolean, val duoOk: Boolean,
+    )
+
+    /** 只读预检：解压到独立临时目录并做与正式恢复完全相同的完整性校验，绝不触碰用户当前数据库；调用方负责清理返回临时目录 */
+    suspend fun inspect(file: File): Result<Meta> = withContext(Dispatchers.IO) {
         runCatching {
-            val tmp = File(context.cacheDir, "backup").apply { mkdirs() }
-            var meta: Meta? = null
-            var prefs: Prefs? = null
-            val dbFile = File(tmp, "restore.sqlite")
-            val voicesTmp = File(tmp, "voices").apply { deleteRecursively(); mkdirs() }
-            val musicTmp = File(tmp, "music").apply { deleteRecursively(); mkdirs() }
-            var voiceFiles = 0
-            var musicFiles = 0
-            ZipInputStream(input).use { zip ->
-                var entry = zip.nextEntry
-                while (entry != null) {
+            require(file.isFile && file.length() > 0) { "文件不存在或是空的" }
+            require(file.length() <= MAX_BACKUP_FILE_BYTES) { "文件超过 2 GB，不像是有声小筑的备份包" }
+            val ex = extractAndVerify(file.inputStream(), "backup-inspect")
+            ex.meta
+        }.also { File(context.cacheDir, "backup-inspect").deleteRecursively() }
+    }
+
+    /** 解压备份到 cacheDir/<dirName> 并做全部安全与完整性校验（不碰正式库） */
+    private fun extractAndVerify(input: InputStream, dirName: String): Extracted {
+        val tmp = File(context.cacheDir, dirName).apply { deleteRecursively(); mkdirs() }
+        var meta: Meta? = null
+        var prefs: Prefs? = null
+        val dbFile = File(tmp, "restore.sqlite")
+        val voicesTmp = File(tmp, "voices").apply { mkdirs() }
+        val musicTmp = File(tmp, "music").apply { mkdirs() }
+        var voiceFiles = 0
+        var musicFiles = 0
+        var totalBytes = 0L
+        ZipInputStream(input).use { zip ->
+            var entry = zip.nextEntry
+            while (entry != null) {
+                if (!entry.isDirectory) {
                     when (entry.name) {
                         "meta.json" -> meta = json.decodeFromString(zip.readBytes().decodeToString())
                         "prefs.json" -> prefs = json.decodeFromString(zip.readBytes().decodeToString())
-                        "db.sqlite" -> dbFile.outputStream().use { zip.copyTo(it) }
+                        "db.sqlite" -> {
+                            val before = dbFile.length()
+                            dbFile.outputStream().use { out -> zip.copyTo(out) }
+                            totalBytes += (dbFile.length() - before).coerceAtLeast(0L)
+                        }
                         else -> {
                             val name = entry.name
                             val dir = when { name.startsWith("voices/") -> voicesTmp; name.startsWith("music/") -> musicTmp; else -> null }
                             val leaf = name.substringAfter('/', "")
-                            // 只接受扁平文件名，拒绝 ../ 之类的路径穿越
                             if (dir != null && leaf.isNotEmpty() && leaf == File(leaf).name && leaf != "." && leaf != "..") {
-                                File(dir, leaf).outputStream().use { zip.copyTo(it) }
+                                val f = File(dir, leaf)
+                                f.outputStream().use { out -> zip.copyTo(out) }
+                                totalBytes += f.length()
                                 if (dir === voicesTmp) voiceFiles++ else musicFiles++
                             }
                         }
                     }
-                    zip.closeEntry(); entry = zip.nextEntry
+                    require(totalBytes <= MAX_EXTRACT_BYTES) { "备份解压后体积异常（超过 4 GB），文件已损坏或被篡改" }
+                }
+                zip.closeEntry(); entry = zip.nextEntry
+            }
+        }
+        val m = meta ?: error("这不是有声小筑的备份文件（缺少 meta.json）")
+        require(m.schemaVersion <= YouShengDatabase.VERSION) { "备份来自更新的 App 版本（schema " + m.schemaVersion + "，本机支持到 " + YouShengDatabase.VERSION + "），请先升级 App" }
+        require(dbFile.length() > 0) { "备份缺少数据库文件" }
+        require(dbFile.inputStream().use { s -> val h = ByteArray(16); s.read(h); String(h, Charsets.US_ASCII).startsWith("SQLite format 3") }) { "数据库文件损坏（不是有效的 SQLite 库）" }
+        var planOk = true; var voiceOk = true; var duoOk = true
+        runCatching {
+            android.database.sqlite.SQLiteDatabase.openDatabase(dbFile.path, null, android.database.sqlite.SQLiteDatabase.OPEN_READWRITE).use { d ->
+                d.rawQuery("PRAGMA integrity_check", null).use { c ->
+                    val rows = ArrayList<String>()
+                    while (c.moveToNext() && rows.size < 5) rows += c.getString(0)
+                    require(rows.size == 1 && rows[0] == "ok") { "数据库完整性检查未通过：" + (if (rows.isEmpty()) "没有返回结果" else rows.joinToString(" | ")) }
+                }
+                d.rawQuery("SELECT name FROM sqlite_master WHERE type='table' AND name='materials'", null).use { require(it.moveToFirst()) { "备份里没有素材表" } }
+                prefs?.let { p ->
+                    fun has(table: String, id: String?): Boolean = !id.isNullOrBlank() && runCatching { d.rawQuery("SELECT 1 FROM " + table + " WHERE id = ? LIMIT 1", arrayOf(id)).use { it.moveToFirst() } }.getOrDefault(false)
+                    planOk = has("program_plans", p.planId); voiceOk = has("voice_profiles", p.voiceId); duoOk = has("voice_profiles", p.duoVoiceId)
                 }
             }
-            val m = meta ?: error("备份缺少 meta.json")
-            require(m.schemaVersion <= YouShengDatabase.VERSION) { "备份来自更新的版本（schema " + m.schemaVersion + "），请先升级 App" }
-            require(dbFile.length() > 0) { "备份缺少数据库" }
-            // 校验是 SQLite 文件
-            require(dbFile.inputStream().use { s -> val h = ByteArray(16); s.read(h); String(h, Charsets.US_ASCII).startsWith("SQLite format 3") }) { "数据库文件损坏" }
-            // 文件头对不等于能用：截断/半写的备份头是对的，恢复进去会让 App 一起打不开。换库前先真的打开跑一遍完整性检查（第五轮审计 D2）
-            // 恢复后的默认方案 / 主音色 / 第二音色必须真的在新库里，否则置空（第十轮审计：旧备份恢复后指向不存在的 id）
-            var planOk = true; var voiceOk = true; var duoOk = true
-            runCatching {
-                // 必须以读写方式打开：integrity_check 校验 FTS 倒排索引时要写 shadow 表，只读打开会报「attempt to write a readonly database」，
-                // 第五轮 D2 加这道检查时用的就是只读，导致 12-22 中午以后所有恢复都被判「完整性未通过」（第七轮审计模拟器复现）
-                android.database.sqlite.SQLiteDatabase.openDatabase(dbFile.path, null, android.database.sqlite.SQLiteDatabase.OPEN_READWRITE).use { d ->
-                    // 把前几行结果带进错误信息：只说「未通过」在真机上没法判断是文件坏了还是打开方式的问题
-                    d.rawQuery("PRAGMA integrity_check", null).use { c ->
-                        val rows = ArrayList<String>()
-                        while (c.moveToNext() && rows.size < 5) rows += c.getString(0)
-                        require(rows.size == 1 && rows[0] == "ok") { "完整性检查未通过：" + (if (rows.isEmpty()) "没有返回结果" else rows.joinToString(" | ")) }
-                    }
-                    d.rawQuery("SELECT name FROM sqlite_master WHERE type='table' AND name='materials'", null).use { require(it.moveToFirst()) { "备份里没有素材表" } }
-                    prefs?.let { p ->
-                        fun has(table: String, id: String?): Boolean = !id.isNullOrBlank() && runCatching { d.rawQuery("SELECT 1 FROM " + table + " WHERE id = ? LIMIT 1", arrayOf(id)).use { it.moveToFirst() } }.getOrDefault(false)
-                        planOk = has("program_plans", p.planId); voiceOk = has("voice_profiles", p.voiceId); duoOk = has("voice_profiles", p.duoVoiceId)
-                    }
-                }
-            }.onFailure { error("备份库打不开：" + it.message) }
+        }.onFailure { e -> if (e is IllegalArgumentException) throw e else throw IllegalStateException("备份数据库打不开：" + (e.message ?: "文件不完整"), e) }
+        // 关闭临时库后清掉可能生成的 wal/shm，避免占着临时目录
+        File(dbFile.absolutePath + "-wal").delete(); File(dbFile.absolutePath + "-shm").delete()
+        return Extracted(m, prefs, dbFile, voicesTmp, musicTmp, voiceFiles, musicFiles, planOk, voiceOk, duoOk)
+    }
+
+    /** 校验、替换数据库文件、恢复偏好；返回旧备份的元信息。 */
+    suspend fun restoreFrom(input: InputStream): Result<Meta> = withContext(Dispatchers.IO) {
+        runCatching {
+            val ex = extractAndVerify(input, "backup")
+            val m = ex.meta; val prefs = ex.prefs; val dbFile = ex.dbFile
+            val voicesTmp = ex.voicesTmp; val musicTmp = ex.musicTmp
+            val voiceFiles = ex.voiceFiles; val musicFiles = ex.musicFiles
+            val planOk = ex.planOk; val voiceOk = ex.voiceOk; val duoOk = ex.duoOk
             val target = context.getDatabasePath(YouShengDatabase.NAME)
             val bak = File(target.absolutePath + ".bak")
             AppGraph.rebuildDb { close ->

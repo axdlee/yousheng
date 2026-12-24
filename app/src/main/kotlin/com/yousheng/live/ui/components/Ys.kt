@@ -12,6 +12,8 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.Layers
@@ -861,4 +863,57 @@ fun YsAiMissingDialog(onDismiss: () -> Unit, onOpenAiSettings: () -> Unit) {
         confirmButton = { TextAction("去 AI 设置", onClick = onOpenAiSettings) },
         dismissButton = { TextAction("取消", onClick = onDismiss, color = MaterialTheme.colorScheme.onSurfaceVariant) },
     )
+}
+
+
+/** 内联状态横幅的语气：错误红卡、成功金绿卡、进行中（带小转圈）、普通说明 */
+enum class YsBannerTone { Error, Success, Progress, Info }
+
+/**
+ * 页面/弹层内的结果与错误反馈卡（对齐 CloneSheet 红卡：有色描边浅底 + 正文，可选右侧动作或「收起」）。
+ * 失败原因直接写在触发按钮旁边的卡片里，不再藏进用户看不到的角落，也不弹两次全局 snackbar。
+ */
+@Composable
+fun YsInlineBanner(
+    text: String,
+    tone: YsBannerTone,
+    modifier: Modifier = Modifier,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+    onDismiss: (() -> Unit)? = null,
+) {
+    val cs = MaterialTheme.colorScheme
+    val accent = when (tone) {
+        YsBannerTone.Error -> Danger
+        YsBannerTone.Success -> cs.primary
+        YsBannerTone.Progress -> cs.primary
+        YsBannerTone.Info -> cs.onSurfaceVariant
+    }
+    Row(
+        modifier = modifier.fillMaxWidth()
+            .clip(YsShape.Card)
+            .background(accent.copy(alpha = if (tone == YsBannerTone.Info) 0.06f else 0.09f))
+            .border(1.dp, accent.copy(alpha = 0.36f), YsShape.Card)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        if (tone == YsBannerTone.Progress) {
+            androidx.compose.material3.CircularProgressIndicator(color = accent, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+        } else if (tone == YsBannerTone.Success) {
+            androidx.compose.material3.Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
+        }
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodySmall,
+            color = if (tone == YsBannerTone.Info) cs.onSurface else accent,
+            modifier = Modifier.weight(1f),
+        )
+        if (actionLabel != null && onAction != null) TextAction(actionLabel, onClick = onAction)
+        if (onDismiss != null) {
+            androidx.compose.material3.IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
+                Icon(Icons.Rounded.Close, contentDescription = "收起提示", tint = cs.onSurfaceVariant, modifier = Modifier.size(16.dp))
+            }
+        }
+    }
 }

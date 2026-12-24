@@ -21,6 +21,14 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.activity.compose.BackHandler
+import com.yousheng.live.ui.components.YsConfirmDialog
+import com.yousheng.live.ui.components.YsInlineBanner
+import com.yousheng.live.ui.components.YsBannerTone
+import com.yousheng.live.ui.components.YsButtonRow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -34,7 +42,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -73,59 +80,84 @@ fun AiSettingsScreen(onBack: () -> Unit, vm: AiSettingsViewModel = viewModel(fac
     val callTotal by vm.callTotal.collectAsStateWithLifecycle()
     val todayTokens by vm.todayTokens.collectAsStateWithLifecycle()
     val testResult by vm.testResult.collectAsState()
+    val testOk by vm.testOk.collectAsState()
     val testing by vm.testing.collectAsState()
-    val snackbar = remember { SnackbarHostState() }
+    val feedback by vm.feedback.collectAsState()
     var confirmClearKey by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { vm.message.collect { snackbar.showSnackbar(it) } }
+    var confirmDiscard by remember { mutableStateOf(false) }
+    var localError by remember { mutableStateOf<String?>(null) }
 
-    var baseUrl by remember { mutableStateOf("") }
-    var protocol by remember { mutableStateOf(LlmProtocol.OPENAI) }
-    var pickTarget by remember { mutableStateOf<Int?>(null) }
+    // 表单草稿 rememberSaveable：旋转或进程被回收重建也不丢未保存输入（Skill 铁律：不清用户输入）
+    var baseUrl by rememberSaveable { mutableStateOf("") }
+    var protocolName by rememberSaveable { mutableStateOf(LlmProtocol.OPENAI.name) }
+    val protocol: LlmProtocol = runCatching { LlmProtocol.valueOf(protocolName) }.getOrDefault(LlmProtocol.OPENAI)
+    fun setProtocol(p: LlmProtocol) { protocolName = p.name }
+    var pickTarget by rememberSaveable { mutableStateOf<Int?>(null) }
     val models by vm.models.collectAsState()
     val fetching by vm.fetching.collectAsState()
     val fetchMsg by vm.fetchMsg.collectAsState()
-    var path by remember { mutableStateOf("") }
-    var headers by remember { mutableStateOf("") }
-    var model by remember { mutableStateOf("") }
-    var lightModel by remember { mutableStateOf("") }
-    var fallbackModel by remember { mutableStateOf("") }
-    var apiKey by remember { mutableStateOf("") }
-    if (confirmClearKey) {
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { confirmClearKey = false },
-            title = { Text("清除 API Key？") },
-            text = { Text("清掉后云端 AI 生成、云端 TTS 音色、知识库 / 风格 AI 起草都不可用，进行中的生成任务会失败；本地播讲不受影响。要换 Key 直接在输入框粘贴新的再保存即可，不必先清。") },
-            confirmButton = { TextAction("清除", onClick = { confirmClearKey = false; apiKey = ""; vm.clearKey() }) },
-            dismissButton = { TextAction("取消", onClick = { confirmClearKey = false }) },
-        )
-    }
-    var temperature by remember { mutableStateOf("") }
-    var maxTokens by remember { mutableStateOf("") }
-    var timeout by remember { mutableStateOf("") }
-    var concurrency by remember { mutableStateOf("") }
-    var dailyLimit by remember { mutableStateOf("") }
-    var initialized by remember { mutableStateOf(false) }
-    // 等真实配置读到后再填表单，避免把默认值写回去
-    LaunchedEffect(Unit) {
-        val loaded = vm.current()
-        if (!initialized) {
-            protocol = loaded.protocol; baseUrl = loaded.baseUrl; path = loaded.path; headers = loaded.headers.entries.joinToString("\n") { it.key + ": " + it.value }
-            model = loaded.model; lightModel = loaded.lightModel; fallbackModel = loaded.fallbackModel; apiKey = loaded.apiKey
-            temperature = loaded.temperature.toString(); maxTokens = loaded.maxOutputTokens.toString(); timeout = loaded.timeoutSec.toString()
-            concurrency = loaded.concurrency.toString(); dailyLimit = loaded.dailyTokenLimit.toString()
-            initialized = true
-        }
+    val fetchOk by vm.fetchOk.collectAsState()
+    var path by rememberSaveable { mutableStateOf("") }
+    var headers by rememberSaveable { mutableStateOf("") }
+    var model by rememberSaveable { mutableStateOf("") }
+    var lightModel by rememberSaveable { mutableStateOf("") }
+    var fallbackModel by rememberSaveable { mutableStateOf("") }
+    var apiKey by rememberSaveable { mutableStateOf("") }
+    var temperature by rememberSaveable { mutableStateOf("") }
+    var maxTokens by rememberSaveable { mutableStateOf("") }
+    var timeout by rememberSaveable { mutableStateOf("") }
+    var concurrency by rememberSaveable { mutableStateOf("") }
+    var dailyLimit by rememberSaveable { mutableStateOf("") }
+    var initialized by rememberSaveable { mutableStateOf(false) }
+    var savedForm by remember { mutableStateOf<AiFormValues?>(null) }
+
+    fun formValues() = AiFormValues(
+        baseUrl = baseUrl, protocol = protocol, path = path, headers = headers,
+        model = model, lightModel = lightModel, fallbackModel = fallbackModel, apiKey = apiKey,
+        temperature = temperature, maxTokens = maxTokens, timeout = timeout, concurrency = concurrency, dailyLimit = dailyLimit,
+    )
+    fun fillFrom(c: LlmConfig) {
+        val f = AiFormValues.from(c)
+        baseUrl = f.baseUrl; protocolName = f.protocol.name; path = f.path; headers = f.headers
+        model = f.model; lightModel = f.lightModel; fallbackModel = f.fallbackModel; apiKey = f.apiKey
+        temperature = f.temperature; maxTokens = f.maxTokens; timeout = f.timeout; concurrency = f.concurrency; dailyLimit = f.dailyLimit
     }
 
-    fun build() = LlmConfig(
-        baseUrl = baseUrl.trim(), path = path.trim().ifBlank { protocol.defaultPath },
-        protocol = protocol, providerId = LlmProviders.match(protocol, baseUrl, path)?.id ?: LlmProviders.CUSTOM,
-        headers = headers.lines().mapNotNull { l -> l.split(":", limit = 2).takeIf { it.size == 2 }?.let { it[0].trim() to it[1].trim() } }.toMap(),
-        model = model.trim(), lightModel = lightModel.trim(), fallbackModel = fallbackModel.trim(),
-        apiKey = apiKey, // 空串 = 保持原 Key（saveLlm 的约定）
-        temperature = (temperature.toFloatOrNull() ?: 0.7f).coerceIn(0f, 2f), maxOutputTokens = (maxTokens.toIntOrNull() ?: 20480).coerceIn(1024, 32000),
-        timeoutSec = (timeout.toIntOrNull() ?: 120).coerceIn(30, 300), concurrency = (concurrency.toIntOrNull() ?: 1).coerceIn(1, 8), dailyTokenLimit = (dailyLimit.toLongOrNull() ?: DAILY_TOKEN_LIMIT_DEFAULT).coerceAtLeast(0),
-    )
+    LaunchedEffect(Unit) {
+        val loaded = vm.current()
+        if (!initialized) { fillFrom(loaded); initialized = true }
+        if (savedForm == null) savedForm = AiFormValues.from(loaded)
+    }
+
+    val changed = if (initialized) formValues().changedLabels(savedForm) else emptyList()
+    val dirty = changed.isNotEmpty()
+    fun safeBack() { if (dirty) confirmDiscard = true else onBack() }
+    BackHandler(enabled = dirty) { confirmDiscard = true }
+
+    if (confirmDiscard) {
+        YsConfirmDialog(
+            title = "放弃未保存的修改？",
+            text = "有 " + changed.size + " 项改动还没点「保存」：" + changed.take(6).joinToString("、") + (if (changed.size > 6) " 等" else "") + "。\n直接离开会丢掉这些输入；也可以先点「连接测试」确认能通再保存。",
+            confirmLabel = "放弃修改",
+            onConfirm = { confirmDiscard = false; onBack() },
+            onDismiss = { confirmDiscard = false },
+        )
+    }
+    if (confirmClearKey) {
+        YsConfirmDialog(
+            title = "清除云端 AI 的 API Key？",
+            text = "清掉后云端 AI 生成、知识库 / 风格 AI 起草都不可用，进行中的生成任务会失败；本地播讲和「云端好声音」的 Key 都不受影响。要换 Key 直接在输入框粘贴新的再保存即可，不必先清。",
+            confirmLabel = "清除 Key",
+            onConfirm = { confirmClearKey = false; apiKey = ""; vm.clearKey(); savedForm = savedForm?.copy(apiKey = ""); localError = null },
+            onDismiss = { confirmClearKey = false },
+        )
+    }
+
+    fun buildValidated(): LlmConfig {
+        val f = formValues()
+        val providerId = LlmProviders.match(f.protocol, f.baseUrl, f.path)?.id ?: LlmProviders.CUSTOM
+        return f.toConfig(providerId)
+    }
     val cs = MaterialTheme.colorScheme
     val cloud by AppGraph.settings.cloudTts.collectAsState(initial = CloudTtsConfig("", ""))
     val cloudReady = cloud.isConfigured
@@ -135,16 +167,20 @@ fun AiSettingsScreen(onBack: () -> Unit, vm: AiSettingsViewModel = viewModel(fac
     // 服务商预设只是帮用户填好地址与默认模型（用户 2026-12-20：OpenAI / Anthropic 格式的任何服务商都要能用，不绑死智谱）
     val presets = LlmProviders.all
     val activePreset = LlmProviders.match(protocol, baseUrl, path)
-    fun applyPreset(p: LlmPreset) { protocol = p.protocol; baseUrl = p.baseUrl; path = p.path; model = p.model; lightModel = p.lightModel }
+    fun applyPreset(p: LlmPreset) { setProtocol(p.protocol); baseUrl = p.baseUrl; path = p.path; model = p.model; lightModel = p.lightModel }
 
-    YsScaffold(title = "AI 设置", onBack = onBack, snackbarHost = { SnackbarHost(snackbar) }) { padding ->
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    fun hideIme() { keyboard?.hide(); focusManager.clearFocus() }
+
+    YsScaffold(title = "AI 设置", onBack = { safeBack() }) { padding ->
         YsScrollColumn(padding) {
             YsSectionLabel("云端 AI 接口", help = "OpenAI 或 Anthropic 格式的任何服务商都行：选预设只帮你填地址和默认模型，模型名可以改、也可以拉取列表后选；Key 经 Keystore 加密，只存在这台手机上")
             YsCard {
                 Lab("服务商预设")
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     presets.forEach { p ->
-                        YsPill(text = p.label, selected = p.id == activePreset?.id, onClick = { applyPreset(p) })
+                        YsPill(text = p.label, selected = p.id == activePreset?.id, onClick = { hideIme(); applyPreset(p) })
                     }
                 }
                 activePreset?.let { TextAction("没有 Key？去注册 " + it.label.substringBefore(" · "), { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(it.signupUrl))) }) }
@@ -152,7 +188,7 @@ fun AiSettingsScreen(onBack: () -> Unit, vm: AiSettingsViewModel = viewModel(fac
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     LlmProtocol.entries.forEach { pr ->
                         YsPill(text = pr.label, selected = protocol == pr, onClick = {
-                            protocol = pr
+                            hideIme(); setProtocol(pr)
                             if (path.isBlank() || LlmProtocol.entries.any { it.defaultPath == path.trim() }) path = pr.defaultPath
                         })
                     }
@@ -171,11 +207,25 @@ fun AiSettingsScreen(onBack: () -> Unit, vm: AiSettingsViewModel = viewModel(fac
                 Lab("备用模型（429/5xx 后切换，可空）")
                 YsField(value = fallbackModel, onValueChange = { fallbackModel = it }, placeholder = "", trailing = if (models.isEmpty()) null else ({ TextAction("选", { pickTarget = 2 }) }))
                 // 用户 2026-12-20：服务商支持拉模型列表的就不让用户手写模型名；结果缓存，下次进来直接选
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    YsSecondaryButton(if (fetching) "拉取中…" else "拉取模型列表", onClick = { vm.fetchModels(build()) }, enabled = !fetching && baseUrl.isNotBlank())
-                    fetchMsg?.let {
-                        Text(it, style = MaterialTheme.typography.bodySmall, color = when { it.startsWith("已拉取") -> cs.primary; it.startsWith("拉取中") -> cs.onSurfaceVariant; else -> cs.error }, modifier = Modifier.weight(1f))
-                    }
+                YsSecondaryButton(if (fetching) "拉取中…" else "拉取模型列表", onClick = {
+                    hideIme(); localError = null
+                    val err = formValues().validate(forTest = true, hasSavedKey = savedForm?.apiKey?.isNotBlank() == true, requireModel = false)
+                    if (err != null) localError = err else vm.fetchModels(buildValidated())
+                }, enabled = !fetching && initialized)
+                if (fetching) {
+                    Spacer(Modifier.height(8.dp))
+                    YsInlineBanner(text = fetchMsg ?: "正在拉取模型列表…", tone = YsBannerTone.Progress)
+                } else if (fetchMsg != null) {
+                    Spacer(Modifier.height(8.dp))
+                    YsInlineBanner(
+                        text = fetchMsg ?: "", tone = if (fetchOk == true) YsBannerTone.Success else YsBannerTone.Error,
+                        actionLabel = if (fetchOk == false) "重试" else null,
+                        onAction = if (fetchOk == false) ({
+                            val err = formValues().validate(forTest = true, hasSavedKey = savedForm?.apiKey?.isNotBlank() == true, requireModel = false)
+                            if (err != null) localError = err else vm.fetchModels(buildValidated())
+                        }) else null,
+                        onDismiss = { vm.fetchMsg.value = null },
+                    )
                 }
                 pickTarget?.let { t ->
                     ModelPickerSheet(
@@ -200,7 +250,7 @@ fun AiSettingsScreen(onBack: () -> Unit, vm: AiSettingsViewModel = viewModel(fac
                     Column(Modifier.weight(1f)) { Lab("超时 s"); YsField(value = timeout, onValueChange = { timeout = it.filter(Char::isDigit) }, placeholder = "", keyboardType = KeyboardType.Number) }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Column(Modifier.weight(1f)) { Lab("并发（1–8）"); YsField(value = concurrency, onValueChange = { concurrency = it.filter(Char::isDigit) }, placeholder = "") }
+                    Column(Modifier.weight(1f)) { Lab("并发（1–8）"); YsField(value = concurrency, onValueChange = { concurrency = it.filter(Char::isDigit) }, placeholder = "", keyboardType = KeyboardType.Number) }
                     Column(Modifier.weight(1f)) {
                         Lab("每日 token 上限")
                         YsField(value = dailyLimit, onValueChange = { dailyLimit = it.filter(Char::isDigit) }, placeholder = "", keyboardType = KeyboardType.Number)
@@ -208,20 +258,57 @@ fun AiSettingsScreen(onBack: () -> Unit, vm: AiSettingsViewModel = viewModel(fac
                         Text("今日已用 " + com.yousheng.live.core.data.TextNormalizer.tokens(todayTokens) + " · 达到上限后不再发起新的生成 · 默认 " + (DAILY_TOKEN_LIMIT_DEFAULT / 10_000) + " 万，填 0 不限", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                     }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    YsPrimaryButton("保存", onClick = { vm.save(build()) }, enabled = initialized, modifier = Modifier.weight(1f))
-                    YsSecondaryButton("连接测试", onClick = { vm.testConnection(build()) }, enabled = !testing && baseUrl.isNotBlank() && model.isNotBlank())
+                Spacer(Modifier.height(14.dp))
+                localError?.let { err ->
+                    YsInlineBanner(text = err, tone = YsBannerTone.Error, onDismiss = { localError = null })
+                    Spacer(Modifier.height(10.dp))
+                }
+                feedback?.let { fb ->
+                    YsInlineBanner(text = fb.text, tone = if (fb.ok) YsBannerTone.Success else YsBannerTone.Error, onDismiss = { vm.dismissFeedback() })
+                    Spacer(Modifier.height(10.dp))
+                }
+                if (dirty) {
+                    Text("有 " + changed.size + " 项未保存的修改：" + changed.joinToString("、") + "（点「保存」才会用于生成）", style = MaterialTheme.typography.bodySmall, color = cs.primary)
+                    Spacer(Modifier.height(8.dp))
+                }
+                YsPrimaryButton("保存", onClick = {
+                    hideIme(); localError = null
+                    val err = formValues().validate(forTest = false)
+                    if (err != null) localError = err else {
+                        val c = buildValidated()
+                        vm.save(c)
+                        savedForm = AiFormValues.from(c)
+                    }
+                }, enabled = initialized, modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(10.dp))
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    YsSecondaryButton(if (testing) "测试中…" else "连接测试", onClick = {
+                        hideIme(); localError = null
+                        val err = formValues().validate(forTest = true, hasSavedKey = savedForm?.apiKey?.isNotBlank() == true)
+                        if (err != null) localError = err else vm.testConnection(buildValidated())
+                    }, enabled = !testing && initialized, modifier = Modifier.weight(1f), fill = true)
                     TextAction("清除 Key", { confirmClearKey = true }, danger = true)
                 }
                 testResult?.let {
-                    Text(it, style = MaterialTheme.typography.bodyMedium, color = when { it.startsWith("成功") -> cs.primary; it.startsWith("测试中") -> cs.onSurfaceVariant; else -> cs.error })
+                    Spacer(Modifier.height(10.dp))
+                    YsInlineBanner(
+                        text = it,
+                        tone = when { testing -> YsBannerTone.Progress; testOk == true -> YsBannerTone.Success; else -> YsBannerTone.Error },
+                        actionLabel = if (!testing && testOk == false) "重试" else null,
+                        onAction = if (!testing && testOk == false) ({
+                            hideIme(); localError = null
+                            val err = formValues().validate(forTest = true, hasSavedKey = savedForm?.apiKey?.isNotBlank() == true)
+                            if (err != null) localError = err else vm.testConnection(buildValidated())
+                        }) else null,
+                        onDismiss = if (!testing) ({ vm.testResult.value = null; vm.testOk.value = null }) else null,
+                    )
                 }
             }
             YsCard { YsSwitchRow("AI 生成后自动入库", help = "默认开：生成好的内容直接入库可播；关闭则进「AI 创作室」待审列表，确认后才播", checked = autoReview, onChange = { vm.setAutoReview(it) }) }
             YsSectionLabel("播讲声音", help = "云端 TTS 是默认播讲引擎（CosyVoice2，音质好、延迟低）；没填 Key 时自动用随安装包内置的本地 ZipVoice。Key 只存在这台手机上")
         YsCard {
             YsRow(
-                title = if (cloudReady) "云端 TTS · 已配置" else "云端 TTS · 还没填 Key",
+                title = if (cloudReady) "云端好声音 · 已配置" else "云端好声音 · 还没填 Key",
                 icon = Icons.Rounded.GraphicEq,
                 subtitle = if (cloudReady) "模型 " + cloud.model.substringAfterLast('/') + " · 音色 " + (VoiceCatalog.cloudPresetName(cloud.voice.substringAfterLast(':')) ?: cloud.voice.ifBlank { "服务默认" }) else "填硅基流动 API Key 后才会用云端；点这里填写",
                 onClick = { showCloud = true },

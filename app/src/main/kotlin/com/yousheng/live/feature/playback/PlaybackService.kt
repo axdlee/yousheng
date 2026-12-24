@@ -66,6 +66,7 @@ import com.yousheng.live.engine.scheduler.Step
 import com.yousheng.live.engine.tts.AudioPost
 import com.yousheng.live.engine.tts.CloudTtsConfig
 import com.yousheng.live.engine.tts.CloudTtsEngine
+import com.yousheng.live.engine.tts.CloudTtsErrorText
 import com.yousheng.live.engine.tts.PcmDecoder
 import com.yousheng.live.engine.tts.NumberSpeech
 import com.yousheng.live.engine.tts.PolyphoneFixer
@@ -81,8 +82,8 @@ import com.yousheng.live.engine.tts.TtsCapabilities
 import com.yousheng.live.engine.tts.TtsEngine
 import com.yousheng.live.engine.tts.TtsVoice
 import com.yousheng.live.engine.tts.TtsParams
-import com.yousheng.live.engine.tts.ZipVoiceTtsEngine
 import com.yousheng.live.engine.tts.ZipVoicePrep
+import com.yousheng.live.engine.tts.ZipVoiceTtsEngine
 import com.yousheng.live.engine.audio.WavIo
 import com.yousheng.live.core.diag.SystemMonitor
 import com.yousheng.live.engine.model.ModelStore
@@ -342,7 +343,13 @@ class PlaybackService : MediaSessionService() {
                 if (prevSig != null && prevSig != polySigOf(s)) scope.launch { revalidateAudioCache("读法规则已改", s); AppGraph.settings.setPolySig(polySigOf(s)) }
                 // 线程数或步数改了都要重载引擎（构造时固定）。有合成在飞时不能 free 原生模型（use-after-free）：只记脏，等空闲再换（第五轮审计 L1）
                 if (s.zipThreads != prevThreads || s.zipSteps != prevSteps) { zipParamsDirty = true; scope.launch { reloadZipIfIdle() } }
-                cloudCfg = AppGraph.settings.cloudTts.first()
+                val nextCloud = AppGraph.settings.cloudTts.first()
+                if (nextCloud != cloudCfg) {
+                    // Key / 模型 / 音色 / 语速变了：作废缓存的 CloudTtsEngine 并清掉失败冷却，否则保存后开播仍在用旧引擎
+                    cloudVoicesStale = true
+                    cloudCooldownUntil = 0L
+                }
+                cloudCfg = nextCloud
                 publish()   // 云端 TTS 配置变化要立刻反映到首页「云端 TTS 已配置/未配置」
                 com.yousheng.live.core.model.BroadcasterProfileRuntime.current = s.profile
                 applyVolumes()
@@ -451,6 +458,7 @@ class PlaybackService : MediaSessionService() {
         mediaSession?.release()
         speech.release(); music.release()
         previewPlayer?.release(); previewPlayer = null
+        cloudPreviewEp = null; cloudPreviewMy = -1L; cloudPreviewJob?.cancel(); cloudPreviewJob = null; runCatching { cloudPreviewEng?.release() }; cloudPreviewEng = null
         // 先取消协程：合成线程可能还在原生模型里跑，等它们退出（finally 里会减计数）再 release，否则 use-after-free（第十轮审计）
         scope.cancel()
         val engines = listOf(zipInst, suxinInst, matchaInst, mossInst, cloudInst)
@@ -480,9 +488,9 @@ class PlaybackService : MediaSessionService() {
     private fun retireIfIdle() {
         // 任一在途合成 / 试听 / 预合成都不能退出（此前 && 优先级高于 ||：后台补货合成中 session==null 就把服务停掉，第十轮审计）
         if (session != null) return
-        if (onDemand.get() + bgDemand.get() > 0 || previewing.get() || preSynthing.get()) {
+        if (onDemand.get() + bgDemand.get() > 0 || previewing.get() || preSynthing.get() || previewPlayer != null) {
             if (retireWatch?.isActive != true) retireWatch = scope.launch {
-                while (session == null && (onDemand.get() + bgDemand.get() > 0 || previewing.get() || preSynthing.get())) delay(500)
+                while (session == null && (onDemand.get() + bgDemand.get() > 0 || previewing.get() || preSynthing.get() || previewPlayer != null)) delay(500)
                 retireIfIdle()
             }
             return
@@ -1658,7 +1666,12 @@ class PlaybackService : MediaSessionService() {
         return s("emotion").takeIf { caps.supportsEmotion } to s("instruction").takeIf { caps.supportsInstruction }
     }
 
-    private var previewPlayer: ExoPlayer? = null   // 试听用独立 ExoPlayer：MediaPlayer 在部分系统上 prepare 直接报 UNKNOWN
+    private var previewPlayer: ExoPlayer? = null
+    private var cloudPreviewEp: ExoPlayer? = null
+    private var cloudPreviewMy: Long = -1L
+    private var cloudPreviewResume: Boolean = false
+    private var cloudPreviewJob: kotlinx.coroutines.Job? = null
+    @Volatile private var cloudPreviewEng: CloudTtsEngine? = null   // 试听用独立 ExoPlayer：MediaPlayer 在部分系统上 prepare 直接报 UNKNOWN
 
     private fun concat(chunks: List<ShortArray>): ShortArray {
         val out = ShortArray(chunks.sumOf { it.size })
@@ -2664,7 +2677,7 @@ class PlaybackService : MediaSessionService() {
         }
 
     /** F-16 试听：独立 MediaPlayer 播放，不进入直播队列；按音色所属引擎合成，播讲中自动暂停/继续。 */
-    override suspend fun invalidateCloudVoices() { cloudVoicesStale = true }
+    override suspend fun invalidateCloudVoices() { cloudVoicesStale = true; cloudCooldownUntil = 0L }
 
     /** 上一代试听按下的暂停还在（它被本次顶掉了）：由本次接手。没得接手返回 false */
     private fun inheritPreviewPause(my: Long): Boolean {
@@ -2693,18 +2706,149 @@ class PlaybackService : MediaSessionService() {
         if (held.second == pauseRequests.get() && phase == SessionState.PAUSED) scope.launch { resume() }
     }
 
+    // 云端好声音弹层专用试听（不发全局 snackbar；专用 CloudTtsEngine 实例合成，与直播引擎互不影响）
+
+    private fun cancelCloudPreviewPlayback(restoreSpeech: Boolean) {
+        val ep = cloudPreviewEp
+        cloudPreviewEp = null
+        val prevMy = cloudPreviewMy
+        val prevResume = cloudPreviewResume
+        cloudPreviewMy = -1L
+        cloudPreviewResume = false
+        if (ep != null) runCatching { ep.release() }
+        if (prevMy > 0L && restoreSpeech) resumeAfterPreview(prevMy, prevResume)
+    }
+
+    override suspend fun previewCloudVoice(
+        cfg: CloudTtsConfig,
+        voiceRef: String,
+        voiceModel: String?,
+        label: String,
+        text: String,
+    ) {
+        val t = text.trim()
+        if (t.isEmpty()) { PlaybackLink.publishCloudPreview(CloudPreviewState.Failed("试听文本是空的，先填一句想听的话。")); return }
+        val key = cfg.apiKey.trim()
+        if (key.isEmpty() || cfg.baseUrl.isBlank()) { PlaybackLink.publishCloudPreview(CloudPreviewState.Failed(CloudTtsErrorText.humanize("还没填 Key"))); return }
+
+        cloudPreviewJob?.cancel()
+        cloudPreviewEng?.cancel()
+        cancelCloudPreviewPlayback(restoreSpeech = false)
+        previewEng?.cancel()
+        val my = previewGen.incrementAndGet()
+        cloudPreviewMy = my
+        PlaybackLink.publishCloudPreview(CloudPreviewState.Synthesizing(label, t.length))
+
+        cloudPreviewJob = scope.launch {
+            previewing.set(true); onDemand.incrementAndGet()
+            val effectiveModel = (voiceModel?.trim()?.takeIf { it.isNotEmpty() } ?: cfg.model.trim()).ifEmpty { CloudTtsConfig.MODEL_COSYVOICE2 }
+            val ref = voiceRef.ifBlank { cfg.voice }
+            val runCfg = cfg.copy(baseUrl = cfg.baseUrl.trim(), apiKey = key, model = effectiveModel, voice = ref)
+            val eng = CloudTtsEngine(runCfg, customVoices = emptyList())
+            val out = File(File(cacheDir, "preview").apply { mkdirs() }, "cloud_sheet_" + my + ".wav")
+            try {
+                promoteForeground()
+                preemptBackgroundForPreview()
+                previewEng = eng; cloudPreviewEng = eng
+                val r = try {
+                    eng.synthesize(t, TtsParams(0, 1f), out)
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    Log.e(TAG, "云端好声音试听合成失败", e)
+                    if (my == previewGen.get()) {
+                        resumeAfterPreview(my, inheritPreviewPause(my))
+                        PlaybackLink.publishCloudPreview(CloudPreviewState.Failed(CloudTtsErrorText.humanize(e.message, key)))
+                    }
+                    null
+                }
+                if (r == null || my != previewGen.get()) return@launch
+                val resumeAfter = pauseForPreview(my)
+                cloudPreviewResume = resumeAfter
+                PlaybackLink.publishCloudPreview(CloudPreviewState.Playing(label, System.currentTimeMillis(), resumeAfter))
+                playCloudPreviewFile(out, my, label, resumeAfter, r.rtf, r.wallMs)
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Log.e(TAG, "云端好声音试听异常", e)
+                if (my == previewGen.get()) {
+                    resumeAfterPreview(my, inheritPreviewPause(my))
+                    PlaybackLink.publishCloudPreview(CloudPreviewState.Failed(CloudTtsErrorText.humanize(e.message, key)))
+                }
+            } finally {
+                if (previewEng === eng) previewEng = null
+                if (cloudPreviewEng === eng) cloudPreviewEng = null
+                runCatching { eng.release() }
+                onDemand.decrementAndGet()
+                if (my == previewGen.get()) previewing.set(false)
+                if (PlaybackLink.cloudPreview.value !is CloudPreviewState.Playing) retireIfIdle()
+            }
+        }
+    }
+
+    private fun playCloudPreviewFile(out: File, my: Long, label: String, resumeAfter: Boolean, rtf: Float, wallMs: Long) {
+        previewPlayer?.release()
+        previewPlayer = null
+        cloudPreviewEp = ExoPlayer.Builder(applicationContext).build().also { ep ->
+            ep.setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_SPEECH).build(), true)
+            ep.setMediaItem(MediaItem.fromUri(Uri.fromFile(out)))
+            ep.addListener(object : Player.Listener {
+                override fun onPlaybackStateChanged(state: Int) {
+                    if (state == Player.STATE_ENDED && cloudPreviewMy == my) {
+                        ep.release(); if (cloudPreviewEp === ep) cloudPreviewEp = null
+                        cloudPreviewMy = -1L; cloudPreviewResume = false
+                        resumeAfterPreview(my, resumeAfter)
+                        PlaybackLink.publishCloudPreview(CloudPreviewState.Done(label))
+                        runCatching { out.delete() }
+                        retireIfIdle()
+                    }
+                }
+                override fun onPlayerError(error: PlaybackException) {
+                    Log.e(TAG, "云端好声音试听播放失败", error)
+                    if (cloudPreviewMy != my) return
+                    ep.release(); if (cloudPreviewEp === ep) cloudPreviewEp = null
+                    cloudPreviewMy = -1L; cloudPreviewResume = false
+                    resumeAfterPreview(my, resumeAfter)
+                    PlaybackLink.publishCloudPreview(CloudPreviewState.Failed("声音文件播不出来（" + (error.message ?: "解码失败") + "），请换一句再试"))
+                    runCatching { out.delete() }
+                    retireIfIdle()
+                }
+            })
+            ep.prepare(); ep.play()
+        }
+        log("PREVIEW", "云端好声音试听开始播放", mapOf("bytes" to out.length(), "rtf" to "%.2f".format(rtf), "wallMs" to wallMs, "pausedPlayback" to resumeAfter))
+    }
+
+    override fun stopCloudPreview() {
+        previewGen.incrementAndGet()
+        previewing.set(false)
+        cloudPreviewJob?.cancel(); cloudPreviewJob = null
+        cloudPreviewEng?.cancel(); cloudPreviewEng = null
+        if (previewEng is CloudTtsEngine) previewEng = null
+        cancelCloudPreviewPlayback(restoreSpeech = true)
+        val held = previewPause.get()
+        if (held != null && phase == SessionState.PAUSED) resumeAfterPreview(held.first, true)
+        PlaybackLink.publishCloudPreview(CloudPreviewState.Idle)
+        retireIfIdle()
+    }
+
     override suspend fun previewVoice(voiceId: String, text: String, force: Boolean): Pair<CommandStatus, String> {
         // 选引擎（可能要加载模型，慢的十几秒）、等后台合成让路、合成本身都放到独立协程：此前整段挂在指令互斥锁上，
         // 「暂停」等指令要等试听合成完才执行；播讲还会先被暂停、再去本地引擎后面排一整条素材的队（2026-12-23 复审 H1）
         val t = text.trim()
         val my = previewGen.incrementAndGet()
+        cancelCloudPreviewPlayback(restoreSpeech = false)
+        PlaybackLink.publishCloudPreview(CloudPreviewState.Idle)
         previewEng?.cancel()   // 连点两次：上一次还在合成的那路作废。只掐它用的那个引擎实例，不碰播讲正在等的按需合成
         scope.launch {
             previewing.set(true); onDemand.incrementAndGet()
             try {
                 val fail = previewVoiceNow(voiceId, t, my)
-                if (fail != null && my == previewGen.get()) PlaybackLink.emitResult(CommandResult("preview:" + System.currentTimeMillis(), CommandStatus.FAILED, fail))
-            } finally { onDemand.decrementAndGet(); previewing.set(false) }
+                if (fail != null && my == previewGen.get()) {
+                    resumeAfterPreview(my, inheritPreviewPause(my))
+                    PlaybackLink.emitResult(CommandResult("preview:" + System.currentTimeMillis(), CommandStatus.FAILED, fail))
+                }
+            } finally { onDemand.decrementAndGet(); if (my == previewGen.get()) previewing.set(false) }
         }
         return CommandStatus.QUEUED to ""
     }
@@ -2813,6 +2957,8 @@ class PlaybackService : MediaSessionService() {
         // 试听只合成开头（≤110 字、句末截断），否则一条 300 多字的解读稿要等几分钟才有声音
         val targets = mats.map { it.previewTarget() }
         val my = previewGen.incrementAndGet()
+        cancelCloudPreviewPlayback(restoreSpeech = false)
+        PlaybackLink.publishCloudPreview(CloudPreviewState.Idle)
         previewEng?.cancel()   // 连点两次：上一次还在合成的那路作废
         // 合成放到独立协程：不占着指令互斥锁（否则试听期间「暂停」等指令要等合成完才执行）
         scope.launch {
@@ -2831,7 +2977,7 @@ class PlaybackService : MediaSessionService() {
                         })?.let { t to it }
                     }
                 }.getOrNull()
-            } finally { onDemand.decrementAndGet(); previewing.set(false) }
+            } finally { onDemand.decrementAndGet(); if (my == previewGen.get()) previewing.set(false) }
             if (my != previewGen.get()) return@launch   // 被新的试听顶掉
             if (pairs.isNullOrEmpty()) {
                 // 没走到出声：若接手了上一代试听按下的暂停，要替它恢复，播讲不能停在「已暂停」

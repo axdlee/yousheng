@@ -11,72 +11,111 @@ import com.yousheng.live.core.data.SettingsRepository
 import com.yousheng.live.core.data.db.AiCallLogDao
 import com.yousheng.live.engine.ai.LlmClient
 import com.yousheng.live.engine.ai.LlmConfig
-import com.yousheng.live.engine.ai.LlmException
-import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
+data class AiFeedback(val text: String, val ok: Boolean)
+
 /** F-12 自定义 Provider：OpenAI 兼容接口配置、连接测试、调用记录与 token 用量。 */
 class AiSettingsViewModel(private val settings: SettingsRepository, private val client: LlmClient, private val calls: AiCallLogDao) : ViewModel() {
 
     val config = settings.llm.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), LlmConfig())
     val autoReview = settings.aiSettings.map { it.autoReview }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
-    /** 调用记录分页（每页 30 条）：点「加载更多」把 LIMIT 调大一页重新查 */
     private val callPager = LimitPager(30)
     val callLog = callPager.flow { calls.recent(it) }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val callTotal = calls.observeCount().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
     fun loadMoreCalls() = callPager.more()
-    /** 今日已用 token：按 ai_call_log 全天精确求和（原先只统计最近 30 条调用记录，调用多了会少算）。 */
     val todayTokens = kotlinx.coroutines.flow.combine(callLog, com.yousheng.live.core.data.dayStartFlow()) { _, day -> day }.map { calls.tokensSince(it) }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0L)
 
-    private val _message = MutableSharedFlow<String>(extraBufferCapacity = 4)
-    val message = _message
+    /** 保存/清除 Key 的就地反馈（内联横幅展示，不走 snackbar，避免与全局提示叠两层） */
+    val feedback = MutableStateFlow<AiFeedback?>(null)
+    fun dismissFeedback() { feedback.value = null }
+
     val testResult = MutableStateFlow<String?>(null)
+    val testOk = MutableStateFlow<Boolean?>(null)
     val testing = MutableStateFlow(false)
 
-    /** 最近拉取到的模型列表（持久化缓存，换服务商后重新拉取覆盖） */
     val models = settings.llmModelCache.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val fetching = MutableStateFlow(false)
     val fetchMsg = MutableStateFlow<String?>(null)
+    val fetchOk = MutableStateFlow<Boolean?>(null)
+
+    private fun errText(e: Throwable, fallback: String): String {
+        if (LlmClient.isCleartextBlocked(e)) return LlmClient.CLEARTEXT_HINT
+        val f = runCatching { LlmClient.friendly(e) }.getOrNull()?.takeIf { it.isNotBlank() }
+        return f ?: (e.message?.takeIf { it.isNotBlank() } ?: fallback)
+    }
 
     /** 表单里 Key 留空 = 沿用已保存的 Key */
     private suspend fun withSavedKey(c: LlmConfig): LlmConfig = if (c.apiKey.isNotBlank()) c else c.copy(apiKey = settings.llmConfig().apiKey)
 
-    /** 用户 2026-12-20：服务商支持拉模型列表的就不让用户手写模型名 */
     fun fetchModels(c: LlmConfig) = viewModelScope.launch {
+        if (fetching.value) return@launch
         fetching.value = true
-        fetchMsg.value = "拉取中…"
+        fetchMsg.value = "正在拉取模型列表…"
+        fetchOk.value = null
         try {
-            val list = client.listModels(withSavedKey(c).copy(timeoutSec = 20))
+            val effective = withSavedKey(c).copy(timeoutSec = 20, dailyTokenLimit = Long.MAX_VALUE)
+            if (effective.apiKey.isBlank()) {
+                fetchOk.value = false
+                fetchMsg.value = "还没填 API Key：先填 Key 再拉取模型列表（大多数服务商不登录不给列表）。"
+                return@launch
+            }
+            val list = client.listModels(effective)
             settings.saveLlmModelCache(list)
-            fetchMsg.value = "已拉取 " + list.size + " 个模型，点模型框右侧「选」"
-        } catch (e: LlmException) {
-            fetchMsg.value = e.message ?: "拉取失败"
+            fetchOk.value = true
+            fetchMsg.value = "已拉取 " + list.size + " 个模型：点上方模型输入框右侧的「选」直接挑（下次进来不用重拉）"
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            // 非 LlmException（如 SSL/未知主机被包成其他异常）也要落地，否则 fetching 卡死、按钮永久禁用
-            fetchMsg.value = "拉取失败：" + (e.message ?: e.javaClass.simpleName)
+            fetchOk.value = false
+            fetchMsg.value = errText(e, "拉取模型列表失败，请检查 Base URL 与 Key")
         } finally { fetching.value = false }
     }
 
-    /** 读一次真实持久化配置（stateIn 的初始值是默认值，不能拿来填表单）。 */
     suspend fun current(): LlmConfig = settings.llmConfig()
-    fun save(c: LlmConfig) = viewModelScope.launch { settings.saveLlm(c); _message.emit("已保存") }
-    fun clearKey() = viewModelScope.launch { settings.clearLlmKey(); _message.emit("已清除 API Key") }
+
+    fun save(c: LlmConfig) = viewModelScope.launch {
+        settings.saveLlm(c)
+        feedback.value = AiFeedback("已保存并立即生效。未粘贴新 Key 时会保留已保存的 Key。", ok = true)
+    }
+
+    fun clearKey() = viewModelScope.launch {
+        settings.clearLlmKey()
+        testResult.value = null
+        testOk.value = null
+        feedback.value = AiFeedback("已清除云端 AI 的 API Key（云端好声音的 Key 不受影响）。本地离线播讲照常可用。", ok = true)
+    }
+
     fun setAutoReview(on: Boolean) = viewModelScope.launch { settings.setAutoReview(on) }
 
-    /** 连接测试：发一条最小对话，报告延迟、模型名与脱敏后的错误。 */
+    /** 连接测试：发一条最小对话，报告延迟、模型名与脱敏后的错误（含普通网络/SSL 异常，绝不让协程崩溃）。 */
     fun testConnection(c: LlmConfig) = viewModelScope.launch {
+        if (testing.value) return@launch
         testing.value = true
-        testResult.value = "测试中…"
+        testResult.value = "正在用当前填写的地址、模型和 Key 发一条测试消息…"
+        testOk.value = null
         val t0 = System.currentTimeMillis()
         try {
-            val r = client.chat(withSavedKey(c).copy(timeoutSec = 20, dailyTokenLimit = Long.MAX_VALUE), listOf("user" to "只回复两个字：收到"), purpose = "connection_test")
-            testResult.value = "成功：" + r.content.trim().take(40) + "（" + (System.currentTimeMillis() - t0) + " ms，模型 " + r.model + "）"
-        } catch (e: LlmException) {
-            testResult.value = "失败：" + e.message
+            val effective = withSavedKey(c).copy(timeoutSec = 20, dailyTokenLimit = Long.MAX_VALUE)
+            if (effective.apiKey.isBlank()) {
+                testOk.value = false
+                testResult.value = "还没填 API Key。粘贴 Key 后再点「连接测试」。"
+                return@launch
+            }
+            val r = client.chat(effective, listOf("user" to "只回复两个字：收到"), purpose = "connection_test")
+            testOk.value = true
+            val preview = r.content.trim().replace(Regex("\\s+"), " ").take(20)
+            testResult.value = "连接成功：模型「" + r.model + "」耗时 " + (System.currentTimeMillis() - t0) + " ms\n回复预览：" + preview + "\n记得点「保存」让配置生效到播讲。"
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            testOk.value = false
+            testResult.value = errText(e, "连接失败")
         } finally { testing.value = false }
     }
 
