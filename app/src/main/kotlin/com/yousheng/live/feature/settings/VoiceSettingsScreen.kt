@@ -163,6 +163,7 @@ class VoiceSettingsViewModel(private val settings: SettingsRepository) : ViewMod
     fun setThermalGuard(v: String) = viewModelScope.launch { settings.setThermalGuard(v) }
     fun setZipThreads(n: Int) = viewModelScope.launch { settings.setZipThreads(n) }
     fun setZipSteps(n: Int) = viewModelScope.launch { settings.setZipSteps(n) }
+    fun setVoiceStrict(on: Boolean) = viewModelScope.launch { settings.setVoiceStrict(on) }
 
     fun setEnabled(on: Boolean) = viewModelScope.launch { settings.setPttEnabled(on) }
     fun setMaxSeconds(n: Int) = viewModelScope.launch { settings.setPttMaxSeconds(n) }
@@ -445,10 +446,17 @@ fun VoiceSettingsScreen(onBack: () -> Unit, onOpenVoices: () -> Unit = {}, focus
                         }
                     }
                     Text("3 步约 1 倍实时，4 步更稳但慢两成；2 步错字多已移除。语速在方案或音色里调（播放器变速），合成固定 1 倍速。", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                    Hairline()
+                    YsSwitchRow(
+                        "固定音色不换声",
+                        help = "默认关：首选引擎失败会按兜底顺序换到其它引擎，实际播出的可能不是当前音色。开启后固定模式只留在当前音色的引擎上，它失败就停播垫底乐，不悄悄换成别人的声音。随机池 / AI 搭配不受影响",
+                        subtitle = "只认当前音色；首选引擎失败宁可垫场也不换声",
+                        checked = settings.voiceStrict,
+                        onChange = { vm.setVoiceStrict(it) },
+                    )
                 }
             }
             YsSectionLabel("多音字纠正", help = "听到读错的词 → 换成读法唯一的同音字。自己加的规则全局替换、先于内置执行，可覆盖内置规则")
-            PolyphoneCard(vm, settings)
             PolyphoneCard(vm, settings)
             YsSectionLabel("底乐闪避", help = "播讲开始时底乐压低、说完回升的渐变时长；直播想更自然就调长一点，想干脆就调短")
             YsCard {

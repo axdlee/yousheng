@@ -57,6 +57,8 @@ data class Settings(
     val zipThreads: Int = 4,
     /** ZipVoice flow 步数：2 快速 / 3 均衡（默认）/ 4 稳。2026-12-20 用户要求默认 2→3：Mac 回环评测 3 步 CER 2.0% 优于 2 步 3.7%、相似度 0.881 对 0.865、大跳变 22/s 对 29/s */
     val zipSteps: Int = 3,
+    /** 固定音色不换声（ADR 0029，默认关）：voiceMode=fixed 时只留在当前音色的引擎上，首选失败宁可垫场也不悄悄换别人的声音；随机 / AI 搭配不受限 */
+    val voiceStrict: Boolean = false,
     /** 模型下载源（engine/model/DownloadMirrors）：auto = 按测速排名自动选最快 / 某个源的 id */
     val mirrorId: String = "auto",
     /** 最近一次测速排名（快的在前）与测速时间；排名过期或为空时下次下载前自动重测 */
@@ -120,6 +122,7 @@ class SettingsRepository(private val context: Context, private val secrets: Secr
         val thermalGuard = stringPreferencesKey("thermal_guard")
         val zipThreads = intPreferencesKey("zip_threads")
         val zipSteps = intPreferencesKey("zip_steps")
+        val voiceStrict = booleanPreferencesKey("voice_strict")
         val mirrorId = stringPreferencesKey("mirror_id")
         val mirrorRank = stringPreferencesKey("mirror_rank")
         val mirrorTestedAt = longPreferencesKey("mirror_tested_at")
@@ -181,6 +184,7 @@ class SettingsRepository(private val context: Context, private val secrets: Secr
             thermalGuard = p[K.thermalGuard] ?: "relaxed",
             zipThreads = (p[K.zipThreads] ?: 4).coerceIn(1, 8),
             zipSteps = (p[K.zipSteps] ?: 3).coerceIn(3, 4),
+            voiceStrict = p[K.voiceStrict] ?: false,
             mirrorId = p[K.mirrorId] ?: "auto",
             mirrorRank = (p[K.mirrorRank] ?: "").split(',').filter { it.isNotBlank() },
             mirrorTestedAt = p[K.mirrorTestedAt] ?: 0L,
@@ -243,6 +247,7 @@ class SettingsRepository(private val context: Context, private val secrets: Secr
     suspend fun setThermalGuard(v: String) = context.dataStore.edit { it[K.thermalGuard] = v }
     suspend fun setZipThreads(n: Int) = context.dataStore.edit { it[K.zipThreads] = n.coerceIn(1, 8) }
     suspend fun setZipSteps(n: Int) = context.dataStore.edit { it[K.zipSteps] = n }
+    suspend fun setVoiceStrict(on: Boolean) = context.dataStore.edit { it[K.voiceStrict] = on }
     suspend fun setMirror(id: String) = context.dataStore.edit { it[K.mirrorId] = id }
     suspend fun setMirrorCustom(prefix: String) = context.dataStore.edit { it[K.mirrorCustom] = prefix.trim() }
     suspend fun setAsrModel(id: String) = context.dataStore.edit { it[K.asrModel] = id }

@@ -18,7 +18,7 @@ class BackupPrefsTest {
         lastPlanId = "plan-a", voiceId = "zv:test-news-female", duoVoiceId = "cloud-anna",
         voiceVolume = 0.6f, musicVolume = 0.3f, autogen = false, aiRatio = 0.7f,
         voiceMode = "random", ttsEngine = "zipvoice", thermalGuard = "standard",
-        zipThreads = 6, zipSteps = 4, pauseScale = 170, craftStage = "make",
+        zipThreads = 6, zipSteps = 4, voiceStrict = true, pauseScale = 170, craftStage = "make",
         aiAutoReview = false, polyphoneFix = false, polyphoneRules = "[{\"from\":\"转\",\"to\":\"赚\"}]",
         onboarded = true,
         profile = BroadcasterProfile(name = "小筑", topics = listOf("葫芦手作"), background = "做了八年。", tone = "像老朋友", stages = listOf(StageRule("open", "开场", listOf("thoughts"), "轻一点"))),
@@ -34,6 +34,7 @@ class BackupPrefsTest {
         assertEquals(false, back.aiAutoReview)
         assertEquals(true, back.pttKeepAsr)
         assertEquals(4, back.zipSteps ?: -1)
+        assertEquals(true, back.voiceStrict)
     }
 
     @Test fun oldBackupWithoutNewFieldsDecodesToNulls() {

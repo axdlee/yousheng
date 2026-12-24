@@ -43,6 +43,7 @@ class BackupManager(private val context: Context, private val settings: Settings
         val thermalGuard: String? = null,
         val zipThreads: Int? = null,
         val zipSteps: Int? = null,
+        val voiceStrict: Boolean? = null,
         val pauseScale: Int? = null,
         val craftStage: String? = null,
         val aiAutoReview: Boolean? = null,
@@ -62,7 +63,7 @@ class BackupManager(private val context: Context, private val settings: Settings
             planId = s.lastPlanId, voiceId = s.voiceId, duoVoiceId = s.duoVoiceId,
             voiceVolume = s.voiceVolume, musicVolume = s.musicVolume, autogen = s.autogen, aiRatio = s.aiRatio,
             profile = BroadcasterProfile.encode(s.profile), voiceMode = s.voiceMode, ttsEngine = s.ttsEngine,
-            thermalGuard = s.thermalGuard, zipThreads = s.zipThreads, zipSteps = s.zipSteps, pauseScale = s.pauseScale,
+            thermalGuard = s.thermalGuard, zipThreads = s.zipThreads, zipSteps = s.zipSteps, voiceStrict = s.voiceStrict, pauseScale = s.pauseScale,
             craftStage = s.craftStage, aiAutoReview = s.aiAutoReview, polyphoneFix = s.polyphoneFix, polyphoneRules = s.polyphoneRules,
             pttEnabled = ptt.enabled, pttMaxSeconds = ptt.maxSeconds, pttKeepAsr = ptt.keepAsrLoaded,
         )
@@ -225,6 +226,7 @@ class BackupManager(private val context: Context, private val settings: Settings
                 p.thermalGuard?.let { settings.setThermalGuard(it) }
                 p.zipThreads?.let { settings.setZipThreads(it) }
                 p.zipSteps?.let { settings.setZipSteps(it) }
+                p.voiceStrict?.let { settings.setVoiceStrict(it) }
                 p.pauseScale?.let { settings.setPauseScale(it) }
                 p.craftStage?.let { settings.setCraftStage(it) }
                 p.aiAutoReview?.let { settings.setAutoReview(it) }

@@ -77,7 +77,9 @@ import com.yousheng.live.engine.tts.SuxinLightTtsEngine
 import com.yousheng.live.engine.tts.MatchaTtsEngine
 import com.yousheng.live.engine.tts.FixedLocalEngines
 import com.yousheng.live.engine.tts.moss.MossTtsEngine
-import com.yousheng.live.engine.tts.moss.MossCoverageVerifier
+import com.yousheng.live.engine.tts.TtsCoverageVerifier
+import com.yousheng.live.engine.tts.TtsFaultPolicy
+import com.yousheng.live.engine.tts.TtsFaultTracker
 import com.yousheng.live.engine.tts.SpeechPart
 import com.yousheng.live.engine.tts.TtsCapabilities
 import com.yousheng.live.engine.tts.TtsEngine
@@ -1070,13 +1072,13 @@ class PlaybackService : MediaSessionService() {
 
     /** 现在真要合成会先用哪个引擎：按 engineOrder 跳过冷却中 / 模型缺失 / 云端未配置的；只做便宜检查，不加载模型。
      *  全都不行时退回顺序里的第一个（只当标签用；真去合成时 synthesizeMaterial 仍按 engineOrder 逐个试） */
-    private suspend fun plannedEngineId(): String? = withContext(Dispatchers.IO) {
-        engineOrder().firstOrNull { id -> engineConfigured(id) && !engineCooling(id) }
-    } ?: engineOrder().firstOrNull()
+    private suspend fun plannedEngineId(mat: Material? = null): String? = withContext(Dispatchers.IO) {
+        engineOrder(mat).firstOrNull { id -> engineConfigured(id) && !engineCooling(id) }
+    } ?: engineOrder(mat).firstOrNull()
 
-    /** 当前引擎顺序里配置齐全的引擎 → 优先级（越小越优先），不看冷却 */
-    private suspend fun playableEngineRank(): Map<String, Int> = withContext(Dispatchers.IO) {
-        engineOrder().distinct().mapIndexed { i, id -> id to i }.filter { engineConfigured(it.first) }.toMap()
+    /** 当前引擎顺序里配置齐全的引擎 → 优先级（越小越优先），不看冷却；[mat] 给出时按这条素材的引擎顺序（MOSS 超短句排到最后） */
+    private suspend fun playableEngineRank(mat: Material? = null): Map<String, Int> = withContext(Dispatchers.IO) {
+        engineOrder(mat).distinct().mapIndexed { i, id -> id to i }.filter { engineConfigured(it.first) }.toMap()
     }
 
     /** 现在算「本场音色的音频」能直接播的缓存行，按引擎优先级从高到低排。
@@ -1101,10 +1103,10 @@ class PlaybackService : MediaSessionService() {
     private suspend fun findCached(mat: Material): AudioCache? {
         val v = voice ?: return null
         // 只读这条素材的行再按同一口径筛（此前每次条目边界 / 前瞻 / 补货查缓存都把整张 audio_cache 读出来，大库上白读，复审 L2）
-        val rank = playableEngineRank()
+        val rank = playableEngineRank(mat)
         val allRows = withContext(Dispatchers.IO) { db.audioCacheDao().byMaterial(mat.id) }
         val rows = if (rank.isEmpty()) emptyList() else rowsPlayableBy(allRows, v, rank)
-        if (rows.isEmpty() && com.yousheng.live.BuildConfig.DEBUG) Log.i("YS/CACHE", "缓存未命中 material=" + mat.title + " voice=" + v.id + " mode=" + settings.voiceMode + " engine=" + settings.ttsEngine + " planned=" + plannedEngineId() + " allRows=" + allRows.map { it.voiceId + "@" + it.engineId })
+        if (rows.isEmpty() && com.yousheng.live.BuildConfig.DEBUG) Log.i("YS/CACHE", "缓存未命中 material=" + mat.title + " voice=" + v.id + " mode=" + settings.voiceMode + " engine=" + settings.ttsEngine + " planned=" + plannedEngineId(mat) + " allRows=" + allRows.map { it.voiceId + "@" + it.engineId })
         val voices = allRows.map { it.voiceId }.distinct().mapNotNull { withContext(Dispatchers.IO) { db.voiceProfileDao().byId(it) } }.associateBy { it.id }
         for (c in rows) rowPlayable(mat, c, voices)?.let { return it }
         return null
@@ -1132,8 +1134,8 @@ class PlaybackService : MediaSessionService() {
     private suspend fun needsSynthesis(mat: Material): Boolean {
         if (mat.id in contentFailed) return false   // 所有引擎都读不出来，这场里不再重试（复审 H8）
         val best = findCached(mat) ?: return true
-        val order = engineOrder()
-        val planned = plannedEngineId() ?: return false
+        val order = engineOrder(mat)
+        val planned = plannedEngineId(mat) ?: return false
         fun rank(id: String) = order.indexOf(id).let { if (it < 0) Int.MAX_VALUE else it }
         return rank(best.engineId) > rank(planned)
     }
@@ -1152,7 +1154,8 @@ class PlaybackService : MediaSessionService() {
     }
     /** 送引擎文本的指纹（多音字规则按设置快照 s 施加）；是否合并段、吃不吃 pace 由 [SpeechParts] 按引擎家族静态判定 */
     private fun spokenPartsSig(mat: Material, v: VoiceProfile, duo: VoiceProfile?, s: Settings): String =
-        SpeechParts.fingerprint(mat, v, duo, s.pauseScale / 100f) { spoken(it, s) }
+        SpeechParts.fingerprint(mat, v, duo, s.pauseScale / 100f,
+            { spoken(it, s, v.engineId) }, { spoken(it, s, (duo ?: v).engineId) })
 
     /** 缓存签名（PRD F-13 cacheKey）：实际送引擎的每段文本 + 引擎与模型版本 + 主/第二音色与表演参数（第二音色的语速参与合成）+ 停顿倍率 + 补充词典版本 + 后处理版本。
      *  方案语速与主音色语速不在签名里：它们由播放器变速实现（第十轮，ADR 0021），改语速不作废音频。
@@ -1237,6 +1240,10 @@ class PlaybackService : MediaSessionService() {
     private var mossCooldownUntil = 0L
     private var mossLastFault: String = ""
     private var zipFailLogged = false
+    /** 每引擎连续失败计数（ADR 0029）：冷却分级与成功清零，只在服务主线程的合成协程里读写 */
+    private val engineFaults = TtsFaultTracker()
+    /** 其它本地引擎「疑似偏短」时的回识别抽查（与 MOSS 块级校验同一个实现，共用按住说话的 ASR） */
+    private val localCoverage = TtsCoverageVerifier { AppGraph.asr }
 
     /**
      * 本地模型文件就绪快照（引擎 id → 目录与缺失文件）：读盘只在 IO 线程做，主线程里的 publish() 与 unavailableReason() 只读缓存
@@ -1256,12 +1263,15 @@ class PlaybackService : MediaSessionService() {
         val faultAt = (e as? com.yousheng.live.engine.tts.FaultReportingTtsEngine)?.lastFaultAt ?: 0L
         if (faultAt < t0) return false
         val why = (e as? com.yousheng.live.engine.tts.FaultReportingTtsEngine)?.lastFault ?: "合成失败"
+        // ADR 0029：同一引擎连续失败冷却升级 45 s → 2 → 5 → 10 分钟（OOM 5 分钟起），成功一次清零
+        val coolMs = engineFaults.recordFailure(e.id, why)
+        val streak = engineFaults.consecutive(e.id)
         when (e) {
-            is CloudTtsEngine -> { cloudCooldownUntil = nowMs() + CLOUD_COOLDOWN_MS; cloudLastFault = why; log("TTS", "云端 TTS 合成失败，进入冷却", mapOf("error" to why, "cooldownMs" to CLOUD_COOLDOWN_MS)) }
-            is ZipVoiceTtsEngine -> { zipCooldownUntil = nowMs() + ZIP_COOLDOWN_MS; zipLastFault = why; log("TTS", "ZipVoice 合成失败，进入冷却", mapOf("error" to why, "cooldownMs" to ZIP_COOLDOWN_MS)) }
-            is SuxinLightTtsEngine -> { suxinCooldownUntil = nowMs() + ZIP_COOLDOWN_MS; suxinLastFault = why; log("TTS", "Suxin-Light 合成失败，进入冷却", mapOf("error" to why, "cooldownMs" to ZIP_COOLDOWN_MS)) }
-            is MatchaTtsEngine -> { matchaCooldownUntil = nowMs() + ZIP_COOLDOWN_MS; matchaLastFault = why; log("TTS", "Matcha-Baker 合成失败，进入冷却", mapOf("error" to why, "cooldownMs" to ZIP_COOLDOWN_MS)) }
-            is MossTtsEngine -> { mossCooldownUntil = nowMs() + ZIP_COOLDOWN_MS; mossLastFault = why; log("TTS", "MOSS-TTS-Nano 合成失败，进入冷却", mapOf("error" to why, "cooldownMs" to ZIP_COOLDOWN_MS)) }
+            is CloudTtsEngine -> { cloudCooldownUntil = nowMs() + coolMs; cloudLastFault = why; log("TTS", "云端 TTS 合成失败，进入冷却", mapOf("error" to why, "cooldownMs" to coolMs, "streak" to streak)) }
+            is ZipVoiceTtsEngine -> { zipCooldownUntil = nowMs() + coolMs; zipLastFault = why; log("TTS", "ZipVoice 合成失败，进入冷却", mapOf("error" to why, "cooldownMs" to coolMs, "streak" to streak)) }
+            is SuxinLightTtsEngine -> { suxinCooldownUntil = nowMs() + coolMs; suxinLastFault = why; log("TTS", "Suxin-Light 合成失败，进入冷却", mapOf("error" to why, "cooldownMs" to coolMs, "streak" to streak)) }
+            is MatchaTtsEngine -> { matchaCooldownUntil = nowMs() + coolMs; matchaLastFault = why; log("TTS", "Matcha-Baker 合成失败，进入冷却", mapOf("error" to why, "cooldownMs" to coolMs, "streak" to streak)) }
+            is MossTtsEngine -> { mossCooldownUntil = nowMs() + coolMs; mossLastFault = why; log("TTS", "MOSS-TTS-Nano 合成失败，进入冷却", mapOf("error" to why, "cooldownMs" to coolMs, "streak" to streak)) }
             else -> return false
         }
         lastSynthError = why
@@ -1279,7 +1289,7 @@ class PlaybackService : MediaSessionService() {
         var contentError: String? = null     // 这一轮里遇到过的「内容读不出来」
         var otherError: String? = null       // 这一轮里遇到过的、引擎没记故障的其它失败（未加载 / 输出异常…）
         var infraError: String? = null       // 这一轮里遇到过的引擎 / 配置故障（进了冷却，或模型 / 云端不可用）
-        for (engineId in engineOrder()) {
+        for (engineId in engineOrder(mat)) {
             // 没人要这份音频了（播讲已停，也不是试听 / 预合成）：不再逐个引擎试。
             // 实测：补货在本地锁后面排到停止之后，锁一放开就接着合成，每个引擎都瞬间失败，却把 Matcha / MOSS / Suxin 逐个加载了一遍
             if (onDemand.get() + bgDemand.get() == 0 || (session == null && !previewing.get() && !preSynthing.get())) { lastSynthError = PREEMPTED; return null }
@@ -1332,7 +1342,8 @@ class PlaybackService : MediaSessionService() {
      * 没有固定音色时「自动」= 云端优先（已配置 Key）：Ace 3 真机实测本地 ZipVoice int8 合成 RTF 1.5–2.5 跑不过实时、
      * 两分钟内温控升到 3、输出带杂音，云端 CosyVoice2 音质与延迟都更好；本地只做离线/失败兜底（ADR 0010 修订）。
      */
-    private fun engineOrder(): List<String> = when (settings.ttsEngine) {
+    private fun engineOrder(mat: Material? = null): List<String> {
+        val base = when (settings.ttsEngine) {
         "zipvoice" -> listOf(ZipVoiceTtsEngine.ID)
         "suxin-light" -> listOf(SuxinLightTtsEngine.ID)
         MatchaTtsEngine.ID -> listOf(MatchaTtsEngine.ID)
@@ -1355,6 +1366,17 @@ class PlaybackService : MediaSessionService() {
                 else -> local + CloudTtsEngine.ID
             }
         }
+        }
+        var out = base
+        // 「固定音色不换声」（ADR 0029，默认关）：固定模式只留在当前音色的引擎上——首选引擎失败宁可垫场，也不悄悄换成别人的声音。
+        // 随机 / AI 搭配本来就会换音色，不受此限；过滤后为空（音色引擎与显式指定的引擎不符）时退回原顺序
+        if (settings.voiceStrict && settings.voiceMode == "fixed") voice?.engineId?.let { ve ->
+            out.filter { it == ve }.takeIf { it.isNotEmpty() }?.let { out = it }
+        }
+        // MOSS 超短句不稳（实测 2–6 字 6 条里 5 条续说 / 幻听）：自动兜底链里把它排到最后；显式指定 MOSS 引擎或固定 MOSS 音色的顺序本来只有 MOSS，不动
+        if (mat != null && out.size > 1 && out.contains(MossTtsEngine.ID) && settings.ttsEngine != MossTtsEngine.ID &&
+            TtsSanity.tooShortForMoss(mat.speechText.ifBlank { mat.displayText })) out = out.filter { it != MossTtsEngine.ID } + MossTtsEngine.ID
+        return out
     }
 
     /** 音色现在能不能用；不能用时返回给用户看的原因（云端没配 Key / 参考文本含英文 / 模型缺失 / 已停用引擎） */
@@ -1485,13 +1507,14 @@ class PlaybackService : MediaSessionService() {
     @Volatile private var polyRules: List<PolyphoneFixer.Rule> = emptyList()
 
     /** 送给 TTS 的文本：先 [SpokenText.clean] 去 Markdown/emoji/网址（所有引擎，云端会念星号），再多音字消歧；只改朗读文本，不动素材、不进提示词（ADR 0015）。
-     *  数字/字母翻中文读法（[SpokenText.localize]）在本地引擎入口做，云端 CosyVoice 自己会读 */
-    private fun spoken(text: String): String = spoken(text, settings)
-
-    /** 按给定的设置快照算：启动时核对缓存签名，服务里的 settings 还没收到第一帧，不能读字段 */
-    private fun spoken(text: String, s: Settings): String {
+     *  数字/字母翻中文读法（[SpokenText.localize]）在本地引擎入口做，云端 CosyVoice 自己会读。
+     *  多音字同音替换只给 ZipVoice（[engineId] 是引擎 id）：它的中文 G2P 完全靠词典、没有词级消歧（ADR 0015）；
+     *  Suxin / Matcha 自带词级 G2P，MOSS 用官方文本归一，换字会绕过它们自己的词级读音（ADR 0027 遗留，ADR 0029 收口）。 */
+    private fun spoken(text: String, s: Settings, engineId: String? = null): String {
         if (s.polyphoneRules != polyRulesKey) { polyRulesKey = s.polyphoneRules; polyRules = PolyphoneFixer.decode(s.polyphoneRules) }
-        val out = PolyphoneFixer.apply(SpokenText.clean(text), s.polyphoneFix, polyRules)
+        val clean = SpokenText.clean(text)
+        if (engineId != null && engineId != ZipVoiceTtsEngine.ID) return clean
+        val out = PolyphoneFixer.apply(clean, s.polyphoneFix, polyRules)
         if (out != text && com.yousheng.live.BuildConfig.DEBUG) Log.i("YS/TTS", "多音字消歧：" + text + " → " + out)
         return out
     }
@@ -1532,18 +1555,8 @@ class PlaybackService : MediaSessionService() {
         if (duoRaw != null && duoEng == null) log("TTS", "第二音色引擎不可用，本条对白先用主音色合成", mapOf("duo" to duoRaw.displayName, "engine" to eng.id))
         // 本地引擎段合并（同角色相邻段一次合成，省掉每段 0.5–1 s 的参考编码）
         val parts = if (eng is ZipVoiceTtsEngine || duoEng is ZipVoiceTtsEngine) SpeechParts.mergeForLocal(rendered) else rendered
-        // 送引擎文本只算一次，合成用的就是它
-        val texts = parts.map { spoken(it.text, s0) }
-        var mainRole: String? = null
-        // 建目录、清 10 分钟前的半截临时文件都在 IO 线程（主线程碰盘会触发 StrictMode）
-        val (target, tmpDir) = withContext(Dispatchers.IO) {
-            File(audioDir, mat.id + "_" + v.id + (duoRaw?.let { "_" + it.id } ?: "") + ".wav") to
-                File(cacheDir, "tts").apply { mkdirs(); listFiles()?.filter { (System.currentTimeMillis() - it.lastModified()).coerceAtLeast(0L) > 10 * 60_000L }?.forEach { it.delete() } }
-        }
-        val rate = eng.capabilities().sampleRate.takeIf { it > 0 } ?: 24000
-        val chunks = ArrayList<ShortArray>()
-        val t0 = nowMs()
         // 角色分配在合成前一次算好（并行时首段角色即主播）
+        var mainRole: String? = null
         val roleVoices = parts.map { part ->
             when {
                 duo == null || part.role == null -> v
@@ -1553,6 +1566,16 @@ class PlaybackService : MediaSessionService() {
                 else -> { if (mainRole == null) mainRole = part.role; if (part.role == mainRole) v else duo }
             }
         }
+        // 送引擎文本只算一次，合成用的就是它；多音字同音替换按每段实际用的音色家族引擎决定（只给 ZipVoice，ADR 0029）
+        val texts = parts.mapIndexed { i, p -> spoken(p.text, s0, roleVoices[i].engineId) }
+        // 建目录、清 10 分钟前的半截临时文件都在 IO 线程（主线程碰盘会触发 StrictMode）
+        val (target, tmpDir) = withContext(Dispatchers.IO) {
+            File(audioDir, mat.id + "_" + v.id + (duoRaw?.let { "_" + it.id } ?: "") + ".wav") to
+                File(cacheDir, "tts").apply { mkdirs(); listFiles()?.filter { (System.currentTimeMillis() - it.lastModified()).coerceAtLeast(0L) > 10 * 60_000L }?.forEach { it.delete() } }
+        }
+        val rate = eng.capabilities().sampleRate.takeIf { it > 0 } ?: 24000
+        val chunks = ArrayList<ShortArray>()
+        val t0 = nowMs()
         if (duo != null && parts.any { it.role != null }) Log.i("YS/TTS", "双人对话 segments=" + parts.size + " 主音色=" + v.displayName + " 第二音色=" + duo.displayName + " 对白段=" + parts.count { it.role == SoundScriptRenderer.DIALOGUE_ROLE })
         val rawRate = intArrayOf(0)
         /** 合成一段并重采样到引擎输出率；失败返回 null。第二音色那段用它自己家族的引擎。 */
@@ -1590,16 +1613,22 @@ class PlaybackService : MediaSessionService() {
             if (data == null) { if (pe !== eng && penalize(pe, t0)) Log.i("YS/TTS", "第二音色引擎失败：" + lastSynthError); return null }
             // 带限重采样：云端可能回 44.1k，线性插值会把高频折成杂音
             val pcm = if (data.sampleRate == rate) data.samples else PcmDecoder.resample(data.samples, data.sampleRate, rate)
-            // 时长兜底（A1，2026-12-24）：模型续说 / 复读（MOSS 超短句「下一首。」实测 7.1 s / 4 字）按时长上限重抽一次，仍异常按「输出异常」失败换下一个引擎
+            // 时长兜底（A1，2026-12-24；ADR 0029 统一上下限）：模型续说 / 复读（MOSS 超短句「下一首。」实测 7.1 s / 4 字）或明显过短（吞字 / 空转）重抽一次，仍异常按「输出异常」失败换下一个引擎
             val durationMs = pcm.size * 1000L / rate
-            if (TtsSanity.isOverrunMs(durationMs, chars)) {
+            var problem = TtsSanity.problem(durationMs, chars)
+            // 其它本地引擎没有 MOSS 的块级回识别：只在时长「疑似偏短」时抽查一次内容覆盖率（历史正常样本最短 0.13 秒/字，不会触发）
+            if (problem == null && pe !is MossTtsEngine && pe !is CloudTtsEngine && TtsSanity.suspiciouslyShort(durationMs, chars)) {
+                val bad = try { localCoverage.verify(texts[i], FloatArray(pcm.size) { pcm[it] / 32768f }, rate) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { Log.w(TAG, "回识别抽查异常，放行: " + e.message); null }
+                if (bad != null) problem = "回识别校验未过（" + bad + "）"
+            }
+            if (problem != null) {
                 if (attempt == 0 && onDemand.get() + bgDemand.get() > 0 && (session != null || previewing.get() || preSynthing.get())) {
                     attempt = 1
-                    log("TTS", "时长异常，重抽一次", mapOf("engine" to pe.id, "title" to mat.title, "chars" to chars, "durationMs" to durationMs, "capMs" to TtsSanity.maxDurationMs(chars)))
+                    log("TTS", "输出时长异常，重抽一次", mapOf("engine" to pe.id, "title" to mat.title, "chars" to chars, "durationMs" to durationMs, "problem" to problem, "capMs" to TtsSanity.maxDurationMs(chars), "floorMs" to TtsSanity.minDurationMs(chars)))
                     continue
                 }
-                lastUnknownError = "输出异常：时长明显超过文本长度（疑似续说或复读）"
-                Log.e(TAG, "合成失败 " + mat.title + ": 时长 " + durationMs + " ms 超过上限 " + TtsSanity.maxDurationMs(chars) + " ms（" + chars + " 字，引擎 " + pe.id + "），重抽后仍异常")
+                lastUnknownError = problem
+                Log.e(TAG, "合成失败 " + mat.title + ": " + problem + "（时长 " + durationMs + " ms，" + chars + " 字，引擎 " + pe.id + "，上限 " + TtsSanity.maxDurationMs(chars) + " ms，下限 " + TtsSanity.minDurationMs(chars) + " ms），重抽后仍异常")
                 if (pe !== eng && penalize(pe, t0)) Log.i("YS/TTS", "第二音色引擎失败：" + lastSynthError)
                 return null
             }
@@ -1673,6 +1702,9 @@ class PlaybackService : MediaSessionService() {
             return null
         }
         trimAudioCache()
+        // 成功一次就把该引擎的连续失败计数清零（ADR 0029）
+        engineFaults.recordSuccess(eng.id)
+        if (duoEng != null) engineFaults.recordSuccess(duoEng.id)
         log("TTS", "合成完成", mapOf("engine" to eng.id, "duo" to duoEng?.id, "material" to mat.title, "durationMs" to durationMs, "wallMs" to nowMs() - t0, "srcRate" to rawRate[0], "rtf" to "%.2f".format((nowMs() - t0).toFloat() / durationMs.coerceAtLeast(1))))
         return cache
     }
@@ -1794,6 +1826,7 @@ class PlaybackService : MediaSessionService() {
         return try {
             eng.prepare()
             suxinInst = eng
+            engineFaults.recordSuccess(SuxinLightTtsEngine.ID)
             engine = eng
             withContext(Dispatchers.IO) { FixedLocalEngines.syncAll(applicationContext, db.voiceProfileDao()) }   // 内部按模型文件决定建不建音色行：读盘放 IO
             if (voice == null || sameFamily(voice!!, eng)) { voice = pickVoiceFor(eng) ?: voice; refreshReadyAudio() }
@@ -1802,7 +1835,7 @@ class PlaybackService : MediaSessionService() {
         } catch (e: Exception) {
             suxinInst = null
             if (engine === eng) engine = null
-            suxinCooldownUntil = nowMs() + ZIP_COOLDOWN_MS
+            suxinCooldownUntil = nowMs() + engineFaults.recordFailure(SuxinLightTtsEngine.ID, e.message)   // ADR 0029：连续失败冷却升级
             suxinLastFault = e.message.orEmpty()
             Log.e(TAG, "Suxin-Light 初始化失败", e)
             eng.release()
@@ -1825,6 +1858,7 @@ class PlaybackService : MediaSessionService() {
         return try {
             eng.prepare()
             matchaInst = eng
+            engineFaults.recordSuccess(MatchaTtsEngine.ID)
             engine = eng
             withContext(Dispatchers.IO) { FixedLocalEngines.syncAll(applicationContext, db.voiceProfileDao()) }   // 内部按模型文件决定建不建音色行：读盘放 IO
             if (voice == null || sameFamily(voice!!, eng)) { voice = pickVoiceFor(eng) ?: voice; refreshReadyAudio() }
@@ -1833,7 +1867,7 @@ class PlaybackService : MediaSessionService() {
         } catch (e: Exception) {
             matchaInst = null
             if (engine === eng) engine = null
-            matchaCooldownUntil = nowMs() + ZIP_COOLDOWN_MS
+            matchaCooldownUntil = nowMs() + engineFaults.recordFailure(MatchaTtsEngine.ID, e.message)   // ADR 0029：连续失败冷却升级
             matchaLastFault = e.message.orEmpty()
             Log.e(TAG, "Matcha-Baker 初始化失败", e)
             eng.release()
@@ -1844,6 +1878,14 @@ class PlaybackService : MediaSessionService() {
     /** MOSS-TTS-Nano（18 个内置音色，本地备用）：与 Matcha 同一套约束——模型缺失/冷却返回 null，已就绪直接复用；线程数复用 zipThreads。 */
     private suspend fun mossEngine(): TtsEngine? = engineMutex.withLock { mossEngineLocked() }
 
+    /** 系统当前可用内存（ActivityManager.MemoryInfo.availMem，含可回收缓存）；系统自报低内存时按 0 算 */
+    private fun memoryAvailBytes(): Long {
+        val am = getSystemService(android.app.ActivityManager::class.java) ?: return Long.MAX_VALUE
+        val mi = android.app.ActivityManager.MemoryInfo()
+        am.getMemoryInfo(mi)
+        return if (mi.lowMemory) 0L else mi.availMem
+    }
+
     private suspend fun mossEngineLocked(): TtsEngine? {
         if (nowMs() < mossCooldownUntil) return null
         mossInst?.takeIf { it.isPrepared }?.let { engine = it; return it }
@@ -1852,10 +1894,19 @@ class PlaybackService : MediaSessionService() {
             log("TTS", "MOSS-TTS-Nano 模型缺失", mapOf("dir" to st.dir.absolutePath, "missing" to st.missing))
             return null
         }
-        val eng = MossTtsEngine(applicationContext, settings.zipThreads.coerceIn(1, 8), MossCoverageVerifier { AppGraph.asr })   // 回识别校验复用按住说话的 ASR（默认 Paraformer）
+        // 加载前先看可用内存（ADR 0029）：MOSS 冷启动峰值 RSS 1.8–1.9 GB，余量不够硬加载会被 lmkd 杀掉或把直播 App 挤掉
+        val avail = withContext(Dispatchers.IO) { memoryAvailBytes() }
+        if (!TtsFaultPolicy.enoughForMoss(avail)) {
+            mossCooldownUntil = nowMs() + TtsFaultPolicy.MOSS_LOW_MEM_COOLDOWN_MS
+            mossLastFault = "可用内存不足（剩 " + avail / 1024 / 1024 + " MB，MOSS 需要约 2.2 GB）"
+            log("TTS", "MOSS 可用内存不足，暂不加载", mapOf("availMb" to avail / 1024 / 1024, "needMb" to TtsFaultPolicy.MOSS_MIN_AVAIL_BYTES / 1024 / 1024))
+            return null
+        }
+        val eng = MossTtsEngine(applicationContext, settings.zipThreads.coerceIn(1, 8), TtsCoverageVerifier { AppGraph.asr })   // 回识别校验复用按住说话的 ASR（默认 Paraformer）
         return try {
             eng.prepare()
             mossInst = eng
+            engineFaults.recordSuccess(MossTtsEngine.ID)
             engine = eng
             withContext(Dispatchers.IO) { FixedLocalEngines.syncAll(applicationContext, db.voiceProfileDao()) }   // 内部按模型文件决定建不建音色行：读盘放 IO
             if (voice == null || sameFamily(voice!!, eng)) { voice = pickVoiceFor(eng) ?: voice; refreshReadyAudio() }
@@ -1864,7 +1915,7 @@ class PlaybackService : MediaSessionService() {
         } catch (e: Exception) {
             mossInst = null
             if (engine === eng) engine = null
-            mossCooldownUntil = nowMs() + ZIP_COOLDOWN_MS
+            mossCooldownUntil = nowMs() + engineFaults.recordFailure(MossTtsEngine.ID, e.message)   // ADR 0029：连续失败冷却升级
             mossLastFault = e.message.orEmpty()
             Log.e(TAG, "MOSS-TTS-Nano 初始化失败", e)
             eng.release()
@@ -1889,12 +1940,13 @@ class PlaybackService : MediaSessionService() {
         } catch (e: Exception) {
             if (!zipFailLogged) { Log.e(TAG, "ZipVoice 初始化失败", e); zipFailLogged = true }
             // 进冷却（与合成失败同一档）：此前加载失败不冷却，模型损坏时每条素材都再加载一遍、几个引擎轮着白试（复审 M10）
-            zipCooldownUntil = nowMs() + ZIP_COOLDOWN_MS
+            zipCooldownUntil = nowMs() + engineFaults.recordFailure(ZipVoiceTtsEngine.ID, e.message)   // ADR 0029：连续失败冷却升级
             zipLastFault = "初始化失败：" + (e.message ?: e.javaClass.simpleName)
             runCatching { eng.release() }
             return null
         }
         zipFailLogged = false
+        engineFaults.recordSuccess(ZipVoiceTtsEngine.ID)
         zipInst = eng; engine = eng
         syncZipVoices(eng)
         if (voice == null || sameFamily(voice!!, eng)) { voice = pickVoiceFor(eng) ?: voice; refreshReadyAudio() }
@@ -2901,7 +2953,7 @@ class PlaybackService : MediaSessionService() {
         // 试听合成同样计入在途（previewing / onDemand 在调用方置位）：空闲释放 / 线程步数重载都按 onDemand 判定，不计入会在生成中 free 原生模型（复审修复）
         preemptBackgroundForPreview()
         previewEng = eng
-        val ptext = spoken(t)
+        val ptext = spoken(t, settings, eng.id)
         val pchars = ZipVoicePrep.readableCount(ptext)
         val pscale = settings.pauseScale / 100f
         var r: com.yousheng.live.engine.tts.SynthesisResult? = null
@@ -2910,12 +2962,13 @@ class PlaybackService : MediaSessionService() {
             var attempt = 0
             while (true) {
                 val one = eng.synthesize(ptext, TtsParams(pv.speakerId, 1f, emotion = pp.first, instruction = pp.second, pauseScale = pscale, attempt = attempt), out)
-                if (!TtsSanity.isOverrunMs(one.durationMs, pchars)) { r = one; break }
+                val problem = TtsSanity.problem(one.durationMs, pchars)
+                if (problem == null) { r = one; break }
                 if (attempt++ == 0 && my == previewGen.get()) {
-                    log("PREVIEW", "时长异常，重抽一次", mapOf("voice" to v.id, "engine" to eng.id, "chars" to pchars, "durationMs" to one.durationMs, "capMs" to TtsSanity.maxDurationMs(pchars)))
+                    log("PREVIEW", "输出时长异常，重抽一次", mapOf("voice" to v.id, "engine" to eng.id, "chars" to pchars, "durationMs" to one.durationMs, "problem" to problem, "capMs" to TtsSanity.maxDurationMs(pchars), "floorMs" to TtsSanity.minDurationMs(pchars)))
                     continue
                 }
-                throw com.yousheng.live.engine.tts.TtsException("输出异常：时长明显超过文本长度（疑似续说或复读）")
+                throw com.yousheng.live.engine.tts.TtsException(problem)
             }
         }
         catch (e: com.yousheng.live.engine.tts.TtsException) { Log.e(TAG, "试听合成失败: " + e); err = e.message ?: err; null }
@@ -2923,6 +2976,7 @@ class PlaybackService : MediaSessionService() {
         finally { if (previewEng === eng) previewEng = null }
         if (my != previewGen.get()) return null   // 被新的试听顶掉：不出声也不报错
         if (r == null) return err
+        engineFaults.recordSuccess(eng.id)
         // 合成好了才暂停播讲（此前先暂停再去排本地引擎的队，慢机上直播要白等一整条素材的合成）
         val resumeAfter = pauseForPreview(my)
         previewPlayer?.release()

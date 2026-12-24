@@ -39,7 +39,7 @@ object SpeechParts {
     }
 
     /** 送引擎文本的指纹：每段「主/第二音色 | 语速 | 送引擎文本」。[spoken] 由调用方给（文本归一 + 多音字规则），合成用的就是它的输出 */
-    fun fingerprint(parts: List<SpeechPart>, duo: Boolean, spoken: (String) -> String): String {
+    fun fingerprint(parts: List<SpeechPart>, duo: Boolean, spoken: (String) -> String, spokenDuo: (String) -> String = spoken): String {
         var mainRole: String? = null
         return parts.joinToString("\u0002") { p ->
             // 角色归并与合成时的 roleVoices 一致：引号对白与「搭档」用第二音色；其余第一个出现的角色算主播
@@ -48,17 +48,18 @@ object SpeechParts {
                 p.role == SoundScriptRenderer.DIALOGUE_ROLE || p.role == "搭档" -> 'd'
                 else -> { if (mainRole == null) mainRole = p.role; if (p.role == mainRole) 'm' else 'd' }
             }
-            role.toString() + "|" + String.format(Locale.ROOT, "%.3f", p.speedScale) + "|" + spoken(p.text)
+            // 第二音色段用 [spokenDuo]：多音字同音替换只给 ZipVoice（ADR 0029），主/第二音色可能分属不同家族
+            role.toString() + "|" + String.format(Locale.ROOT, "%.3f", p.speedScale) + "|" + (if (role == 'd') spokenDuo(p.text) else spoken(p.text))
         }
     }
 
     /** 一条素材的完整文本指纹。能力位按引擎家族静态取（算签名时引擎实例可能还没加载）：MOSS 与 ZipVoice 不吃 pace
      *  （ZipVoice 固定 1× 合成规避官方 ONNX speed≠1 错位，语速走播放器 ADR 0023，与 ZipVoiceTtsEngine.capabilities 一致）；
      *  主音色或第二音色是 ZipVoice 家族时先合并相邻段（与合成一致） */
-    fun fingerprint(mat: Material, v: VoiceProfile, duo: VoiceProfile?, scale: Float, spoken: (String) -> String): String {
+    fun fingerprint(mat: Material, v: VoiceProfile, duo: VoiceProfile?, scale: Float, spoken: (String) -> String, spokenDuo: (String) -> String = spoken): String {
         val caps = TtsCapabilities(v.engineId, "", 0, 0, supportsSpeed = v.engineId != MossTtsEngine.ID && v.engineId != ZipVoiceTtsEngine.ID)
         val rendered = render(mat, caps, scale)
         val parts = if (v.engineId == ZipVoiceTtsEngine.ID || duo?.engineId == ZipVoiceTtsEngine.ID) mergeForLocal(rendered) else rendered
-        return fingerprint(parts, duo != null, spoken)
+        return fingerprint(parts, duo != null, spoken, spokenDuo)
     }
 }

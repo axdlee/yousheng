@@ -153,3 +153,13 @@ description: 有声小筑 TTS 各引擎的实现细节与硬规则：ZipVoice �
 - **MOSS 回识别校验 `MossCoverageVerifier` → `TtsCoverage`**：每块合成后按静音分句逐句送 `AppGraph.asr`（与按住说话共用，默认 Paraformer；ASR 不可用一律放行）。整体覆盖（LCS / 可读字）< 0.70 判读坏；末段覆盖 < 0.50 判漏读——末段 = 最后一个句末标点之后往前并到 ≥6 可读字，只在听到文本末尾 1.5 倍窗口里找（防前面重复过的句子顶替）。可读字 < 12 或汉字占比 < 0.8 不校验。不合格块内 `attempt + 1` 重抽一次，仍不合格抛 `TtsException`。
 - 排查口径：MOSS 听着「少一句」先看日志 `YS/TTS MOSS 回识别校验 chars= segments= whole= final= reason=`；Mac 复核必须按静音分句再送 Paraformer（整段送长音频会漏识别，覆盖低到 0.08–0.62 是 ASR 的问题不是模型的）。校验发现不了读错字（同音 / 近音 ASR 听不出，模型错字整体覆盖仍高）。
 - MOSS 同一种子的输出只在同一进程内可复现（ORT 多线程浮点归约顺序），跨进程复测结果会变，别拿「上次重抽过」当必然。
+
+## 剩余工程优化：固定音色不换声、冷却分级、时长下界与读法按引擎（2026-12-24，ADR 0029）
+- **固定音色不换声**：`Settings.voiceStrict`（默认 false，键 voice_strict，进 BackupManager.Prefs）。`PlaybackService.engineOrder(mat)` 在 `voiceStrict && voiceMode == "fixed"` 时只留 `voice.engineId`（过滤为空退回原顺序）。只影响 fixed；随机池 / AI 搭配照旧换声。UI 在语音设置 → 高级合成选项。
+- **故障冷却分级** `TtsFaultPolicy`（纯 Kotlin 可单测）+ `TtsFaultTracker`（服务里 `engineFaults`，每引擎连续失败计数）：45 s → 2 min → 5 min → 10 min 封顶；文案含 OOM（OutOfMemory / bad_alloc / 内存不足 / cannot allocate）从 5 min 起；成功一次（合成 / 试听 / 加载）清零。四个本地加载器与 `penalize` 共用。
+- **时长下界**：`TtsSanity.minDurationMs = 0.06 s × 可读字 + 300 ms`，≥8 可读字才判；`TtsSanity.problem(durationMs, readableChars)` → `OVERRUN` / `UNDERRUN` / null，合成与试听共用；超限重抽一次仍不行按失败换引擎 / 试听报错。
+- **其它本地引擎疑似偏短回识别**：`TtsSanity.suspiciouslyShort` = <0.10 s/字 且 ≥12 可读字；`synthesizePart` 对非 MOSS 非云端命中时调 `TtsCoverageVerifier.verify`（原 moss/MossCoverageVerifier.kt 搬到 engine/tts/TtsCoverageVerifier.kt，实现 moss.ChunkVerifier，MOSS 块级与这里共用）；异常只记日志放行；未过按「输出时长异常」重抽。
+- **MOSS 超短句**：`TtsSanity.tooShortForMoss`（可读字 1–9）时 `engineOrder(mat)` 在自动兜底链把 MOSS 移到末尾；显式选 MOSS 引擎 / 固定 MOSS 音色不动。`plannedEngineId` / `playableEngineRank` / `findCached` / `needsSynthesis` / `synthesizeMaterial` 均改传 mat。
+- **MOSS 加载前内存检查**：`mossEngineLocked` 模型就绪后读 availMem，< `TtsFaultPolicy.MOSS_MIN_AVAIL_BYTES`（2200 MiB）不加载，`mossCooldownUntil = now + 60 s`，`mossLastFault = "可用内存不足（剩 X MB，MOSS 需要约 2.2 GB）"`（这 60 s 不计连续失败）。
+- **多音字同音替换只给 ZipVoice**：`PlaybackService.spoken(text, s, engineId)` 非 ZipVoice 只 `SpokenText.clean`；`SpeechParts.fingerprint` 加 `spokenDuo`（第二音色段按第二音色引擎的读法），`spokenPartsSig` 传两个 lambda；签名按实际送引擎文本，非 ZipVoice 旧行自动重合成。`PolyphoneFixer.VERSION` 仍 6。
+- 顺手删了 VoiceSettingsScreen 里重复调用的 `PolyphoneCard`（两次提交各加一行）。

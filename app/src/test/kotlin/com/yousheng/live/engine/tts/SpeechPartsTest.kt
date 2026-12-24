@@ -8,6 +8,7 @@ import com.yousheng.live.core.model.VoiceProfile
 import com.yousheng.live.engine.tts.moss.MossTtsEngine
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -21,6 +22,18 @@ class SpeechPartsTest {
     private fun mat(id: String, text: String) = Material(id = id, title = id, displayText = text, speechText = text, categoryId = "c", normalizedHash = "h", createdAt = 0)
 
     private fun fp(m: Material, v: VoiceProfile = zip, spoken: (String) -> String = { it }) = SpeechParts.fingerprint(m, v, null, 1.5f, spoken)
+
+    @Test fun 第二音色段用独立的送引擎文本() {
+        val m = mat("m7", "开场。你好。").copy(segmentsJson = """[{"role":"主播","text":"开场。"},{"role":"对话","text":"你好。"}]""")
+        val parts = SpeechParts.render(m, plain, 1.5f)
+        val sig = SpeechParts.fingerprint(parts, duo = true, spoken = { it.replace("开场", "开场甲") }, spokenDuo = { it.replace("你好", "你好乙") })
+        assertTrue(sig.contains("m|1.000|开场甲。"))
+        assertTrue(sig.contains("d|1.000|你好乙。"))
+        // 主音色的读法（多音字同音替换只给 ZipVoice，ADR 0029）不会改到第二音色段
+        val sig2 = SpeechParts.fingerprint(parts, duo = true, spoken = { it.replace("你好", "主改") }, spokenDuo = { it })
+        assertTrue(sig2.contains("d|1.000|你好。"))
+        assertFalse(sig2.contains("主改"))
+    }
 
     @Test fun 改一条读法规则只让被改写到的素材变签名() {
         val dry = mat("m1", "房间很干燥，他慢慢地走着。")
@@ -42,20 +55,20 @@ class SpeechPartsTest {
 
     @Test fun ZipVoice家族合并相邻段_全云端不合并() {
         val m = mat("m4", "正文一。正文二。").copy(segmentsJson = """[{"role":"主播","text":"正文一。","pauseMs":300},{"role":"主播","text":"正文二。"}]""")
-        assertEquals(1, SpeechParts.fingerprint(m, zip, null, 1.5f) { it }.split('\u0002').size)
-        assertEquals(2, SpeechParts.fingerprint(m, cloud, null, 1.5f) { it }.split('\u0002').size)
-        assertEquals(2, SpeechParts.fingerprint(m, cloud, cloud, 1.5f) { it }.split('\u0002').size)
+        assertEquals(1, SpeechParts.fingerprint(m, zip, null, 1.5f, spoken = { it }).split('\u0002').size)
+        assertEquals(2, SpeechParts.fingerprint(m, cloud, null, 1.5f, spoken = { it }).split('\u0002').size)
+        assertEquals(2, SpeechParts.fingerprint(m, cloud, cloud, 1.5f, spoken = { it }).split('\u0002').size)
         // 与合成一致：主音色或第二音色有一个是 ZipVoice 就合并
-        assertEquals(1, SpeechParts.fingerprint(m, cloud, zip, 1.5f) { it }.split('\u0002').size)
+        assertEquals(1, SpeechParts.fingerprint(m, cloud, zip, 1.5f, spoken = { it }).split('\u0002').size)
     }
 
     @Test fun 角色归并与合成一致_对白与搭档用第二音色() {
         val m = mat("m5", "甲说：你好。乙说：再见。").copy(segmentsJson = """[{"role":"主播","text":"开场。"},{"role":"对话","text":"你好。"},{"role":"搭档","text":"再见。"},{"role":"嘉宾","text":"第一句。"},{"role":"嘉宾","text":"第二句。"},{"role":"乙","text":"第三句。"}]""")
         val parts = SpeechParts.render(m, plain, 1.5f)
         // 「主播」算主音色；「对话」「搭档」走第二音色；其余角色里第一个出现的（嘉宾）算主播，之后的其它角色（乙）走第二音色
-        assertEquals("m|1.000|开场。\u0002d|1.000|你好。\u0002d|1.000|再见。\u0002m|1.000|第一句。\u0002m|1.000|第二句。\u0002d|1.000|第三句。", SpeechParts.fingerprint(parts, duo = true) { it })
+        assertEquals("m|1.000|开场。\u0002d|1.000|你好。\u0002d|1.000|再见。\u0002m|1.000|第一句。\u0002m|1.000|第二句。\u0002d|1.000|第三句。", SpeechParts.fingerprint(parts, duo = true, spoken = { it }))
         // 没设第二音色：全部主音色
-        assertTrue(SpeechParts.fingerprint(parts, duo = false) { it }.split('\u0002').all { it.startsWith("m|") })
+        assertTrue(SpeechParts.fingerprint(parts, duo = false, spoken = { it }).split('\u0002').all { it.startsWith("m|") })
     }
 
     @Test fun 只有不吃pace的引擎把语速归一() {

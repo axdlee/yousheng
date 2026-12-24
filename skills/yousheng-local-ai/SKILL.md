@@ -162,3 +162,8 @@ description: 有声小筑端侧 AI 的选型结论、实测数据与资源调度
 - 验证时新发现并修掉：停止播讲后，补货循环里已经排在 `localSynth` 锁后面的那条，在锁放开时接着合成——`live()` 为假让每个引擎瞬间失败，却把 Matcha / MOSS / Suxin 逐个加载起来（约 6 s、MOSS 约 1.5 GB）。`synthesizeMaterial` 每个引擎前先判 `onDemand + bgDemand == 0 || (session == null && !previewing && !preSynthing)`，修后停止 → 在途合成跑完 0.2 s 后「播讲已停，服务退出」。
 - 验证口径与坑：脚本试听现在立即返回 QUEUED，验证要看 `YS/PREVIEW … rtf=… pausedPlayback=…`；模拟器上边跑合成边轮询 dumpsys 会把 ZipVoice 拖慢数倍（rtf 1.0 → 3.6），计时实验不要并发 dumpsys，且 rtf 含等锁时间；冒烟四段脚本与日志在 docs/testing/evidence/2026-12-23/tts-chain-review/（fix-smoke.log、ys-fix-smoke.sh：A 安装与 Room 迁移、B 三路试听、C 清缓存开播 → 前瞻 → 停止 → 服务退出、D 播讲中试听 + 暂停）。
 - 仍未做：Ace 3 真机上以上行为都没复测；云端重试 / 不掐断云端请求没有真实 Key 路径的实测（只有单测桩）；声码器（2026-12-24 已改官方流式）与 AudioPost v3 没有人耳盲听。
+
+## 2026-12-24 TTS 剩余工程优化（ADR 0029）
+- 固定音色不换声 `Settings.voiceStrict` 默认关（语音设置 → 高级合成选项）：开启后固定音色只走 `voice.engineId`，失败就垫底乐，不换引擎 / 不换声；随机池与 AI 搭配不受影响。
+- 冷却分级 45 s → 2 → 5 → 10 min（OOM 5 min 起，成功清零）；时长下界 0.06 s/字 + 300 ms（≥8 字）；非 MOSS 本地引擎疑似偏短（<0.10 s/字 且 ≥12 字）回识别抽查；MOSS 在自动兜底链里排 1–9 字超短句最后；MOSS 可用内存 < 2.2 GB 不加载并退避 60 s；同音字替换只给 ZipVoice，其它引擎只 SpokenText.clean。
+- 全量 67 类 367 条 0 失败；真机未复核。细节见 ADR 0029 与 docs/testing/TTS剩余工程优化-实现记录-2026-12-24.md。
