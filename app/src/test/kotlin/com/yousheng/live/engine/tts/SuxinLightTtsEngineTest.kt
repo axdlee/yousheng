@@ -14,7 +14,11 @@ class SuxinLightTtsEngineTest {
         assertEquals(listOf(1,10,39,66,0,14,32,66,0,69,0,2), front.encode("你好。").single().map { it.toInt() })
         assertEquals(listOf(1,4,49,65,0,20,39,67,0,2), front.encode("不是").single().map { it.toInt() })
         assertEquals(listOf(1,14,78,11,104,28,82,0,2), front.encode("hello").single().map { it.toInt() })
-        assertTrue(front.encode("你好".repeat(100)).all { it.size <= 258 && it.first() == 1L && it.last() == 2L })
+        // 没有标点的 200 字：只有超过音素上限才兜底切开（官方分句最长 120 字，整句一次送，不逢标点硬切）
+        val long = front.encode("你好".repeat(100))
+        assertTrue(long.all { it.size <= SuxinFrontend.MAX_PHONEMES + 1 && it.first() == 1L && it.last() == 2L })
+        assertEquals(1, front.encode("你好。你好。你好。").size)
+        assertEquals(2, long.size)
     }
 
     @Test fun modelPackage_isRegisteredWithRuntimeFiles() {

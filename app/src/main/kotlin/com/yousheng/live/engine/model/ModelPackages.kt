@@ -59,7 +59,7 @@ object ModelPackages {
     )
     /**
      * MOSS-TTS-Nano 100M（OpenMOSS 官方 ONNX 固定采样路径，18 个内置音色，48 kHz）：四张图 + 三份外部权重 + 分词器 + 两份 meta。
-     * prefill/decode_step 共用 moss_tts_global_shared.data，采样帧图用 moss_tts_local_shared.data，声码器 decode_full 用 moss_audio_tokenizer_decode_shared.data；
+     * prefill/decode_step 共用 moss_tts_global_shared.data，采样帧图用 moss_tts_local_shared.data，声码器 decode_step 用 moss_audio_tokenizer_decode_shared.data（ADR 0027：改官方流式解码，decode_full 图不再需要）；
      * 全部放同一目录，ONNX Runtime 按模型文件所在目录解析外部权重。meta 记录张量名，缺失时引擎按 12 层规则生成名字。
      */
     val MOSS_TTS_NANO = ModelPackage(
@@ -67,7 +67,7 @@ object ModelPackages {
         listOf(
             MossTtsEngine.FILE_PREFILL, MossTtsEngine.FILE_DECODE_STEP, MossTtsEngine.FILE_FRAME,
             MossTtsEngine.FILE_GLOBAL_DATA, MossTtsEngine.FILE_LOCAL_DATA,
-            MossTtsEngine.FILE_DECODE_FULL, MossTtsEngine.FILE_CODEC_DATA,
+            MossTtsEngine.FILE_CODEC_STEP, MossTtsEngine.FILE_CODEC_DATA,
             MossTtsEngine.FILE_TOKENIZER, MossTtsEngine.FILE_TTS_META, MossTtsEngine.FILE_CODEC_META,
         ),
     )

@@ -85,7 +85,8 @@ class MatchaTtsEngine(private val context: Context, private val numThreads: Int 
 
     companion object {
         const val ID = "matcha-baker"
-        const val MODEL_VERSION = "matcha-zh-baker-3step-vocos-22k"
+        // ns667：noise_scale 对齐官方 0.667（此前 sherpa 默认 1.0，ADR 0027）——旧缓存按版本作废重合成
+        const val MODEL_VERSION = "matcha-zh-baker-3step-vocos-22k-ns667"
         const val VOICE_ID = "mt:baker"
         const val VOICE_NAME = "抹茶·女声"
         const val SAMPLE_RATE = 22050

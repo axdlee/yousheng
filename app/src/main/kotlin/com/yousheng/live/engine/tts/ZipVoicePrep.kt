@@ -3,6 +3,7 @@ package com.yousheng.live.engine.tts
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.log10
+import kotlin.math.roundToInt
 
 /**
  * ZipVoice 送模型前的参考音频与文本预处理、语义分句与 PCM 拼接（2026-12-24 电音/爆裂音根因治理）。
@@ -136,6 +137,13 @@ object ZipVoicePrep {
         val lo = max(0, first - keepFrames) * fl
         val hi = min(pcm.size, (last + 1 + keepFrames) * fl)
         return pcm.copyOfRange(lo, hi)
+    }
+
+    /** [trimEdgeSilence] 的 PCM16 版：云端克隆上传前把参考首尾的死寂裁到各留 [keepMs]（ADR 0027） */
+    fun trimEdgeSilence(pcm: ShortArray, sampleRate: Int, keepMs: Int = 100): ShortArray {
+        val f = trimEdgeSilence(FloatArray(pcm.size) { pcm[it] / 32768f }, sampleRate, keepMs)
+        if (f.size == pcm.size) return pcm
+        return ShortArray(f.size) { (f[it].coerceIn(-1f, 1f) * 32767f).roundToInt().toShort() }
     }
 
     /** 单个语义分句首尾静音归一（头最多留 [CHUNK_HEAD_KEEP_MS]、尾最多留 [CHUNK_TAIL_KEEP_MS]，只裁低于 −50 dBFS 的帧不切语音） */

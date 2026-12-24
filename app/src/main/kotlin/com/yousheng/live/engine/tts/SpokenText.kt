@@ -9,6 +9,8 @@ import java.util.Locale
  * - [localize]：只给本地词典引擎（ZipVoice / Suxin-Light 的词典里没有数字、字母、%、℃）——数字翻成中文读法，常见缩写与字母翻成读音。
  * 真机回识别实测：未归一时「2024年他50岁，卖25%」被 ZipVoice 念成「年他岁，卖」，数字全部无声消失。
  * 改 [clean] / [localize] 任何规则必须 [VERSION] +1：缓存签名带着它（ADR 0025），旧音频才会作废。
+ * - [localize] 的 `spellEnglish = false`（Suxin-Light 用，ADR 0027）：数字规则照旧，但英文单词原样留给模型——Suxin 词典带 11.7 万条英文 IPA（hello / world / iphone 都有），
+ *   ZipVoice 的词典没有字母，才需要把英文翻成字母读音；这条分支不改任何读法规则，旧缓存由 SuxinLightTtsEngine.MODEL_VERSION 作废。
  */
 object SpokenText {
     /** 文本归一规则版本：改 clean / localize 任何规则必须 +1（缓存签名带它，旧音频才作废；此前只写在注释里，没有版本号进签名） */
@@ -69,7 +71,7 @@ object SpokenText {
         return t.trim()
     }
 
-    fun localize(raw: String): String {
+    fun localize(raw: String, spellEnglish: Boolean = true): String {
         var out = clean(raw)
         out = DATE.replace(out) { m -> digits(m.groupValues[1]) + "年" + cn(m.groupValues[2].toLong()) + "月" + cn(m.groupValues[3].toLong()) + "日" }
         out = UNIT_RANGE.replace(out, "到")
@@ -98,12 +100,16 @@ object SpokenText {
         out = DECIMAL.replace(out) { m -> cn(m.groupValues[1].toLong()) + "点" + digits(m.groupValues[2]) }
         out = NEG.replace(out, "负")
         out = NUMBER.replace(out) { m -> readNum(m.value) }
-        out = WORD.replace(out) { m ->
-            val w = m.value.replace("-", "")
-            ABBR[w.lowercase(Locale.ROOT)] ?: if (w.length <= 8) w.map { LETTERS[it.lowercaseChar()].orEmpty() }.joinToString("")
-            else { Log.w(TAG, "本地引擎读不了英文词，已跳过：$w"); "" }
+        // 英文交给模型自己读的引擎（Suxin 词典有英文词条）不走缩写表、字母拼读与「读不了就丢词」
+        if (spellEnglish) {
+            out = WORD.replace(out) { m ->
+                val w = m.value.replace("-", "")
+                ABBR[w.lowercase(Locale.ROOT)] ?: if (w.length <= 8) w.map { LETTERS[it.lowercaseChar()].orEmpty() }.joinToString("")
+                else { Log.w(TAG, "本地引擎读不了英文词，已跳过：$w"); "" }
+            }
+            out = LEFTOVER.replace(out, "")
         }
-        out = LEFTOVER.replace(out, "").replace("℃", "摄氏度").replace("%", "")
+        out = out.replace("℃", "摄氏度").replace("%", "")
         out = TWO.replace(out, "两")
         return out.replace(SPACES, " ").replace(EDGE, "").trim()
     }

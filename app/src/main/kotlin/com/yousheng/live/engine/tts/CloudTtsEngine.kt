@@ -88,7 +88,7 @@ class CloudTtsEngine(val cfg: CloudTtsConfig, customVoices: List<TtsVoice> = emp
         val t0 = System.currentTimeMillis()
         fun cancelled() = cancelGen.get() != gen
         if (cancelled()) throw TtsException("已取消")
-        val first: Any = try { requestOnce(body, gen, t0, target) } catch (e: Retryable) { e }
+        val first: Any = try { requestOnce(body, text.length, gen, t0, target) } catch (e: Retryable) { e }
         if (first is SynthesisResult) return@withContext first
         val retry = first as Retryable
         // 被 cancel() 断开导致的失败不是故障，也不重试
@@ -97,7 +97,7 @@ class CloudTtsEngine(val cfg: CloudTtsConfig, customVoices: List<TtsVoice> = emp
         delay(retry.delayMs)
         if (cancelled()) throw TtsException("已取消", retry)
         try {
-            requestOnce(body, gen, t0, target)
+            requestOnce(body, text.length, gen, t0, target)
         } catch (e: Retryable) {
             if (cancelled()) throw TtsException("已取消", e)
             lastFaultAt = android.os.SystemClock.elapsedRealtime(); lastFault = (e.message ?: e.javaClass.simpleName).take(200)
@@ -109,9 +109,9 @@ class CloudTtsEngine(val cfg: CloudTtsConfig, customVoices: List<TtsVoice> = emp
      * 单次请求。可重试的失败（连接 / 发送阶段的 IOException、HTTP 5xx、429）抛 [Retryable] 且不记故障，由 [synthesize] 决定是否再来一次；
      * 4xx、读响应阶段失败、返回的不是 wav 按原样抛并记故障。合成一次可能十几秒，读阶段超时不重试（等待翻倍还可能重复计费）。
      */
-    private fun requestOnce(body: String, gen: Long, t0: Long, target: File): SynthesisResult {
+    private fun requestOnce(body: String, textLength: Int, gen: Long, t0: Long, target: File): SynthesisResult {
         val c = (URL(cfg.endpoint).openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"; connectTimeout = 15_000; readTimeout = 60_000; doOutput = true
+            requestMethod = "POST"; connectTimeout = 15_000; readTimeout = readTimeoutMs(textLength); doOutput = true
             setRequestProperty("Authorization", "Bearer " + cfg.apiKey)
             setRequestProperty("Content-Type", "application/json; charset=utf-8")
         }
@@ -267,6 +267,12 @@ class CloudTtsEngine(val cfg: CloudTtsConfig, customVoices: List<TtsVoice> = emp
                 return true
             } finally { c.disconnect() }
         }
+
+        /**
+         * 读超时随文本长度放大（ADR 0027）：服务端合成一段的耗时 ≈ RTF × 音频时长，此前固定 60 s，长段落会在读阶段超时且按口径不重试。
+         * 每字 120 ms（中文约 4 字/秒音频 × 云端 RTF 0.1–0.27 再留一倍余量），下限 60 s、上限 5 分钟。
+         */
+        internal fun readTimeoutMs(textLength: Int): Int = (60_000L + textLength.coerceAtLeast(0) * 120L).coerceAtMost(300_000L).toInt()
 
         /** 16 位单声道 PCM 封成 wav（录音上传云端克隆用；云端接受任意采样率，不重采样） */
         fun wavBytes(pcm: ShortArray, sampleRate: Int): ByteArray {

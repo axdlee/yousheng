@@ -59,7 +59,7 @@ internal class SuxinFrontend(lines: Sequence<String>, private val tokens: Map<St
     fun encode(raw: String): List<LongArray> {
         val text = normalize(raw.trim())
         val chunks = mutableListOf<LongArray>()
-        val buf = LongArray(258)
+        val buf = LongArray(MAX_PHONEMES + 1)
         buf[0] = tokens.getValue("^").toLong()
         var size = 1
         var previous = ' '
@@ -75,7 +75,7 @@ internal class SuxinFrontend(lines: Sequence<String>, private val tokens: Map<St
         }
         fun append(group: ByteArray, ch: Char, chinese: Boolean = false) {
             require(group.size <= 256)
-            if (size + group.size > 257) flush()
+            if (size + group.size > MAX_PHONEMES) flush()
             if (chinese && previous in "一不") {
                 val tone = group[2].toInt()
                 if (tone == tokens["4"]) buf[size - 2] = tokens.getValue("2").toLong()
@@ -119,7 +119,6 @@ internal class SuxinFrontend(lines: Sequence<String>, private val tokens: Map<St
                     val mark = if (ch.isWhitespace()) " " else ch.toString()
                     if (mark in "。，、？！：；,.?!:;—… " && speech) {
                         append(byteArrayOf(tokens.getValue(mark).toByte(), pad), ch)
-                        if (size >= 128) flush()
                     }
                     i++
                 }
@@ -131,6 +130,9 @@ internal class SuxinFrontend(lines: Sequence<String>, private val tokens: Map<St
     }
 
     companion object {
+        /** 一句的音素上限：官方分句最长 120 字（约 480 音素）整句送模型，模型本身不限长（Mac 实测 1600 音素输出时长线性）；超限只作兜底硬切 */
+        const val MAX_PHONEMES = 768
+
         fun load(dir: File, extraLexicon: List<String> = emptyList()): SuxinFrontend {
             val tokens = File(dir, "tokens.txt").readLines().associate {
                 it.substringBefore('\t') to it.substringAfter('\t').toInt()

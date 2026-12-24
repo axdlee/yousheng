@@ -23,7 +23,7 @@ import kotlin.math.min
 
 /**
  * MOSS-TTS-Nano-100M（OpenMOSS 官方 ONNX，固定采样路径）：LLM 式语音模型，18 个内置音色靠「提示音频码」选定，不克隆、不吃参考音频。
- * 推理 = prefill（提示模板 + 音色提示码 + 文本）→ 逐帧 [采样一帧 16 个码本 → decode_step 推进一步 KV] → 声码器 decode_full 解成 48 kHz；
+ * 推理 = prefill（提示模板 + 音色提示码 + 文本）→ 逐帧 [采样一帧 16 个码本 → decode_step 推进一步 KV] → 声码器 decode_step 按 8 帧流式解成 48 kHz（[MossCodecStream]，ADR 0027）；
  * 全部走 ys_ort（OrtGraphNative），KV cache 在原生侧按索引直通，只有小张量过 JNI。
  * 模型权重（global_shared 441 MB + local_shared 230 MB + 声码器 44 MB）由模型包按需下载，不进 APK。
  */
@@ -34,10 +34,11 @@ class MossTtsEngine(private val context: Context, private val numThreads: Int = 
     private var tokenizer: MossTokenizer? = null
     private var manifest: MossManifest? = null
     private var meta: MossTtsMeta? = null
+    private var codecPlan: MossCodecPlan? = null
     private var voices: List<MossManifest.BuiltinVoice> = emptyList()
     // 原生侧的图输出跨调用共享（prefill → decode 直通、KV cache 留在原生），加载 / 合成 / 释放必须串行，否则两路合成会互相释放对方在用的张量
     private val nativeLock = Any()
-    override val isPrepared: Boolean get() = graph != 0L && tokenizer != null && manifest != null
+    override val isPrepared: Boolean get() = graph != 0L && tokenizer != null && manifest != null && codecPlan != null
     // 取消用代次而不是布尔（与 ZipVoice / Matcha 相同）：布尔得在每次合成开头复位，等原生锁的那一路会把前一路刚收到的取消清掉（复审 M11）
     private val cancelGen = java.util.concurrent.atomic.AtomicLong(0)
     @Volatile override var lastFaultAt = 0L
@@ -53,6 +54,8 @@ class MossTtsEngine(private val context: Context, private val numThreads: Int = 
         val m = MossManifest.load(context)
         val tk = MossTokenizer.load(File(st.dir, FILE_TOKENIZER).readBytes())
         val mt = runCatching { MossTtsMeta.load(File(st.dir, FILE_TTS_META)) }.getOrNull()
+        // 声码器喂法（张量名 / 状态形状）先于建图读好：meta 不对就不白加载 670 MB 权重
+        val cp = MossCodecPlan(MossCodecMeta.load(File(st.dir, FILE_CODEC_META)))
         synchronized(nativeLock) {
             if (graph != 0L) return@withContext // 并发 prepare 只加载一份
             val g = OrtGraphNative.create(numThreads)
@@ -60,7 +63,7 @@ class MossTtsEngine(private val context: Context, private val numThreads: Int = 
                 OrtGraphNative.load(g, PREFILL, File(st.dir, FILE_PREFILL).absolutePath)
                 OrtGraphNative.load(g, DECODE, File(st.dir, FILE_DECODE_STEP).absolutePath)
                 OrtGraphNative.load(g, FRAME, File(st.dir, FILE_FRAME).absolutePath)
-                OrtGraphNative.load(g, CODEC, File(st.dir, FILE_DECODE_FULL).absolutePath)
+                OrtGraphNative.load(g, CODEC, File(st.dir, FILE_CODEC_STEP).absolutePath)
             } catch (e: Throwable) {
                 OrtGraphNative.close(g)
                 throw e
@@ -69,6 +72,7 @@ class MossTtsEngine(private val context: Context, private val numThreads: Int = 
             tokenizer = tk
             manifest = m
             meta = mt
+            codecPlan = cp
             voices = m.builtinVoices.filter { it.promptAudioCodes.isNotEmpty() }
             Log.i(TAG, "MOSS-TTS-Nano 就绪 loadMs=" + (SystemClock.elapsedRealtime() - t0) + " threads=" + numThreads + " voices=" + voices.size)
             Unit
@@ -205,61 +209,9 @@ class MossTtsEngine(private val context: Context, private val numThreads: Int = 
             // logcat 单行上限约 4 KB，每 40 帧一行
             frames.chunked(40).forEachIndexed { i, part -> Log.v(TAG, "codes[$i]=" + part.joinToString(";") { it.joinToString(",") }) }
         }
-        return decodeAudio(g, frames, cfg.nVq)
-    }
-
-/**
-     * 声码器：按窗解码后拼接。decode_full 的内存与耗时随帧数超线性增长（Mac 实测 25 帧 170 MB / 0.05 s，375 帧 4 GB / 22 s），
-     * 30 s 一块整块解会被 lmkd 杀；每窗 25 帧（2 s）并带 16 帧左侧上下文，解完丢掉上下文段。
-     * 与整块解码相比波形相关 0.98–0.99，窗边跳变低于信号自身 p99.9（见 docs/testing/evidence/2026-12-22/moss-codec-ab）。
-     */
-    private fun decodeAudio(g: Long, frames: List<IntArray>, nVq: Int): FloatArray {
-        val n = frames.size
-        if (n <= CODEC_WINDOW + CODEC_CONTEXT) return decodeAudioOnce(g, frames, 0, n, nVq)
-        val parts = ArrayList<FloatArray>()
-        var pos = 0
-        while (pos < n) {
-            val end = minOf(n, pos + CODEC_WINDOW)
-            val begin = maxOf(0, pos - CODEC_CONTEXT)
-            val pcm = decodeAudioOnce(g, frames, begin, end, nVq)
-            // 每窗按自己的样本数裁掉左侧上下文段（声码器输出长度对窗长不是严格线性，首窗的每帧样本数不能套到后面）
-            val drop = if (pos > begin && end > begin) (pcm.size.toLong() * (pos - begin) / (end - begin)).toInt().coerceIn(0, pcm.size) else 0
-            parts += if (drop > 0) pcm.copyOfRange(drop, pcm.size) else pcm
-            pos = end
-        }
-        val total = parts.sumOf { it.size }
-        val out = FloatArray(total)
-        var offset = 0
-        for (p in parts) {
-            p.copyInto(out, offset)
-            offset += p.size
-        }
-        return out
-    }
-
-    /** 声码器 decode_full 一次：frames[from, to) → [1, n, nVq] 码 → 多通道波形取平均 */
-    private fun decodeAudioOnce(g: Long, frames: List<IntArray>, from: Int, to: Int, nVq: Int): FloatArray {
-        val n = to - from
-        val codes = IntArray(n * nVq)
-        var offset = 0
-        for (i in from until to) for (q in 0 until nVq) codes[offset++] = frames[i][q]
-        OrtGraphNative.run(
-            g, CODEC, CODEC_IN, intArrayOf(OrtGraphNative.INT32, OrtGraphNative.INT32),
-            arrayOf(intArrayOf(1, n, nVq), intArrayOf(1)), arrayOf(codes, intArrayOf(n)), intArrayOf(-1, -1), CODEC_OUT,
-        )
-        val shape = OrtGraphNative.outShape(g, CODEC, 0)
-        val buf = OrtGraphNative.outFloats(g, CODEC, 0)
-        val channels = shape.getOrElse(1) { 1 }.coerceAtLeast(1)
-        val stride = shape.getOrElse(2) { buf.size / channels }.coerceAtLeast(1)
-        val length = min(OrtGraphNative.outScalarInt(g, CODEC, 1), stride)
-        if (length <= 0) return FloatArray(0)
-        val pcm = FloatArray(length)
-        for (i in 0 until length) {
-            var sum = 0f
-            for (c in 0 until channels) sum += buf[c * stride + i]
-            pcm[i] = sum / channels
-        }
-        return pcm
+        // 声码器走官方流式会话（8 帧一块，状态留在原生侧），与整块解码位级相同；分窗 decode_full 硬拼已废（ADR 0027）
+        val plan = codecPlan ?: throw TtsException("MOSS 声码器未加载")
+        return MossCodecStream(g, CODEC, plan).decode(frames, active)
     }
 
     private fun textRow(token: Int, cfg: MossManifest.TtsConfig, rowWidth: Int) =
@@ -287,6 +239,7 @@ class MossTtsEngine(private val context: Context, private val numThreads: Int = 
             tokenizer = null
             manifest = null
             meta = null
+            codecPlan = null
             voices = emptyList()
             if (g != 0L) runCatching { OrtGraphNative.close(g) }
         }
@@ -296,7 +249,8 @@ class MossTtsEngine(private val context: Context, private val numThreads: Int = 
 
     companion object {
         const val ID = "moss-nano"
-        const val MODEL_VERSION = "moss-tts-nano-100m-onnx-fixed-v1"
+        // v2：声码器改官方流式 decode_step（此前分窗 decode_full 硬拼，窗边 SNR 只 6.5 dB）——旧缓存按版本作废重合成
+        const val MODEL_VERSION = "moss-tts-nano-100m-onnx-fixed-v2"
         const val MODEL_DIR = "moss-tts-nano"
         const val VOICE_ID_PREFIX = "moss:"
         const val SAMPLE_RATE = 48000
@@ -308,7 +262,7 @@ class MossTtsEngine(private val context: Context, private val numThreads: Int = 
         const val FILE_FRAME = "moss_tts_local_fixed_sampled_frame.onnx"
         const val FILE_GLOBAL_DATA = "moss_tts_global_shared.data"
         const val FILE_LOCAL_DATA = "moss_tts_local_shared.data"
-        const val FILE_DECODE_FULL = "moss_audio_tokenizer_decode_full.onnx"
+        const val FILE_CODEC_STEP = "moss_audio_tokenizer_decode_step.onnx"
         const val FILE_CODEC_DATA = "moss_audio_tokenizer_decode_shared.data"
         const val FILE_TOKENIZER = "tokenizer.model"
         const val FILE_TTS_META = "tts_browser_onnx_meta.json"
@@ -321,10 +275,6 @@ class MossTtsEngine(private val context: Context, private val numThreads: Int = 
         private val PREFILL_IN = arrayOf("input_ids", "attention_mask")
         private val FRAME_IN = arrayOf("global_hidden", "repetition_seen_mask", "assistant_random_u", "audio_random_u")
         private val FRAME_OUT = arrayOf("should_continue", "frame_token_ids")
-        private val CODEC_IN = arrayOf("audio_codes", "audio_code_lengths")
-        private val CODEC_OUT = arrayOf("audio", "audio_lengths")
-        private const val CODEC_WINDOW = 25
-        private const val CODEC_CONTEXT = 16
 
         /** 内置音色雅名：官方 display_name 是示例描述（如「CN 欢迎关注模思智能」），不适合当名字 */
         private val PRETTY = mapOf(

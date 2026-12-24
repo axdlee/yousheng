@@ -168,4 +168,14 @@ class CloudTtsEngineTest {
         assertTrue(e.message!!, e.message!!.contains("连接失败"))
         assertTrue(eng.lastFault!!, eng.lastFault!!.contains("连接失败"))
     }
+
+    @Test
+    fun readTimeoutMs_随字数放大且夹在60秒到5分钟() {
+        // 此前固定 60 s：长段落服务端还没合成完就在读阶段超时（ADR 0027）
+        assertEquals(60_000, CloudTtsEngine.readTimeoutMs(0))
+        assertEquals(60_000, CloudTtsEngine.readTimeoutMs(-5))
+        assertEquals(72_000, CloudTtsEngine.readTimeoutMs(100))
+        assertEquals(120_000, CloudTtsEngine.readTimeoutMs(500))
+        assertEquals(300_000, CloudTtsEngine.readTimeoutMs(10_000))
+    }
 }

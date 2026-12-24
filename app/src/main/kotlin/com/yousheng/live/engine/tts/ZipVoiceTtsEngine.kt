@@ -322,8 +322,9 @@ class ZipVoiceTtsEngine(private val context: Context, private val numThreads: In
         /**
          * 导入体检 + 条件降噪（ADR 0024）。零样本克隆会把参考里的停顿底噪和削顶毛刺原样学走，事后在合成输出上救不回来：
          * 削顶/爆裂直接拒绝；停顿底噪偏高才用 DPDFNet2 降噪一次，干净参考不经过任何模型。
+         * 包内可见：云端克隆上传前也走这同一条（ADR 0027），入参必须是 [SAMPLE_RATE] 单声道 PCM16。
          */
-        private fun refCheckAndDenoise(context: Context, pcm: ShortArray, onNote: (String) -> Unit): ShortArray {
+        internal fun refCheckAndDenoise(context: Context, pcm: ShortArray, onNote: (String) -> Unit): ShortArray {
             val before = RefAudioCheck.measure(pcm, SAMPLE_RATE)
             val verdict = RefAudioCheck.judge(before)
             Log.i(TAG, "参考体检 " + RefAudioCheck.describe(before))

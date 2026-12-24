@@ -98,6 +98,9 @@ object ModelStore {
                 matcha = com.k2fsa.sherpa.onnx.OfflineTtsMatchaModelConfig(
                     acousticModel = p("model-steps-3.onnx"), vocoder = vocoder, lexicon = p("lexicon.txt"),
                     tokens = p("tokens.txt"), dictDir = p("dict"),
+                    // 官方 egs/baker_zh/TTS/matcha/infer.py 写死 temperature=0.667（即 noise_scale）、length_scale=1.0；
+                    // sherpa 不传就是 1.0，ODE 终端方差偏大，Baker 女声发飘（2026-12-24 审计，ADR 0027）
+                    noiseScale = 0.667f, lengthScale = 1.0f,
                 ),
                 numThreads = numThreads, provider = "cpu",
             )
