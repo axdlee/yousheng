@@ -1,6 +1,7 @@
 package com.yousheng.live.feature.history
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -62,6 +63,7 @@ import com.yousheng.live.core.model.PlayEventType
 import com.yousheng.live.core.model.SkipReason
 import com.yousheng.live.core.model.SessionState
 import com.yousheng.live.ui.components.LineSubtle
+import com.yousheng.live.ui.components.YsDialogProps
 import com.yousheng.live.ui.components.YsRow
 import com.yousheng.live.ui.components.clickableNoRipple
 import com.yousheng.live.ui.components.YsCard
@@ -273,7 +275,7 @@ private fun MetricDialog(onDismiss: () -> Unit, onSave: (Int, Int, Int, String) 
     var likes by remember { mutableStateOf("") }
     var comments by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
-    AlertDialog(onDismissRequest = onDismiss, title = { Text("录入平台数据") }, text = {
+    AlertDialog( modifier = Modifier.imePadding(), properties = YsDialogProps,onDismissRequest = onDismiss, title = { Text("录入平台数据") }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             YsField(value = viewers, onValueChange = { viewers = it }, placeholder = "在线/观看")
             YsField(value = likes, onValueChange = { likes = it }, placeholder = "点赞")

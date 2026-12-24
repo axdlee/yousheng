@@ -99,6 +99,7 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalFocusManager
@@ -752,6 +753,12 @@ fun YsField(value: String, onValueChange: (String) -> Unit, placeholder: String,
     )
     }
 }
+
+/**
+ * 表单对话框统一传 `properties = YsDialogProps` + `modifier = Modifier.imePadding()`：默认 Dialog 窗口不为软键盘让位，
+ * 键盘弹出时「取消 / 保存」会被盖住（2026-12-24 模拟器实测，知识库「AI 快速添加」首当其冲），这样整张对话框抬到键盘上方、内容自己滚。
+ */
+val YsDialogProps = DialogProperties(decorFitsSystemWindows = false)
 
 /** 危险操作确认框（删除 / 清空 / 彻底删）：标题 + 说明 + 红色确认键；各页面的破坏性操作统一走它，不再裸删 */
 @Composable

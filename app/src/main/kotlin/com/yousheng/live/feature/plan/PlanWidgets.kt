@@ -3,6 +3,7 @@ package com.yousheng.live.feature.plan
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -61,6 +62,7 @@ import com.yousheng.live.core.model.SegmentKind
 import com.yousheng.live.core.model.SegmentUnit
 import com.yousheng.live.core.model.VoiceProfile
 import com.yousheng.live.ui.components.LineSubtle
+import com.yousheng.live.ui.components.YsDialogProps
 import com.yousheng.live.ui.components.YsField
 import com.yousheng.live.ui.components.YsHelpTip
 import com.yousheng.live.ui.components.YsPill
@@ -171,6 +173,7 @@ fun SegmentEditorDialog(
     LaunchedEffect(seg.categoryId) { materials = runCatching { AppGraph.db.materialDao().byCategory(seg.categoryId) }.getOrDefault(emptyList()) }
     val speech = seg.kind == SegmentKind.SPEECH
     AlertDialog(
+    modifier = Modifier.imePadding(), properties = YsDialogProps,
         onDismissRequest = onDismiss,
         // 方案里的「段」不是栏目：标题与栏目管理页的「编辑栏目」区分开（v0.4.4）
         title = { Text("编辑这一段") },

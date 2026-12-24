@@ -5,6 +5,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -52,6 +53,7 @@ import com.yousheng.live.core.data.BuiltinMusic
 import com.yousheng.live.core.model.MusicAsset
 import com.yousheng.live.feature.plan.TextAction
 import com.yousheng.live.ui.components.YsBannerTone
+import com.yousheng.live.ui.components.YsDialogProps
 import com.yousheng.live.ui.components.YsButtonRow
 import com.yousheng.live.ui.components.YsCard
 import com.yousheng.live.ui.components.clickableNoRipple
@@ -277,6 +279,7 @@ fun MusicScreen(onBack: () -> Unit) {
             }
         }
         AlertDialog(
+        modifier = Modifier.imePadding(), properties = YsDialogProps,
             onDismissRequest = { if (!importing) { pendingUri = null; vm.clearImportError() } else scope.launch { snackbar.showSnackbar("正在导入，请稍等片刻") } },
             title = { Text(if (importing) "正在导入音频…" else "导入到底乐库") },
             text = {

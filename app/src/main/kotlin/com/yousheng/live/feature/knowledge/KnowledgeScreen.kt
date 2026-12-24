@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -47,6 +48,7 @@ import com.yousheng.live.core.model.KnowledgeItem
 import com.yousheng.live.feature.plan.InField
 import com.yousheng.live.feature.plan.TextAction
 import com.yousheng.live.ui.components.YsCard
+import com.yousheng.live.ui.components.YsDialogProps
 import com.yousheng.live.ui.components.YsConfirmDialog
 import com.yousheng.live.ui.components.YsEmpty
 import com.yousheng.live.ui.components.YsEmptyGuide
@@ -180,6 +182,9 @@ private fun EditDialog(item: KnowledgeItem, vm: KnowledgeViewModel) {
     LaunchedEffect(focusAi) { if (focusAi) { runCatching { aiFocus.requestFocus() }; vm.focusAi.value = false } }
     AlertDialog(
         onDismissRequest = requestClose,
+        // 默认 Dialog 窗口不为软键盘让位：键盘弹出时「取消 / 保存」被盖住（2026-12-24 模拟器实测），整张对话框抬到键盘上方，内容列自己滚
+        modifier = Modifier.imePadding(),
+        properties = YsDialogProps,
         title = { Text(if (isNew) "新增知识" else "编辑知识") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {

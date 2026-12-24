@@ -6,6 +6,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.FlowRowScope
@@ -94,6 +95,7 @@ import com.yousheng.live.feature.plan.SynthDialog
 import com.yousheng.live.feature.plan.TextAction
 import com.yousheng.live.feature.plan.DropdownField
 import com.yousheng.live.ui.components.LineSubtle
+import com.yousheng.live.ui.components.YsDialogProps
 import com.yousheng.live.ui.components.YsBrandHeader
 import com.yousheng.live.ui.components.YsCardTitleStyle
 import com.yousheng.live.ui.components.YsRow
@@ -368,6 +370,7 @@ fun MaterialScreen(vm: MaterialViewModel = viewModel(factory = MaterialViewModel
     blockTarget?.let { m ->
         var reason by rememberSaveable(m.id) { mutableStateOf("") }
         AlertDialog(
+        modifier = Modifier.imePadding(), properties = YsDialogProps,
             onDismissRequest = { blockTarget = null },
             title = { Text("屏蔽「" + m.title + "」？") },
             text = {
@@ -649,6 +652,7 @@ private fun MoveDialog(categories: List<Pair<String, String>>, onDismiss: () -> 
 private fun TagDialog(onDismiss: () -> Unit, onApply: (List<String>, List<String>) -> Unit) {
     var text by rememberSaveable { mutableStateOf("") }
     AlertDialog(
+    modifier = Modifier.imePadding(), properties = YsDialogProps,
         onDismissRequest = onDismiss,
         title = { Text("批量标签") },
         text = { YsField(value = text, onValueChange = { text = it }, placeholder = "如：+治愈, 睡前, -旧标签") },

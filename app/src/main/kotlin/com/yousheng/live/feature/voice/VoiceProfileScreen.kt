@@ -24,6 +24,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.semantics.Role
 import com.yousheng.live.ui.components.LocalYsFieldDesc
+import com.yousheng.live.ui.components.YsDialogProps
 import com.yousheng.live.ui.components.YsButtonRow
 import com.yousheng.live.ui.components.YsHelpTitle
 import com.yousheng.live.ui.components.YsIconButton
@@ -961,6 +962,7 @@ private fun VoiceEditDialog(v: VoiceProfile, onSaveRef: (String) -> Unit, onRena
     var emotion by remember { mutableStateOf(v.param("emotion")) }
     var instruction by remember { mutableStateOf(v.param("instruction")) }
     AlertDialog(
+    modifier = Modifier.imePadding(), properties = YsDialogProps,
         onDismissRequest = onDismiss,
         title = {
             val note = when { isLocalUser -> "参考音频本身不能替换；换声音请重新克隆一个。"; v.builtin -> "云端预设的发音人不可改；要换发音人请用「复制」后改副本"; else -> null }
