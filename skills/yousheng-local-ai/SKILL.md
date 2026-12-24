@@ -1,6 +1,6 @@
 ---
 name: yousheng-local-ai
-ddescription: 有声小筑端侧 AI 的选型结论与实测数据：TTS 云端 CosyVoice2（硅基流动）优先 + 本地 ZipVoice-Distill INT8 / Suxin-Light 兜底（ADR 0010/0016，模型随 APK 内置；云端克隆与本地零样本克隆口径 ADR 0019），CosyVoice3 / Kokoro / VoiceBag 已移除；ASR 定稿 Paraformer-Small int8（POC-08 真机 CER 0.037，ADR 0005）；多音字消歧与补充词典、文本归一、声音剧本协议、sherpa-onnx 调用方式、资源调度与温控退让、本地指令引擎。改 TTS/ASR 引擎、做语音导演/剧本转译、做语音指令解析、选线程或温控退让时读。
+description: 有声小筑端侧 AI 的选型结论与实测数据：TTS 云端 CosyVoice2（硅基流动）优先 + 本地 ZipVoice-Distill INT8 / Suxin-Light 兜底（ADR 0010/0016，模型随 APK 内置；云端克隆与本地零样本克隆口径 ADR 0019），CosyVoice3 / Kokoro / VoiceBag 已移除；ASR 定稿 Paraformer-Small int8（POC-08 真机 CER 0.037，ADR 0005）；多音字消歧与补充词典、文本归一、声音剧本协议、sherpa-onnx 调用方式、资源调度与温控退让、本地指令引擎。改 TTS/ASR 引擎、做语音导演/剧本转译、做语音指令解析、选线程或温控退让时读。
 ---
 
 # 端侧 AI（有声小筑）
