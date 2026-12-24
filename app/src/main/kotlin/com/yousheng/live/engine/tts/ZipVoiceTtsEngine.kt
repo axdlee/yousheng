@@ -22,9 +22,10 @@ import kotlin.math.abs
 /**
  * 本地 ZipVoice-Distill INT8 零样本克隆引擎（ADR 0010，主引擎）。
  *
- * 音质基准 = 用户盲听通过的配置，不得擅自改动：encoder.int8.onnx + decoder.int8.onnx + vocos_24khz.onnx，
- * num_steps = 4，参考音频 + 参考文本克隆，输出峰值归一到 -1 dBFS。参考音频特征在 sherpa-onnx 内按次 Generate
- * 只编码一次、各句复用，所以整条素材尽量一次合成（见 PlaybackService 对段的合并）。
+ * 模型组合 encoder.int8.onnx + decoder.int8.onnx + vocos_24khz.onnx（ADR 0010）。
+ * 2026-12-24 电音/爆裂音根因治理（ADR 0026，[ZipVoicePrep]）：参考去静音尾补 200 ms + 参考数字归一并补标点、
+ * guidance_scale 提到官方区间、speed 固定 1.0（官方 ONNX speed≠1 会把 prompt 段也除 speed 造成边界错位，短句直接吞空）、
+ * Kotlin 语义分句逐句合成（sherpa 内部静默丢空块能被发现、接缝 crossfade、逐句防失控与取消），输出再过 AudioPost。
  *
  * 模型目录 files/models/zipvoice-distill-int8（或 getExternalFilesDir 同名目录，便于 adb push）；
  * 音色目录 files/voices/<id>.wav|.txt|.name；模型包自带的 test_wavs 只作测试基准。
@@ -69,7 +70,7 @@ class ZipVoiceTtsEngine(private val context: Context, private val numThreads: In
 
     override fun capabilities() = TtsCapabilities(
         engineId = id, modelVersion = modelVersion, sampleRate = SAMPLE_RATE, numSpeakers = listVoices().size,
-        supportsSpeed = true, supportsPitch = false, supportsInstruction = false, supportsEmotion = false,
+        supportsSpeed = false, supportsPitch = false, supportsInstruction = false, supportsEmotion = false,
         supportsParalinguistic = false, supportsEmphasis = false, supportsPace = false,
     )
 
@@ -92,23 +93,48 @@ class ZipVoiceTtsEngine(private val context: Context, private val numThreads: In
             }
             val v = wanted
             val myGen = cancelGen.get()
-            val t0 = System.nanoTime()
-            val gc = generationConfig(v, params.speed)
-            if ((gc.referenceText ?: "").any { it in 'A'..'Z' || it in 'a'..'z' }) throw TtsException("参考文本含英文：当前模型对英文参考文本会失控（Mac 复现：21 字生成 70 s、内存 3.3 GB），请换成中文语音 + 中文参考文本")
-            // 输出时长保险：中文约 4–5 字/秒，超过「字数×0.4 s + 15 s」视为失控（参考文本与音频不符等），回调返回 0 停止
-            val capSamples = ((clean.length * 0.4 + 15) * SAMPLE_RATE).toLong()
+            val (gc, promptScale) = generationConfig(v)
+            val chunksText = ZipVoicePrep.splitSentences(clean, ZipVoicePrep.MAX_CHUNK_READABLE).ifEmpty { listOf(ZipVoicePrep.addSentencePunctuation(clean)) }
             synchronized(synthLock) {
                 // 排队期间被抢占（cancel() 已让代次变化）就直接退出，不再进原生
                 if (cancelGen.get() != myGen) throw TtsException("已取消")
-                var received = 0L
+                // RTF 计时从拿到合成锁起算，不把排在别人后面的等锁时间算进自身耗时
+                val t0 = System.nanoTime()
                 try {
-                    val audio = obj.generateWithConfigAndCallback(clean, gc) { chunk -> received += chunk.size; if (cancelGen.get() != myGen || received > capSamples) 0 else 1 }
-                    if (cancelGen.get() != myGen) throw TtsException("已取消")
-                    if (received > capSamples) throw TtsException("输出异常：时长远超文本长度，参考文本可能与参考音频不符")
-                    if (audio.samples.isEmpty()) throw TtsException("合成结果为空")
+                    val parts = ArrayList<FloatArray>(chunksText.size)
+                    var totalSamples = 0L
+                    val totalCap = ((clean.length * 0.6 + 15.0) * SAMPLE_RATE).toLong()
+                    for ((idx, s) in chunksText.withIndex()) {
+                        if (cancelGen.get() != myGen) throw TtsException("已取消")
+                        val rd = ZipVoicePrep.readableCount(s)
+                        val sCap = ((rd * 0.6 + 8.0) * SAMPLE_RATE).toLong()
+                        // 不用 callback：AAR 2.0.4 回调块长度与返回 PCM 不一致，而 min/max_words=60 下这里每次只产出一个块，
+                        // generateWithConfig 返回的 audio.samples 就是该块完整 PCM；空块在 sherpa 内会被静默跳过，这里逐句接住
+                        var pcm = obj.generateWithConfig(s, gc).samples
+                        if (cancelGen.get() != myGen) throw TtsException("已取消")
+                        if (isBadChunk(pcm, rd, sCap)) {
+                            Log.w(TAG, "第" + (idx + 1) + "句异常（样本 " + pcm.size + "/上限 " + sCap + "），重抽一次：" + s.take(24))
+                            pcm = obj.generateWithConfig(s, gc).samples
+                            if (cancelGen.get() != myGen) throw TtsException("已取消")
+                        }
+                        if (pcm.size.toLong() > sCap || totalSamples + pcm.size.toLong() > totalCap) {
+                            throw TtsException("输出异常：时长远超文本长度，参考文本可能与参考音频不符")
+                        }
+                        if (pcm.isEmpty() || (rd >= 2 && pcm.size < SAMPLE_RATE * 0.08)) {
+                            Log.w(TAG, "第" + (idx + 1) + "句重抽后仍为空/过短（" + pcm.size + " 样本，" + rd + " 字），跳过该句：" + s.take(30))
+                            continue
+                        }
+                        val chunkPcm = ZipVoicePrep.trimChunkEdges(pcm, SAMPLE_RATE)
+                        parts.add(ZipVoicePrep.prepareChunkLinearInPlace(chunkPcm, promptScale))
+                        totalSamples += chunkPcm.size
+                    }
+                    if (parts.isEmpty()) throw TtsException("合成结果为空")
+                    val joined = ZipVoicePrep.crossfadeConcat(parts, SAMPLE_RATE, ZipVoicePrep.CROSSFADE_MS)
+                    val samples = ZipVoicePrep.trimEdgeSilence(joined, SAMPLE_RATE, ZipVoicePrep.EDGE_KEEP_MS)
+                    if (samples.isEmpty()) throw TtsException("合成结果为空")
                     val wallMs = (System.nanoTime() - t0) / 1_000_000
-                    // ADR 0018：响度一致 + 抑制段内「越说越远」+ 去毛刺 + 底噪门限（替代原先的峰值归一）
-                    writeLocalSpeech(target, audio.samples, audio.sampleRate, wallMs).also {
+                    // ADR 0018：响度一致 + 抑制段内「越说越远」+ 去毛刺 + 底噪门限
+                    writeLocalSpeech(target, samples, SAMPLE_RATE, wallMs).also {
                         lastWallMs = wallMs
                         lastAudioMs = it.durationMs
                     }
@@ -121,6 +147,9 @@ class ZipVoiceTtsEngine(private val context: Context, private val numThreads: In
             }
         }
     }
+
+    private fun isBadChunk(pcm: FloatArray, rd: Int, sCap: Long): Boolean =
+        pcm.isEmpty() || (rd >= 2 && pcm.size < SAMPLE_RATE * 0.08) || pcm.size.toLong() > sCap
 
     override fun cancel() { cancelGen.incrementAndGet() }
 
@@ -136,16 +165,28 @@ class ZipVoiceTtsEngine(private val context: Context, private val numThreads: In
         old?.free()
     }
 
-    private fun generationConfig(v: TtsVoice, speed: Float): GenerationConfig {
+    private fun generationConfig(v: TtsVoice): Pair<GenerationConfig, Float> {
         val wav = WavIo.read(File(v.ref ?: throw TtsException("参考音频不存在: " + v.displayName)))
         val ref = FloatArray(wav.samples.size / wav.channels) { wav.samples[it * wav.channels] / 32768f }
-        return GenerationConfig().apply {
-            referenceAudio = ref
+        val promptAudio = ZipVoicePrep.preparePromptAudio(ref, wav.sampleRate)
+        // 参考文本里的数字（如「36年前」「1987年」）若直接送词典会被 OOV 静默丢掉，造成 prompt 音文不对齐；先归一成中文数字并补句末标点
+        val promptText = ZipVoicePrep.addPromptPunctuation(SpokenText.localize(referenceTextOf(context, v)))
+        val extra = mapOf(
+            "guidance_scale" to ZipVoicePrep.DEFAULT_GUIDANCE_SCALE.toString(),
+            "min_words_in_sentence" to ZipVoicePrep.SHERPA_WORDS_LIMIT,
+            "max_words_in_sentence" to ZipVoicePrep.SHERPA_WORDS_LIMIT,
+        )
+        val gc = GenerationConfig().apply {
+            referenceAudio = promptAudio
             referenceSampleRate = wav.sampleRate
-            referenceText = referenceTextOf(context, v)
-            numSteps = this@ZipVoiceTtsEngine.numSteps
-            this.speed = speed.coerceIn(0.6f, 1.5f)
+            referenceText = promptText
+            numSteps = this@ZipVoiceTtsEngine.numSteps.coerceIn(ZipVoicePrep.MIN_STEPS, 8)
+            // 固定 1×：官方 ONNX encoder 把 prompt+目标总长当 tokens_len 除 speed，speed≠1 时 prompt/目标边界错位 P*(1-1/speed) 帧，
+            // 短句还触发 num_frames<=prompt_feat_len 返回空音频被静默吞掉（实测 speed=1.2 CER 0.40 vs 1.0 时 0.003）；语速由播放器变速负责
+            this.speed = 1.0f
+            this.extra = extra
         }
+        return gc to ZipVoicePrep.promptScaleFor(promptAudio)
     }
 
 
@@ -257,7 +298,7 @@ class ZipVoiceTtsEngine(private val context: Context, private val numThreads: In
             val text = referenceText.trim()
             require(text.isNotEmpty()) { "参考文本不能为空" }
             require(pcm.size > SAMPLE_RATE / 2) { "参考音频太短（至少 0.5 秒）" }
-            val pcmCapped = if (pcm.size > SAMPLE_RATE * MAX_REF_SECONDS) pcm.copyOf(SAMPLE_RATE * MAX_REF_SECONDS) else pcm
+            val pcmCapped = ZipVoicePrep.capAtPause(pcm, SAMPLE_RATE, MAX_REF_SECONDS)
             val kept = refCheckAndDenoise(context, pcmCapped, onNote)
             val name = displayName.trim().ifEmpty { "音色" }
             val stem = System.currentTimeMillis().toString(36) + "_" + name.map { if (it.isLetterOrDigit()) it else '_' }.joinToString("").take(16)
@@ -294,7 +335,7 @@ class ZipVoiceTtsEngine(private val context: Context, private val numThreads: In
                     onNote("底噪偏高，但降噪模型不可用，已按原样导入")
                 } else {
                     val after = RefAudioCheck.measure(denoised, SAMPLE_RATE)
-                    out = if (denoised.size > SAMPLE_RATE * MAX_REF_SECONDS) denoised.copyOf(SAMPLE_RATE * MAX_REF_SECONDS) else denoised
+                    out = ZipVoicePrep.capAtPause(denoised, SAMPLE_RATE, MAX_REF_SECONDS)
                     Log.i(TAG, "参考降噪后 " + RefAudioCheck.describe(after))
                     onNote("底噪偏高，已降噪：停顿底噪 " + "%.1f".format(before.pauseDb) + " → " + "%.1f".format(after.pauseDb) + " dB")
                 }
@@ -362,6 +403,7 @@ class ZipVoiceTtsEngine(private val context: Context, private val numThreads: In
                     zipvoice = OfflineTtsZipVoiceModelConfig(
                         tokens = p("tokens.txt"), encoder = p("encoder.int8.onnx"), decoder = p("decoder.int8.onnx"),
                         vocoder = p("vocos_24khz.onnx"), dataDir = dataDir, lexicon = mergedLexicon(context, dir),
+                        guidanceScale = ZipVoicePrep.DEFAULT_GUIDANCE_SCALE,
                     ),
                     numThreads = numThreads, provider = "cpu",
                 ),

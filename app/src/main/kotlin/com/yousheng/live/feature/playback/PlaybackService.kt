@@ -82,6 +82,7 @@ import com.yousheng.live.engine.tts.TtsEngine
 import com.yousheng.live.engine.tts.TtsVoice
 import com.yousheng.live.engine.tts.TtsParams
 import com.yousheng.live.engine.tts.ZipVoiceTtsEngine
+import com.yousheng.live.engine.tts.ZipVoicePrep
 import com.yousheng.live.engine.audio.WavIo
 import com.yousheng.live.core.diag.SystemMonitor
 import com.yousheng.live.engine.model.ModelStore
@@ -1155,7 +1156,7 @@ class PlaybackService : MediaSessionService() {
             // 云端合成语速（云端音色才生效）、ZipVoice 步数（ZipVoice 音色才生效）、文本归一规则版本（复审 M5：改了这些，旧音频此前不作废）
             if (v.engineId == CloudTtsEngine.ID || duo?.engineId == CloudTtsEngine.ID) "%.2f".format(cloudSpeedForSig()) else "-",
             // MOSS 数字读法规则版本只在 MOSS 行占位，非 MOSS 非 ZipVoice 行保持 "-"，不改动其它引擎既有签名（2026-12-23）
-            if (v.engineId == ZipVoiceTtsEngine.ID || duo?.engineId == ZipVoiceTtsEngine.ID) s.zipSteps.toString()
+            if (v.engineId == ZipVoiceTtsEngine.ID || duo?.engineId == ZipVoiceTtsEngine.ID) "z" + s.zipSteps + "o" + ZipVoicePrep.OUTPUT_VERSION
             else if (v.engineId == MossTtsEngine.ID || duo?.engineId == MossTtsEngine.ID) "mnum" + NumberSpeech.VERSION else "-",
             "st" + SpokenText.VERSION).joinToString("\u0001")
         com.yousheng.live.core.data.TextNormalizer.sha256(raw)

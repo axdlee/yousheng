@@ -63,5 +63,11 @@ class SpeechPartsTest {
         assertEquals(1.3f, SpeechParts.render(m, plain, 1.5f).single().speedScale, 0.001f)
         val moss = zip.copy(id = "moss:Junhao", engineId = MossTtsEngine.ID)
         assertEquals(1f, SpeechParts.render(m, TtsCapabilities(MossTtsEngine.ID, "", 0, 0, supportsSpeed = false), 1.5f).single().speedScale, 0.001f)
+        // ZipVoice 固定 1× 合成（ADR 0026）：剧本 pace 不再进模型，指纹也不随 pace 变（与 ZipVoiceTtsEngine.capabilities 一致）
+        val scriptSlow = script.copy(delivery = script.delivery.copy(pace = 0.8f))
+        val mSlow = m.copy(soundScriptJson = Json.encodeToString(SoundScript.serializer(), scriptSlow))
+        assertEquals(1f, SpeechParts.render(m, TtsCapabilities(ZipVoiceTtsEngine.ID, "", 0, 0, supportsSpeed = false), 1.5f).single().speedScale, 0.001f)
+        assertEquals(fp(m), fp(mSlow))
+        assertEquals(1.3f, SpeechParts.render(m, plain, 1.5f).single().speedScale, 0.001f)
     }
 }

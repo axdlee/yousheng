@@ -86,4 +86,34 @@ class RefAudioCheckTest {
         // 被拒绝时不再谈降噪
         assertFalse(RefAudioCheck.judge(base.copy(pauseDb = -40.0, jumpsPerSec = 60.0)).shouldDenoise)
     }
+
+    @Test fun `明亮高频辅音_不误判为削顶爆裂`() {
+        // 3 kHz 共振峰幅度 0.45 + 4.2 kHz 0.2：单步差分峰值约 0.52，旧 0.3 阈值会误判，0.6 阈值应放行
+        val pcm = ShortArray(sr * 6) { i ->
+            val t = i.toDouble() / sr
+            ((0.45 * sin(2 * PI * 3000 * t) + 0.2 * sin(2 * PI * 4200 * t)) * 32767).toInt().toShort()
+        }
+        val v = RefAudioCheck.judge(RefAudioCheck.measure(pcm, sr))
+        assertEquals(0.0, v.metrics.jumpsPerSec, 0.01)
+        assertEquals(0.0, v.metrics.flatTopPerSec, 0.01)
+        assertNull(v.rejectReason)
+    }
+
+    @Test fun `过载削顶平顶_按平顶密度拒绝而低幅平台不误判`() {
+        val pcm = speech(6.0)
+        var i = 50
+        while (i + 20 < pcm.size) {
+            // 每秒约 80 段幅度 0.915 的削顶平顶（20 个样本恒定值）
+            for (k in 0 until 20) pcm[i + k] = 30000
+            i += sr / 80
+        }
+        val m = RefAudioCheck.measure(pcm, sr)
+        assertTrue("平顶段应超过阈值：" + m.flatTopPerSec, m.flatTopPerSec > RefAudioCheck.FLAT_TOP_PER_SEC)
+        val v = RefAudioCheck.judge(m)
+        assertNotNull(v.rejectReason)
+        assertTrue(v.rejectReason!!.contains("削顶"))
+        assertFalse(v.shouldDenoise)
+        // 低幅静音平台（数字静音或小声停顿）不算削顶
+        assertEquals(0.0, RefAudioCheck.measure(speech(6.0), sr).flatTopPerSec, 0.01)
+    }
 }

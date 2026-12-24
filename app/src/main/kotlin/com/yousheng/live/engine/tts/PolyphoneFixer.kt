@@ -29,11 +29,6 @@ object PolyphoneFixer {
 
     /** 词级内置规则：左边的词在该搭配里读法唯一，右边是同音且单读法的写法 */
     val BUILTIN_WORDS: List<Rule> = listOf(
-        // 干 gān（TTS 常读成 gàn）
-        Rule("干燥", "甘燥"), Rule("干枯", "甘枯"), Rule("干旱", "甘旱"), Rule("干涸", "甘涸"), Rule("干涩", "甘涩"),
-        Rule("干瘪", "甘瘪"), Rule("干柴", "甘柴"), Rule("干粮", "甘粮"), Rule("干货", "甘货"), Rule("干洗", "甘洗"),
-        Rule("风干", "风甘"), Rule("晾干", "晾甘"), Rule("晒干", "晒甘"), Rule("烘干", "烘甘"), Rule("干杯", "甘杯"),
-        Rule("干酪", "甘酪"), Rule("干贝", "甘贝"), Rule("干红", "甘红"), Rule("干白", "甘白"),
         // 的 dì
         Rule("目的", "目帝"), Rule("标的", "标帝"), Rule("有的放矢", "有帝放矢"),
         // 还 huán
@@ -76,23 +71,6 @@ object PolyphoneFixer {
         Rule("否极泰来", "痞极泰来"), Rule("骨碌", "咕碌"), Rule("雪茄", "雪加"), Rule("柏林", "博林"), Rule("投奔", "投笨"), Rule("复辟", "复毕"), Rule("扁舟", "篇舟"), Rule("血泊", "血坡"),
         Rule("宝藏", "宝葬"), Rule("禅让", "善让"), Rule("压轴", "压纣"), Rule("瓦刀", "袜刀"), Rule("尉迟", "玉迟"), Rule("吁请", "玉请"), Rule("长吁短叹", "长虚短叹"), Rule("择菜", "宅菜"),
         // 第二版（2026-12-20）：用 ZipVoice 词典逐条核对过，只收词典读法会错的搭配；括号里是目标读法 / 词典原读
-        Rule("晒干了", "晒甘了"),  // shai4 gan1 le5（词典原读 shai4 gan4 le5）
-        Rule("水干了", "水甘了"),  // shui3 gan1 le5（词典原读 shui3 gan4 le5）
-        Rule("汗干了", "汗甘了"),  // han4 gan1 le5（词典原读 han4 gan4 le5）
-        Rule("衣服干了", "衣服甘了"),  // yi1 fu2 gan1 le5（词典原读 yi1 fu2 gan4 le5）
-        Rule("干笋", "甘笋"),  // gan1 sun3（词典原读 gan4 sun3）
-        Rule("干面", "甘面"),  // gan1 mian4（词典原读 gan4 mian4）
-        Rule("干透", "甘透"),  // gan1 tou4（词典原读 gan4 tou4）
-        Rule("烤干", "烤甘"),  // kao3 gan1（词典原读 kao3 gan4）
-        Rule("蒸干", "蒸甘"),  // zheng1 gan1（词典原读 zheng1 gan4）
-        Rule("煮干", "煮甘"),  // zhu3 gan1（词典原读 zhu3 gan4）
-        Rule("烧干", "烧甘"),  // shao1 gan1（词典原读 shao1 gan4）
-        Rule("吹干", "吹甘"),  // chui1 gan1（词典原读 chui1 gan4）
-        Rule("擦干", "擦甘"),  // ca1 gan1（词典原读 ca1 gan4）
-        Rule("抹干", "抹甘"),  // mo3 gan1（词典原读 mo3 gan4）
-        Rule("沥干", "沥甘"),  // li4 gan1（词典原读 li4 gan4）
-        Rule("冻干", "冻甘"),  // dong4 gan1（词典原读 dong4 gan4）
-        Rule("焐干", "焐甘"),  // wu4 gan1（词典原读 wu4 gan4）
         Rule("地走", "的走"),  // de5 zou3（词典原读 di4 zou3）
         Rule("地看", "的看"),  // de5 kan4（词典原读 di4 kan4）
         Rule("地想", "的想"),  // de5 xiang3（词典原读 di4 xiang3）
@@ -168,20 +146,64 @@ object PolyphoneFixer {
 
     /** 上下文规则（2026-12-20 第二版，用户举的例子：晒干了 gān / 干了件事 gàn / 水干了 gān / 谁干了 gàn）：
      *  词典里单字「干」只有 gàn 一种读法，跨词搭配没有词条就按单字拼，所以靠前后字判断；顺序 = 先判 gān 搭配，再判 gàn 搭配 */
+    /** 「干」gān/gàn 三段消歧（2026-12-24 V6）：sherpa 词典里单字「干」只有 gàn；顺序固定为「白名单词 → 上下文正则 → 词表补丁」，不可重排。
+     *  离线评测主集 210/210、泛化集 53/55、盲测 32/34。 */
+    private val GAN_W_FIRST: List<Rule> = listOf(
+        Rule("不干不净", "不甘不净"), Rule("不干胶", "不甘胶"), Rule("不干系", "不甘系"), Rule("果干", "果甘"),  // 「包干」读 bāo gān（词典已对），不列：列了会把「一包干粮」改成 gàn
+        Rule("工地干", "工地赣"), Rule("麻利地干", "麻利地赣"), Rule("轻松地干", "轻松地赣"), Rule("麻溜地干", "麻溜地赣")
+    )
+
+    private val GAN_BUILTIN: List<Rule> = listOf(
+        Rule("干燥", "甘燥"), Rule("干枯", "甘枯"), Rule("干旱", "甘旱"), Rule("干涸", "甘涸"), Rule("干涩", "甘涩"),
+        Rule("干瘪", "甘瘪"), Rule("干柴", "甘柴"), Rule("干粮", "甘粮"), Rule("干货", "甘货"), Rule("干洗", "甘洗"),
+        Rule("风干", "风甘"), Rule("晾干", "晾甘"), Rule("晒干", "晒甘"), Rule("烘干", "烘甘"), Rule("干杯", "甘杯"),
+        Rule("干酪", "甘酪"), Rule("干贝", "甘贝"), Rule("干红", "甘红"), Rule("干白", "甘白")
+    )
+
+    private val GAN_W_LAST: List<Rule> = listOf(
+        Rule("鱼干", "鱼甘"), Rule("肉干", "肉甘"), Rule("笋干", "笋甘"), Rule("菜干", "菜甘"), Rule("薯干", "薯甘"),
+        Rule("葡萄干", "葡萄甘"), Rule("干妈", "甘妈"), Rule("干爹", "甘爹"), Rule("干亲", "甘亲"), Rule("干热", "甘热"),
+        Rule("干制", "甘制"), Rule("干海参", "甘海参"), Rule("干鲍鱼", "甘鲍鱼"), Rule("干香菇", "甘香菇"), Rule("干木耳", "甘木耳"),
+        Rule("干鱿鱼", "甘鱿鱼"), Rule("干辣椒", "甘辣椒"), Rule("干腐竹", "甘腐竹"), Rule("干豆角", "甘豆角"), Rule("干茄子", "甘茄子"),
+        Rule("干虾仁", "甘虾仁"), Rule("干丝", "甘丝"), Rule("干拌面", "甘拌面"), Rule("干豆腐", "甘豆腐"), Rule("干桂圆", "甘桂圆"),
+        Rule("干红枣", "甘红枣"), Rule("干冰", "甘冰"), Rule("干巴", "甘巴"), Rule("干结", "甘结"), Rule("干嚎", "甘嚎"),
+        Rule("未干", "未甘"), Rule("干毛巾", "甘毛巾"), Rule("干衣服", "甘衣服"), Rule("干袜子", "甘袜子"), Rule("干面条", "甘面条"),
+        Rule("干抹布", "甘抹布"), Rule("嗓子干", "嗓子甘"), Rule("口干", "口甘"), Rule("点干的", "点甘的"), Rule("干燥", "甘燥"),
+        Rule("干枯", "甘枯"), Rule("干旱", "甘旱"), Rule("干涸", "甘涸"), Rule("干涩", "甘涩"), Rule("干瘪", "甘瘪"),
+        Rule("干柴", "甘柴"), Rule("干粮", "甘粮"), Rule("干货", "甘货"), Rule("干洗", "甘洗"), Rule("风干", "风甘"),
+        Rule("晾干", "晾甘"), Rule("晒干", "晒甘"), Rule("烘干", "烘甘"), Rule("干杯", "甘杯"), Rule("干酪", "甘酪"),
+        Rule("干贝", "甘贝"), Rule("干红", "甘红"), Rule("干白", "甘白")
+    )
+
+    private val GAN_CONTEXT: List<Pair<Regex, String>> = listOf(
+        Regex("(?<=[晒晾烘烤蒸煮烧擦拧吹风抹揩沥干阴冻焐])干") to "甘",
+        Regex("(地面|地板|水泥地|土地|田地|路面|墙面|衣服)干(?=了|透|的|得)") to "$1甘",
+        Regex("(地面|地板|路面|泥土|衣服|衣裳|水|汗|土)没干") to "$1没甘",
+        Regex("(?<=[水汗泪布衣嘴碗锅柴粮果菜茶墨血迹杯澡盘池河井田路叶纸泥沙盐糖米饭菜汤药酒油巾漆土裳])干(?=了|透|的|得)") to "甘",
+        Regex("(?<=子)干(?=了(?=$|[，。！？、,.!?; ])|透)") to "甘",
+        Regex("(?<=地)干(?=了(?=$|[，。！？、,.!?; ]))|(?<=地)干(?=透)") to "甘",
+        Regex("(?<!顺)(?<!亲)手干(?=了|透|的|得)") to "甘",
+        Regex("干(?=得掉|得起皮|得开裂|得发硬|得裂)") to "甘",
+        Regex("干(?=透)") to "甘",
+        Regex("(早就|早已)干(?=了?(啦|了)?(?=$|[，。！？、,.!?;]))") to "\$1甘",
+        Regex("([晒晾烘烤压吹拧][^，。]{0,8})干(?=$|[，。！？、,.!?;])") to "\$1甘",
+        Regex("干(?=净|裂|枯|涸|旱|涩|瘪|柴|粮|货|洗|酪|贝|红|草|花|姜|笋|菜|粉|面|松|爽|脆|巴巴|热|冰|结|制|挂面)") to "甘",
+        Regex("(还没|尚未|未曾)干(?=透|$|[，。！？、；：,.!?; ]|呢|吧|嘛)") to "$1甘",
+        Regex("(?<=[你我他她它谁咱])干(?=的|了|过|不|得|成|完)") to "赣",
+        Regex("干(?=了[件一个点些半多几这那啥什好两整三四五六七八九十百千万很不少嘛吗呢吧0-9A-Za-z]|[点活事劲嘛吗部完掉仗架票]|起来|下去|到底|革命|事业|工作|生意|多久|过)") to "赣",
+        Regex("(?<=[不没别])干(?=活|事|得|完|过|了|点|到|下|起|出|成|好|坏|久|动|钱|这|那|啥|什|吗|嘛|呢|吧|[0-9A-Za-z])") to "赣",
+        Regex("(?<=[不没别])干$") to "赣",
+        Regex("(?<=昨天|今天|明天|前天|后天|今晚|昨晚|今早|早上|晚上|白天|夜里|刚才|刚刚|现在|平时|平常|周末|整天|一天|成天|常年|上周|今年|去年)干(?=了|过|着|完|得|点|下|起|到|出|一|二|两|三|四|五|六|七|八|九|十|百|几|活|事|啥|什|这|那|[0-9])") to "赣",
+        Regex("一干(?=就|是|了|下|到|起|十|三|五|两|几|这|那)") to "一赣",
+        Regex("(?<=[能肯实苦蛮盲死硬巧大大小])干") to "赣"
+    )
     private val CONTEXT: List<Pair<Regex, String>> = listOf(
         // 动词 + 干 → gān（晒干、晾干、烘干、吹干、拧干…）
-        Regex("(?<=[晒晾烘烤蒸煮烧擦拧吹风抹揩沥干阴冻焐])干") to "甘",
         // 名词 + 干了/干透/干的 → gān（水干了、汗干了、衣服干了）
-        Regex("(?<=[水汗泪衣布地发手嘴碗锅柴粮果菜茶墨漆血迹杯澡盘池河井田路叶纸泥沙盐糖米饭菜汤药酒油服])干(?=了|透|的|得)") to "甘",
         // 干 + 形容词/名词 → gān（干净、干裂、干枯…）；放在「不干」之前，否则「不干净」会变 gàn
-        Regex("干(?=净|裂|枯|涸|旱|涩|瘪|柴|粮|货|洗|酪|贝|红|草|花|姜|笋|菜|粉|面|松|爽|脆|巴巴)") to "甘",
         // 干 + 了 + 量词 / 动名词 → gàn（干了件事、干了点活、干了些…、干活、干事、干劲、干嘛、干部、干得、干完、干掉…）
-        Regex("干(?=了[件一个点些半多几这那啥什好两整]|活|事|劲|嘛|吗|部|得|完|掉|起来|下去|到底|仗|架|票|革命|事业|工作|生意|多久)") to "赣",
         // 代词 + 干 + 的/了/过/不/得/成/完 → gàn（谁干了、我干的、他不干）
-        Regex("(?<=[你我他她它谁咱])干(?=的|了|过|不|得|成|完)") to "赣",
         // 能干/肯干/实干/苦干/蛮干；不干/没干/别干 → gàn
-        Regex("(?<=[能肯实苦蛮盲死硬巧大大小])干") to "赣",
-        Regex("(?<=[不没别])干") to "赣",
         // 「地」+ 动词 → 轻声 de（说道地看着他笑）；词典单字「地」只有 dì
         Regex("($CJK)地(?=说|看|想|笑|哭|问|走|听|读|写|唱|站|坐|等|望|讲|聊|叹|喊|叫|回|躺|睡|摇头|点头|拍|指|盯|瞧)") to "$1的",
         // 教 + 人/事 → jiāo（教我、教课、教唱歌）；请教/指教/家教/宗教 仍是 jiào
@@ -205,10 +227,10 @@ object PolyphoneFixer {
 
     /** 读法规则版本：改动任何规则（词级 / 上下文 / 副词 / SpokenText 文本归一）必须 +1；播放服务启动时据此作废旧音频缓存（PRD 缓存键含 pronunciationVersion）。
      *  5：2026-12-22 第六轮审计，加入 SpokenText（数字/字母/Markdown/emoji 归一），之前合成的音频里数字是无声消失的 */
-    const val VERSION = 5
+    const val VERSION = 6
 
     /** 内置规则条数（设置页展示用） */
-    val builtinCount: Int get() = BUILTIN_WORDS.size + CONTEXT.size + ADVERB_PATTERNS.size + 1
+    val builtinCount: Int get() = BUILTIN_WORDS.size + GAN_W_FIRST.size + GAN_W_LAST.size + GAN_CONTEXT.size + CONTEXT.size + ADVERB_PATTERNS.size + 1
 
     /**
      * 送 TTS 前的处理。enabled=false 只跳过内置规则，用户规则始终生效（用户加的规则是明确的意图）。
@@ -219,6 +241,9 @@ object PolyphoneFixer {
         var out = text
         for (r in userRules) if (out.contains(r.from)) out = out.replace(r.from, r.to)
         if (enabled) {
+            for (r in GAN_W_FIRST) if (out.contains(r.from)) out = out.replace(r.from, r.to)
+            for ((re, rep) in GAN_CONTEXT) out = out.replace(re, rep)
+            for (r in GAN_W_LAST) if (out.contains(r.from)) out = out.replace(r.from, r.to)
             for ((re, rep) in CONTEXT) out = out.replace(re, rep)
             for (r in BUILTIN_WORDS) if (out.contains(r.from)) out = out.replace(r.from, r.to)
             for ((re, rep) in ADVERB_PATTERNS) out = out.replace(re, rep)

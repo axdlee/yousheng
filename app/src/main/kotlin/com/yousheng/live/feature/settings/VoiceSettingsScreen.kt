@@ -383,11 +383,11 @@ fun VoiceSettingsScreen(onBack: () -> Unit, onOpenVoices: () -> Unit = {}, focus
                 Hairline()
                 Text("本地合成步数", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(2 to "2 步 · 快速", 3 to "3 步 · 均衡（默认）", 4 to "4 步 · 稳").forEach { (n, label) ->
+                    listOf(3 to "3 步 · 均衡（默认）", 4 to "4 步 · 更稳").forEach { (n, label) ->
                         YsPill(text = label, selected = settings.zipSteps == n, onClick = { vm.setZipSteps(n) })
                     }
                 }
-                Text("步数越少越快（真机 46 字）：2 步 0.75 倍实时、3 步约 1.0、4 步 1.2–1.4。Mac 端 2 个参考音色 × 4 段文本回环评测：3 步 CER 2.0%、音色相似度 0.881、大跳变 22/s，优于 2 步（3.7% / 0.865 / 29/s），4 步为 2.1% / 0.890 / 19/s；8 步反而更差（偏离蒸馏目标），所以不提供。默认 3 步：可懂度、像不像、毛刺最均衡；2 步更快但毛刺略多，4 步更稳但更慢更热。", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                Text("2026-12-24 起去掉 2 步：分句长稿实测 2 步 CER 11%–16%（3 步 3%–4%），错字与拼接感明显。3 步约 1.0 倍实时、4 步 1.2–1.4 倍；8 步偏离蒸馏目标也不提供。语速请在方案或音色里调（播放器变速），合成内部固定 1 倍速以避免模型边界错位。", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
             Hairline()
             Text("快捷命令示例", style = MaterialTheme.typography.titleSmall)
             Text(

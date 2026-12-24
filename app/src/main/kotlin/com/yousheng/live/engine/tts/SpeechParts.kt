@@ -51,10 +51,11 @@ object SpeechParts {
         }
     }
 
-    /** 一条素材的完整文本指纹。能力位按引擎家族静态取（算签名时引擎实例可能还没加载）：现有引擎里只有 MOSS 不吃 pace；
+    /** 一条素材的完整文本指纹。能力位按引擎家族静态取（算签名时引擎实例可能还没加载）：MOSS 与 ZipVoice 不吃 pace
+     *  （ZipVoice 固定 1× 合成规避官方 ONNX speed≠1 错位，语速走播放器 ADR 0023，与 ZipVoiceTtsEngine.capabilities 一致）；
      *  主音色或第二音色是 ZipVoice 家族时先合并相邻段（与合成一致） */
     fun fingerprint(mat: Material, v: VoiceProfile, duo: VoiceProfile?, scale: Float, spoken: (String) -> String): String {
-        val caps = TtsCapabilities(v.engineId, "", 0, 0, supportsSpeed = v.engineId != MossTtsEngine.ID)
+        val caps = TtsCapabilities(v.engineId, "", 0, 0, supportsSpeed = v.engineId != MossTtsEngine.ID && v.engineId != ZipVoiceTtsEngine.ID)
         val rendered = render(mat, caps, scale)
         val parts = if (v.engineId == ZipVoiceTtsEngine.ID || duo?.engineId == ZipVoiceTtsEngine.ID) mergeForLocal(rendered) else rendered
         return fingerprint(parts, duo != null, spoken)

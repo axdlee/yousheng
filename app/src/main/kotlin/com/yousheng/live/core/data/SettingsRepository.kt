@@ -180,7 +180,7 @@ class SettingsRepository(private val context: Context, private val secrets: Secr
             ttsEngine = p[K.ttsEngine] ?: "auto",
             thermalGuard = p[K.thermalGuard] ?: "relaxed",
             zipThreads = (p[K.zipThreads] ?: 4).coerceIn(1, 8),
-            zipSteps = (p[K.zipSteps] ?: 3).let { if (it == 2 || it == 3) it else 4 },
+            zipSteps = (p[K.zipSteps] ?: 3).coerceIn(3, 4),
             mirrorId = p[K.mirrorId] ?: "auto",
             mirrorRank = (p[K.mirrorRank] ?: "").split(',').filter { it.isNotBlank() },
             mirrorTestedAt = p[K.mirrorTestedAt] ?: 0L,

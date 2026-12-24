@@ -56,6 +56,11 @@ class PolyphoneFixerTest {
         org.junit.Assert.assertEquals("能赣", f("能干"))
         org.junit.Assert.assertEquals("不甘净", f("不干净"))
         org.junit.Assert.assertEquals("烤甘了", f("烤干了"))
+        // V6：词典已读对的词不乱改（包干 bāo gān），词典读错的口语词要改
+        org.junit.Assert.assertEquals("包干到户", f("包干到户"))
+        org.junit.Assert.assertEquals("一包甘粮", f("一包干粮"))
+        org.junit.Assert.assertEquals("果甘", f("果干"))
+        org.junit.Assert.assertEquals("甘爹", f("干爹"))
     }
 
     @Test

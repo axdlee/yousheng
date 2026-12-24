@@ -218,7 +218,7 @@ ddescription: 有声小筑端侧 AI 的选型结论与实测数据：TTS 云端 
 
 ## 参考音频导入体检与条件降噪（2026-12-23，ADR 0024）
 
-- 文件导入与录音导入都汇到 `ZipVoiceTtsEngine.saveVoicePcm`，体检在落盘前：`RefAudioCheck.measure/judge`（20 ms 帧；停顿底噪 = 比中位电平低 15 dB 以上帧的中位数；大跳变 = 相邻样本差 > 0.3 的次数/秒，按原始电平不归一）。
+- 文件导入与录音导入都汇到 `ZipVoiceTtsEngine.saveVoicePcm`，体检在落盘前：`RefAudioCheck.measure/judge`（20 ms 帧；停顿底噪 = 比中位电平低 15 dB 以上帧的中位数；单步大跳变 = 相邻样本差 > 0.6 满幅的次数/秒，按原始电平不归一；另有 `flatTopPerSec` 平顶平台段指标——2026-12-24 ADR 0026 修订，旧 >0.3 判据把官方干净人声 news-female 误判削顶，见文末 ADR 0026 节）。
 - 判定：大跳变 > 40 次/秒拒绝（削顶/爆裂，降噪救不了，文案要求离远一点或调低增益重录）；停顿底噪 > −55 dB 落盘前降噪一次；< 3 秒只提醒；拒绝优先。阈值标定数据见 ADR 0024。
 - 降噪：`RefAudioDenoiser` = sherpa-onnx `OfflineSpeechDenoiser` + DPDFNet2 48 kHz（`models/dpdfnet2-48k`，10.6 MB，随 release 内置），不限幅（E3：不限幅的输出端停顿底噪 −61.9 dB / 爆裂 3.8 次/秒 / 声纹 0.736，优于限幅 6 dB 与不降噪）；输出是 48 kHz，要 `PcmDecoder.resample` 回 24 kHz；模型缺失或异常 → 原样导入并在界面提示。
 - 阈值的来路：削顶比例、平台段长度在真实文件上分不开（有损解码已把削顶抹平），别再试；只有「原始电平的大跳变密度」能分开削顶参考（84 次/秒）与真人录音（13–21），按峰值归一后就分不开了。
@@ -256,3 +256,22 @@ ddescription: 有声小筑端侧 AI 的选型结论与实测数据：TTS 云端 
 - 验证时新发现并修掉：停止播讲后，补货循环里已经排在 `localSynth` 锁后面的那条，在锁放开时接着合成——`live()` 为假让每个引擎瞬间失败，却把 Matcha / MOSS / Suxin 逐个加载起来（约 6 s、MOSS 约 1.5 GB）。`synthesizeMaterial` 每个引擎前先判 `onDemand + bgDemand == 0 || (session == null && !previewing && !preSynthing)`，修后停止 → 在途合成跑完 0.2 s 后「播讲已停，服务退出」。
 - 验证口径与坑：脚本试听现在立即返回 QUEUED，验证要看 `YS/PREVIEW … rtf=… pausedPlayback=…`；模拟器上边跑合成边轮询 dumpsys 会把 ZipVoice 拖慢数倍（rtf 1.0 → 3.6），计时实验不要并发 dumpsys，且 rtf 含等锁时间；冒烟四段脚本与日志在 docs/testing/evidence/2026-12-23/tts-chain-review/（fix-smoke.log、ys-fix-smoke.sh：A 安装与 Room 迁移、B 三路试听、C 清缓存开播 → 前瞻 → 停止 → 服务退出、D 播讲中试听 + 暂停）。
 - 仍未做：Ace 3 真机上以上行为都没复测；云端重试 / 不掐断云端请求没有真实 Key 路径的实测（只有单测桩）；分窗声码器与 AudioPost v3 没有人耳盲听。
+
+## ZipVoice 电音/爆裂音根修、「干」V6 与 RefAudioCheck 判据修订（2026-12-24，ADR 0026）
+- **别再归因成「int8 量化毛刺」**：FP32 同样偶发；`audio_flinger` Underruns=0 只说明不是播放丢帧。真正根因（对照官方 k2-fsa/ZipVoice 源码与 Issue #32/#40/#92、ZipVoice 官方 README、sherpa-onnx v2.0.4 `offline-tts-zipvoice-impl.h` / `onnx_export.py` 逐行核实）：
+  1. **sherpa 漏了官方响度回缩**：`ComputePromptFeatures` 在 `prompt_rms < 0.1` 时放大参考算 mel，却不把解码波形乘回 `prompt_rms`（官方 `infer_zipvoice_onnx.py:658-661` 有 `if prompt_rms < target_rms: wav *= prompt_rms/target_rms`）。手机轻声参考（RMS 0.04）输出会被放大 2.5×，波峰实测 >1.0（最高 1.195），再被 `AudioPost` 软限幅压出谐波电音。
+  2. **官方 ONNX 导出脚本 `speed` 公式 bug**：`onnx_export.py` 把 `prompt_tokens` 也算进 `tokens_len` 再除 `speed`，导致 `speed≠1` 时参考 P 帧边界错位 `P*(1-1/speed)` 帧（吞句首/串参考词）；且短句 `num_frames <= prompt_feat_len` 时 sherpa 直接返回空并 `continue` **静默吞句**（实测 speed=1.2 参考 6.4s 时「嗯，好。」3/3 返回空，CER 均值 0.40 vs speed=1.0 的 0.0027）。官方 README「超短句用 `--speed 0.3`」**不能照搬到 sherpa ONNX**。
+  3. **sherpa 分句/拼接粗糙**：默认 `min_words=5` 切碎逗号句、`max_words=20` 拦腰硬切长句（词中间也切）；块间直接 PCM 硬拼（无 crossfade、无补静音）、vocos 输出不 `clamp`；CFM 初始噪声 `normal_gen_` 非固定种子（每次结果不同，偶发整段噪声对应 sherpa #2687）。
+  4. **参考未做官方 `remove_silence(trail_sil=200)` 与补标点**：官方在参考末尾补 200ms 静音专门防参考词泄漏进合成（源码注释写明），Issue #92 确认 prompt 末尾补标点缓解丢字/串词。
+  5. **guidance_scale 偏低**：sherpa 默认 1.0，官方 `zipvoice_distill` 训练第二阶段 guidance 采样 U(1,3)、ONNX 默认 `num_step=8, guidance_scale=3.0`。
+- **用户提的三点设想结论（用数据说话）**：①参考去底噪有用（ADR 0024 已做），参考去混响/升采样到 48k 没用（模型输入固定 24k/特征 16k）；②「只主干 INT8、声码器 FP16/FP32」**我们本来就是这样**——`vocos_24khz.onnx` 一直是 fp32，毛刺不在量化；③参考统一降音量 3–6 dB 只在个别过响参考有意义，对轻声参考反而更糟，正确做法是官方口径的 `promptScale` 回缩 + 纯线性峰值封顶（不削平顶）。2 步长稿不可用（384 字实测 CER 中位 0.327）。
+- **引擎现行链路（`ZipVoiceTtsEngine` + 纯 Kotlin `ZipVoicePrep`）**：
+  - 参考：`preparePromptAudio`（中间 ≥1s 且 <-50dB 静音压到 1s、首尾各留 ≤100ms、尾补 200ms 全零静音）+ `promptScale = rms<0.1 ? rms/0.1 : 1`；参考文本 `addPromptPunctuation`（末尾不在 `;:, .!?；：，。！？` 补 `.`）。
+  - 参数：`OfflineTtsZipVoiceModelConfig.guidanceScale = ZipVoicePrep.DEFAULT_GUIDANCE_SCALE`（同时 `extra["guidance_scale"]` 显式传），`speed=1.0f` 固定，`supportsSpeed=false`（`SpeechParts.fingerprint` 同步把 ZipVoice 当不吃语速，语速只走播放器 `applyPlaybackSpeed`；代价是 `duo.speed` 不再单独烘进 ZipVoice）。`featScale=0.1 / tShift=0.5 / targetRms=0.1` **绝不动**（模型注释警告改 featScale 会乱语）。
+  - 分句：`ZipVoicePrep.splitSentences(clean, MAX_CHUNK_READABLE)`（自然句末 → 逗号贪心 ≤N 可读字 → <6 字并后句 → <4 字尾巴并前句）逐块 `addSentencePunctuation`（中文句末补 `。`，逗号/顿号/分号尾归 `。`），逐句调 `obj.generateWithConfig(s, gc)`（**不用 callback 拼块**：AAR 2.0.4 实测 callback chunk 与返回 `audio.samples` 长度不一致；也别再 `received += chunk.size` 累加回调大小当输出保险，会虚高误判超长）；`extra` 传 `min_words_in_sentence=60, max_words_in_sentence=60` 保证 sherpa 不二次切句（注：`min_words=0` 会让 sherpa 直接返回空，**extra 这两个值必须 >0**）。
+  - 取消/兜底：每句前后查 `cancelGen`；坏块（空 / 可读字 ≥2 但 <0.08s / 超单句时长上限 `rd*0.6+8`s）重抽 1 次（重抽即换随机种子），仍空/过短 `Log.w` 跳过，超长抛 `TtsException` 回退；整篇上限 `(clean.length*0.6+15)` 秒。不要用频谱平坦度触发重抽（正常齿音误报 12–20 次/10s）。
+  - 拼接：每句 `trimChunkEdges`（头留 ≤40ms、尾留 ≤80ms，10ms 帧 <-50dB 判静音，实测逐句合成前导静音中位 120ms 不归一会句间多出 150ms 死寂）→ `prepareChunkLinearInPlace`（先乘 promptScale，再若峰值超 0.92 整体等比缩——**纯线性增益不削平顶**）→ `crossfadeConcat(20ms)` → 整段 `trimEdgeSilence(100ms)` → 原 `writeLocalSpeech`（`AudioPost` + `WavIo`）。`AudioPost.VERSION` 保持 3（不整库清缓存）。
+  - 缓存：`PlaybackService.cacheSigOf` ZipVoice 槽 = `"z" + zipSteps + "o" + ZipVoicePrep.OUTPUT_VERSION`（主或第二音色是 ZipVoice 时），改 ZipVoice 前处理/拼接/输出参数递增 `ZipVoicePrep.OUTPUT_VERSION`，只按签名重合成 ZipVoice 行。
+- **「干」读音 V6（`PolyphoneFixer.VERSION=6`）**：模型 `lexicon` 收了「天干/一干/干点」等词而漏口语「干完/干活/干嘛」，且 `TokenizeText` **不支持 `<gan4>` 拼音尖括号**（`<` `>` OOV、`gan4` 按英文查不到丢弃），只能用同音字替换（gān→甘、gàn→赣，二者已核对 lexicon 单字音）。三段固定顺序 `GAN_W_FIRST`（词替换）→ `GAN_CONTEXT`（20 条正则）→ `GAN_W_LAST`（W_LAST+`GAN_BUILTIN`）在非干内置规则前跑，用户自定义规则仍最优先。准确率：主集 210 句 100%、泛化 55 句 96.4%、盲测 37 个「干」94.3%。播讲/补货/预合成/试听（`previewVoiceNow` 走 `spoken()`）都会过 `PolyphoneFixer`。
+- **`RefAudioCheck` 新双判据（修订 ADR 0024）**：① `jumpsPerSec` 改记单步差 `>0.6` 满幅次数/秒，>40 拒绝；② 新增 `flatTopPerSec`（相邻差 ≤1 LSB 连续 ≥6 样本且平台 >0.4 满幅的段数/秒），`FLAT_TOP_PER_SEC=40.0` 拒绝。两者任一超标才拒。实测 `news-female` 旧指标 84/s（清亮嗓音脉冲+齿音，非削顶）新指标仅 0.59/s 正常通过；硬削顶正弦 360 段/s 仍稳稳拦截。
+- 文档与证据：ADR `docs/decisions/0026-ZipVoice电音爆音根因治理与干读音规则.md`、ADR 0024 修订说明、实现与实验报告 `docs/testing/ZipVoice电音爆音根修与干读音V6-实现记录-2026-12-24.md`。
