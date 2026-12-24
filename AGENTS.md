@@ -12,7 +12,7 @@
 - Kotlin 2.3 + Jetpack Compose（BOM 2026.03）+ Material3 + Navigation 3；AGP 9.0.1 / Gradle 9.1 / JDK 21（Android Studio 内置 JBR）。
 - minSdk 31 / targetSdk 36 / compileSdk 36；仅 arm64-v8a。
 - 媒体：androidx.media3 1.11（ExoPlayer + MediaSessionService）；前台服务类型 mediaPlayback。
-- 端侧 AI（选型结论 ADR 0002/0004/0005/0008/0010；**实现细节只写在 `skills/yousheng-local-ai` 与对应 ADR，本文件不展开**）：
+- 端侧 AI（选型结论 ADR 0002/0004/0005/0008/0010；**选型 / ASR / 调度写 `skills/yousheng-local-ai`，引擎实现细节与版本号规则写 `skills/yousheng-tts-engines`，本文件不展开**）：
   - TTS：`Settings.ttsEngine = auto|zipvoice|suxin-light|matcha-baker|moss-nano|cloud`。云端 CosyVoice2（硅基流动，`CloudTtsEngine`，OpenAI 兼容 /audio/speech）优先，本地 `ZipVoiceTtsEngine`（主引擎，零样本克隆，sherpa-onnx AAR 2.0.4，`ZipVoicePrep` 分句 / 响度回缩 / 峰值封顶 / 拼接，ADR 0010/0026）兜底；备用 `SuxinLightTtsEngine` / `MatchaTtsEngine` / `MossTtsEngine`（MOSS 模型 683 MB 按需下载不进 APK）由 `FixedLocalEngines` 统一登记；auto 本地顺序 ZipVoice → Matcha → MOSS → Suxin，选固定引擎时主音色自动换成它的固定音色。Ace 3 真机本地 RTF 跑不过实时、两分钟触温控，所以本地只做离线 / 失败兜底（ADR 0010 修订）。CosyVoice3 / Kokoro / VoiceBag 已移除。
   - 引擎输出统一过 `AudioPost`（ADR 0018），云端段再 `matchLoudness`；句间停顿统一口径 `SentencePacing`、合成后时长兜底 `TtsSanity`、MOSS 回识别校验 `TtsCoverage`（ADR 0028）。本地补货 / 前瞻合成受温控：系统 Thermal Status 达 `Settings.thermalGuard`（relaxed ≥4 / standard ≥3 / off）即暂停，云端不受影响。
   - 本地参数：`Settings.zipThreads`（默认 4，真机实测最优）与 `Settings.zipSteps`（3 或 4；2 步已移除，ADR 0026），改了即重载引擎；语速不进合成，走 Media3 变速（ADR 0023）。
@@ -113,11 +113,11 @@ app/src/test/       WavIoTest、TextMetricsTest、SchedulerTest、DispatcherTest
 12. UI 以 `design/` 设计稿为唯一视觉依据（dsh 设计工作台 + GPT Image 产物），页面只用 `ui/components/Ys.kt` 组件；新屏先出 HTML 设计稿再实现；改已有页面版式前先按 `design/设计稿对照-2026-12-23.md` 把对应 HTML 更新到实现现状（内容层以实现为准），不拿 12-19 版直接对照。
 13. 不得把葫芦/手作或任何具体主题写死进逻辑：主题、人设、阶段、示例文案一律取自 `BroadcasterProfile`（默认值可仍是葫芦手作）；需要用户填多个字段的地方都要提供 AI 一键生成入口（产物先进草稿/未确认，禁止本地伪生成）。
 14. 一次性提示一律 `MutableSharedFlow` + 页面 `LaunchedEffect(Unit) collect`；禁止 `StateFlow<String?> + consume()`（会让 `LaunchedEffect(msg)` 在显示前自取消，v0.4.3 音乐中心实测踩坑：所有提示从未显示）。
-15. AGENTS.md 有 64 KiB 加载预算（超出会被静默截尾，2026-12-24 实际发生）：只写索引与硬规则，引擎实现细节、实测数据、修复明细一律写 `skills/yousheng-local-ai` 等项目 Skill 与 `docs/decisions` / `docs/testing`；每次改完 `wc -c AGENTS.md` 须 < 60,000 字节。Skill 文件同样有大小上限，frontmatter 必须有 `name` 与 `description`（2026-12-24 `yousheng-local-ai` 因 `ddescription` 笔误整条未被加载）。
+15. AGENTS.md 有 64 KiB 加载预算（超出会被静默截尾，2026-12-24 实际发生）：只写索引与硬规则，引擎实现细节、实测数据、修复明细一律写 `skills/yousheng-local-ai` / `skills/yousheng-tts-engines` 等项目 Skill 与 `docs/decisions` / `docs/testing`；每次改完 `wc -c AGENTS.md` 须 < 60,000 字节。Skill 文件同样有大小上限，frontmatter 必须有 `name` 与 `description`（2026-12-24 `yousheng-local-ai` 因 `ddescription` 笔误整条未被加载）。
 
 ## 项目专属 Skills
 源码在仓库 `skills/<name>/SKILL.md`（随验证结果持续更新），通过软链挂到 `~/.dsh/skills/` 供 DSH 加载：
-`yousheng-device-testing`（真机调试流程与 ColorOS 坑）、`yousheng-coloros`（后台/保活/悬浮窗）、`yousheng-local-ai`（TTS/ASR 选型结论、各 TTS 引擎实现细节与版本号规则、云端优先 + 本地兜底口径、声音剧本协议、ASR 评测口径、资源调度与温控——改 TTS/ASR 代码前必读）、`yousheng-content-engine`（素材包格式、筛选口径、导入链路、新鲜度/去重）、`yousheng-ui-design`（主题/页面骨架/Navigation 3 与 VM 约定/首页层级）、`yousheng-android-audio`（双播放器、焦点与闪避、静音拼接、同机直播并发结论）。
+`yousheng-device-testing`（真机调试流程与 ColorOS 坑）、`yousheng-coloros`（后台/保活/悬浮窗）、`yousheng-local-ai`（TTS/ASR 选型结论、云端优先 + 本地兜底口径、线程 / 步数 / 温控、声音剧本协议、本地指令引擎、ASR 评测口径、合成链路调度——选型、调参、改 ASR 或指令解析前读）、`yousheng-tts-engines`（各 TTS 引擎实现细节、读法与归一规则、必须 +1 的版本号清单、缓存签名、音质根因——改 engine/tts 代码前必读）、`yousheng-content-engine`（素材包格式、筛选口径、导入链路、新鲜度/去重）、`yousheng-ui-design`（主题/页面骨架/Navigation 3 与 VM 约定/首页层级）、`yousheng-android-audio`（双播放器、焦点与闪避、静音拼接、同机直播并发结论）。
 
 ## Agent skills
 ### Issue tracker
