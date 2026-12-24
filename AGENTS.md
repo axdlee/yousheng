@@ -117,7 +117,7 @@ app/src/test/       WavIoTest、TextMetricsTest、SchedulerTest、DispatcherTest
 
 ## 项目专属 Skills
 源码在仓库 `skills/<name>/SKILL.md`（随验证结果持续更新），通过软链挂到 `~/.dsh/skills/` 供 DSH 加载：
-`yousheng-device-testing`（真机调试流程与 ColorOS 坑）、`yousheng-coloros`（后台/保活/悬浮窗）、`yousheng-local-ai`（TTS/ASR 选型结论、云端优先 + 本地兜底口径、线程 / 步数 / 温控、声音剧本协议、本地指令引擎、ASR 评测口径、合成链路调度——选型、调参、改 ASR 或指令解析前读）、`yousheng-tts-engines`（各 TTS 引擎实现细节、读法与归一规则、必须 +1 的版本号清单、缓存签名、音质根因——改 engine/tts 代码前必读）、`yousheng-content-engine`（素材包格式、筛选口径、导入链路、新鲜度/去重）、`yousheng-ui-design`（主题/页面骨架/Navigation 3 与 VM 约定/首页层级）、`yousheng-android-audio`（双播放器、焦点与闪避、静音拼接、同机直播并发结论）。
+`yousheng-device-testing`（真机调试流程与 ColorOS 坑）、`yousheng-coloros`（后台/保活/悬浮窗）、`yousheng-local-ai`（TTS/ASR 选型结论、云端优先 + 本地兜底口径、线程 / 步数 / 温控、声音剧本协议、本地指令引擎、ASR 评测口径、合成链路调度——选型、调参、改 ASR 或指令解析前读）、`yousheng-tts-engines`（各 TTS 引擎实现细节、读法与归一规则、必须 +1 的版本号清单、缓存签名、音质根因——改 engine/tts 代码前必读）、`yousheng-content-engine`（素材包格式、筛选口径、导入链路、新鲜度/去重）、`yousheng-ui-design`（主题 / 页面骨架 / Navigation 3 与 VM 约定 / 首页层级 / 设计稿对照）、`yousheng-ui-interaction`（对话框键盘让位 / 返回与未保存 / 提示回执 / 破坏性操作 / 无障碍 / 窄屏大字号 / 各页交互口径与走查脚本铁律——改页面行为、加对话框表单、写 walk 脚本前读；2026-12-24 从 ui-design 拆出）、`yousheng-android-audio`（双播放器、焦点与闪避、静音拼接、同机直播并发结论）。
 
 ## Agent skills
 ### Issue tracker
