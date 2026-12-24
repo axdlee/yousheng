@@ -94,7 +94,10 @@ class ZipVoiceTtsEngine(private val context: Context, private val numThreads: In
             val v = wanted
             val myGen = cancelGen.get()
             val (gc, promptScale) = generationConfig(v)
-            val chunksText = ZipVoicePrep.splitSentences(clean, ZipVoicePrep.MAX_CHUNK_READABLE).ifEmpty { listOf(ZipVoicePrep.addSentencePunctuation(clean)) }
+            // 每块带「块尾是不是原文句末标点」：句末接缝补 350 ms × 倍率的停顿，逗号处切开的只做 crossfade（A2 节奏统一）
+            val tagged = ZipVoicePrep.splitTagged(clean, ZipVoicePrep.MAX_CHUNK_READABLE).ifEmpty { listOf(ZipVoicePrep.addSentencePunctuation(clean) to true) }
+            val chunksText = tagged.map { ZipVoicePrep.addSentencePunctuation(it.first) }
+            val sentenceGapMs = (SentencePacing.SENTENCE_MS * params.pauseScale).toInt()
             synchronized(synthLock) {
                 // 排队期间被抢占（cancel() 已让代次变化）就直接退出，不再进原生
                 if (cancelGen.get() != myGen) throw TtsException("已取消")
@@ -102,6 +105,7 @@ class ZipVoiceTtsEngine(private val context: Context, private val numThreads: In
                 val t0 = System.nanoTime()
                 try {
                     val parts = ArrayList<FloatArray>(chunksText.size)
+                    val gaps = ArrayList<Int>(chunksText.size)
                     var totalSamples = 0L
                     val totalCap = ((clean.length * 0.6 + 15.0) * SAMPLE_RATE).toLong()
                     for ((idx, s) in chunksText.withIndex()) {
@@ -126,10 +130,11 @@ class ZipVoiceTtsEngine(private val context: Context, private val numThreads: In
                         }
                         val chunkPcm = ZipVoicePrep.trimChunkEdges(pcm, SAMPLE_RATE)
                         parts.add(ZipVoicePrep.prepareChunkLinearInPlace(chunkPcm, promptScale))
+                        gaps.add(if (tagged[idx].second) sentenceGapMs else 0)
                         totalSamples += chunkPcm.size
                     }
                     if (parts.isEmpty()) throw TtsException("合成结果为空")
-                    val joined = ZipVoicePrep.crossfadeConcat(parts, SAMPLE_RATE, ZipVoicePrep.CROSSFADE_MS)
+                    val joined = SentencePacing.stitch(parts, gaps.toIntArray(), SAMPLE_RATE)
                     val samples = ZipVoicePrep.trimEdgeSilence(joined, SAMPLE_RATE, ZipVoicePrep.EDGE_KEEP_MS)
                     if (samples.isEmpty()) throw TtsException("合成结果为空")
                     val wallMs = (System.nanoTime() - t0) / 1_000_000

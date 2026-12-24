@@ -5,7 +5,17 @@ import java.io.File
 /** 音色（F-16 VoiceProfile 的引擎侧视图：id 与数据库 voice_profiles.id 一致）。 */
 data class TtsVoice(val id: String, val speakerId: Int, val displayName: String, val lang: String, val gender: String? = null, /** 引擎侧的音色引用（云端 voice 串），本地引擎为 null */ val ref: String? = null, /** 云端克隆音色所属模型（硅基流动 voice/list 每条带 model，合成时按音色选模型）；预设与本地音色为 null = 用引擎配置的模型 */ val model: String? = null)
 
-data class TtsParams(val speakerId: Int, val speed: Float = 1.0f, val lang: String = "zh", val emotion: String? = null, val instruction: String? = null)
+data class TtsParams(
+    val speakerId: Int,
+    val speed: Float = 1.0f,
+    val lang: String = "zh",
+    val emotion: String? = null,
+    val instruction: String? = null,
+    /** 段内句间停顿倍率（= Settings.pauseScale / 100，A2 节奏统一）：引擎自己分句合成时按句末 350 ms / 分号 150 ms × 该倍率拼接；默认 1 */
+    val pauseScale: Float = 1f,
+    /** 同一次合成的第几次重抽（A1 时长兜底，0 = 首次）：随机种子按文本固定的引擎（MOSS）据此换一份采样，否则重抽会得到逐样本相同的音频 */
+    val attempt: Int = 0,
+)
 
 data class TtsCapabilities(
     val engineId: String,

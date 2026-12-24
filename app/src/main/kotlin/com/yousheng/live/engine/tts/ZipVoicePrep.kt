@@ -20,7 +20,7 @@ import kotlin.math.roundToInt
  * 改任何影响输出音频的规则必须 [OUTPUT_VERSION] +1（缓存签名只给 ZipVoice 行加该版本，不误伤其它引擎缓存）。
  */
 object ZipVoicePrep {
-    const val OUTPUT_VERSION = 1
+    const val OUTPUT_VERSION = 2   // 2：句末接缝按 350 ms × 倍率补停顿（A2 节奏统一）
     /** 官方 zipvoice_distill 训练第二阶段 guidance U(1, 3)，官方默认推理用 3.0；sherpa 默认 1.0 偏低。实验网格选定值： */
     const val DEFAULT_GUIDANCE_SCALE = 2.0f
     /** 允许的最少扩散步数（2 步在百字长稿上不稳定，由实验 C6 复核后收紧） */
@@ -174,95 +174,101 @@ object ZipVoicePrep {
      * 3) 可读字 <6 的短块向后合并（合并后 ≤34），末尾 <4 的碎块并入前块；
      * 4) 只保留含可读字的块并统一句末标点。
      */
-    fun splitSentences(text: String, maxLen: Int = MAX_CHUNK_READABLE): List<String> {
+    fun splitSentences(text: String, maxLen: Int = MAX_CHUNK_READABLE): List<String> =
+        splitTagged(text, maxLen).map { addSentencePunctuation(it.first) }
+
+    private class Piece(text: String, val sentenceEnd: Boolean) { val text = text.trim() }
+
+    /**
+     * 同 [splitSentences]，每块另带「块尾是不是原文的句末标点（。！？!?）」：是 → 拼接时按句末停顿（350 ms × 倍率，A2 节奏统一）；
+     * 否则（逗号 / 分号处切开的，补的句号只是给模型收语调）只做 crossfade。短块合并后以合并进来的最后一块为准。
+     */
+    fun splitTagged(text: String, maxLen: Int = MAX_CHUNK_READABLE): List<Pair<String, Boolean>> {
         val src = text.trim()
         if (src.isEmpty()) return emptyList()
-        val raw = ArrayList<String>()
+        val raw = ArrayList<Piece>()
         val buf = StringBuilder()
         for (ch in src) {
             if (ch == '\r' || ch == '\n') {
-                val s = buf.toString().trim()
-                if (s.isNotEmpty()) raw.add(s)
+                if (buf.isNotBlank()) raw.add(Piece(buf.toString(), false))
                 buf.clear()
                 continue
             }
             buf.append(ch)
             if (ch in "。！？!?；;") {
-                val s = buf.toString().trim()
-                if (s.isNotEmpty()) raw.add(s)
+                if (buf.isNotBlank()) raw.add(Piece(buf.toString(), ch != '；' && ch != ';'))
                 buf.clear()
             }
         }
         val tail = buf.toString().trim()
-        if (tail.isNotEmpty()) raw.add(tail)
+        if (tail.isNotEmpty()) raw.add(Piece(tail, false))
 
-        val chunks = ArrayList<String>()
+        val chunks = ArrayList<Piece>()
         for (sent in raw) {
-            if (readableCount(sent) <= maxLen) {
+            if (readableCount(sent.text) <= maxLen) {
                 chunks.add(sent)
                 continue
             }
-            val parts = ArrayList<String>()
+            val parts = ArrayList<Piece>()
             val b = StringBuilder()
-            for (ch in sent) {
+            for (ch in sent.text) {
                 b.append(ch)
                 if (ch in CLAUSE_PUNCT) {
-                    val p = b.toString().trim()
-                    if (p.isNotEmpty()) parts.add(p)
+                    if (b.isNotBlank()) parts.add(Piece(b.toString(), false))
                     b.clear()
                 }
             }
             val bt = b.toString().trim()
-            if (bt.isNotEmpty()) parts.add(bt)
+            if (bt.isNotEmpty()) parts.add(Piece(bt, sent.sentenceEnd))
 
-            var cur = ""
+            var cur = Piece("", false)
             for (p in parts) {
-                if (cur.isEmpty()) {
+                if (cur.text.isEmpty()) {
                     cur = p
-                } else if (readableCount(cur + p) <= maxLen || readableCount(cur) < 8) {
-                    if (readableCount(cur) < 8 && readableCount(cur + p) > maxLen + 8) {
+                } else if (readableCount(cur.text + p.text) <= maxLen || readableCount(cur.text) < 8) {
+                    if (readableCount(cur.text) < 8 && readableCount(cur.text + p.text) > maxLen + 8) {
                         chunks.add(cur); cur = p
                     } else {
-                        cur += p
+                        cur = Piece(cur.text + p.text, p.sentenceEnd)
                     }
                 } else {
                     chunks.add(cur); cur = p
                 }
-                while (readableCount(cur) > maxLen) {
+                while (readableCount(cur.text) > maxLen) {
                     var cnt = 0
                     var cut = 0
-                    for (idx in cur.indices) {
-                        if (isReadable(cur[idx])) cnt++
+                    for (idx in cur.text.indices) {
+                        if (isReadable(cur.text[idx])) cnt++
                         if (cnt >= maxLen) { cut = idx + 1; break }
                     }
-                    if (cut < cur.length && cur[cut - 1].isAsciiLetter() && cur[cut].isAsciiLetter()) {
+                    if (cut < cur.text.length && cur.text[cut - 1].isAsciiLetter() && cur.text[cut].isAsciiLetter()) {
                         cut--
-                        while (cut > 0 && cur[cut].isAsciiLetter()) cut--
-                        if (cut == 0) cut = minOf(20, cur.length)
+                        while (cut > 0 && cur.text[cut].isAsciiLetter()) cut--
+                        if (cut == 0) cut = minOf(20, cur.text.length)
                     }
-                    chunks.add(cur.substring(0, cut))
-                    cur = cur.substring(cut)
+                    chunks.add(Piece(cur.text.substring(0, cut), false))
+                    cur = Piece(cur.text.substring(cut), cur.sentenceEnd)
                 }
             }
-            if (cur.isNotEmpty()) chunks.add(cur)
+            if (cur.text.isNotEmpty()) chunks.add(cur)
         }
 
-        val merged = ArrayList<String>()
+        val merged = ArrayList<Piece>()
         var i = 0
         while (i < chunks.size) {
             var cur = chunks[i]
-            while (readableCount(cur) < 6 && i + 1 < chunks.size && readableCount(cur + chunks[i + 1]) <= 34) {
+            while (readableCount(cur.text) < 6 && i + 1 < chunks.size && readableCount(cur.text + chunks[i + 1].text) <= 34) {
                 i++
-                cur += chunks[i]
+                cur = Piece(cur.text + chunks[i].text, chunks[i].sentenceEnd)
             }
             merged.add(cur)
             i++
         }
-        if (merged.size >= 2 && readableCount(merged.last()) < 4 && readableCount(merged[merged.lastIndex - 1] + merged.last()) <= 34) {
+        if (merged.size >= 2 && readableCount(merged.last().text) < 4 && readableCount(merged[merged.lastIndex - 1].text + merged.last().text) <= 34) {
             val last = merged.removeAt(merged.lastIndex)
-            merged[merged.lastIndex] = merged[merged.lastIndex] + last
+            merged[merged.lastIndex] = Piece(merged[merged.lastIndex].text + last.text, last.sentenceEnd)
         }
-        return merged.filter { readableCount(it) > 0 }.map { addSentencePunctuation(it) }
+        return merged.filter { readableCount(it.text) > 0 }.map { it.text to it.sentenceEnd }
     }
 
     /** 参考原始有效响度对应的输出回缩系数（官方 rms_norm 只把小于 target_rms 的参考放大到 target_rms，输出再乘回 prompt_rms/target_rms） */

@@ -70,15 +70,32 @@ class SuxinStitcherTest {
     fun 长文逐句合成_成对交叉淡化_空块跳过() {
         val level = mapOf("一。" to 1f, "二。" to 2f, "三。" to 3f)
         val synth: (String) -> FloatArray = { s -> FloatArray(400) { level.getValue(s) } }
-        val out = SuxinStitcher.synthesizeLong("一。二。三。", 22050, synth)
-        // (一 + 静音 1102 + 二) 交叉淡化成一块，三 直接接在后面：官方 synthesize_long 的成对拼接
-        assertEquals(400 + 1102 + 400 + 400, out.size)
+        val out = SuxinStitcher.synthesizeLong("一。二。三。", 22050, synth = synth)
+        // (一 + 静音 1102 + 二) 交叉淡化成一块，二之后再补 1102 才接 三：每个接缝都有停顿（官方成对拼接会让 三 直接硬接）
+        assertEquals(400 + 1102 + 400 + 1102 + 400, out.size)
         assertEquals(1f, out[0], 0f)
         assertEquals(0f, out[500], 0f)
         assertEquals(2f, out[1502 + 100], 0f)
+        assertEquals(0f, out[1902 + 500], 0f)
         assertEquals(3f, out.last(), 0f)
         val skipped = SuxinStitcher.synthesizeLong("一。二。三。", 22050) { s -> if (s == "二。") FloatArray(0) else synth(s) }
         assertEquals(400 + 1102 + 400, skipped.size)
         assertEquals(3f, skipped.last(), 0f)
+    }
+
+    @Test
+    fun 句末接缝按句间停顿_逗号处仍是50毫秒_末句不补() {
+        val synth: (String) -> FloatArray = { FloatArray(400) }
+        // 350 ms × 22050 = 7717 样本；默认 50 ms 仍是 1102
+        val a = SuxinStitcher.synthesizeLong("一。二。", 22050, sentenceGapMs = 350, synth = synth)
+        assertEquals(400 + 7717 + 400, a.size)
+        // 超过 80 字的长句才按子句切（官方口径）：子句接缝仍是 50 ms，与句间停顿设成多少无关
+        val long = "一，二，三，四，五，六，七，八，九，十，".repeat(5)
+        val clauses = SuxinStitcher.splitSentences(long).size
+        assertTrue(clauses > 10)
+        val b = SuxinStitcher.synthesizeLong(long, 22050, sentenceGapMs = 350, synth = synth)
+        assertEquals(clauses * 400 + (clauses - 1) * 1102, b.size)
+        val c = SuxinStitcher.synthesizeLong("一。", 22050, sentenceGapMs = 350, synth = synth)
+        assertEquals(400, c.size)
     }
 }

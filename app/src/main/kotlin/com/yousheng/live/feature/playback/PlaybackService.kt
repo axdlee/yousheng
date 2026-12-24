@@ -77,11 +77,13 @@ import com.yousheng.live.engine.tts.SuxinLightTtsEngine
 import com.yousheng.live.engine.tts.MatchaTtsEngine
 import com.yousheng.live.engine.tts.FixedLocalEngines
 import com.yousheng.live.engine.tts.moss.MossTtsEngine
+import com.yousheng.live.engine.tts.moss.MossCoverageVerifier
 import com.yousheng.live.engine.tts.SpeechPart
 import com.yousheng.live.engine.tts.TtsCapabilities
 import com.yousheng.live.engine.tts.TtsEngine
 import com.yousheng.live.engine.tts.TtsVoice
 import com.yousheng.live.engine.tts.TtsParams
+import com.yousheng.live.engine.tts.TtsSanity
 import com.yousheng.live.engine.tts.ZipVoicePrep
 import com.yousheng.live.engine.tts.ZipVoiceTtsEngine
 import com.yousheng.live.engine.audio.WavIo
@@ -1559,8 +1561,11 @@ class PlaybackService : MediaSessionService() {
             val pe = if (roleVoice === duo && duoEng != null) duoEng else eng
             val tmp = File(tmpDir, mat.id + "_" + i + ".wav")
             val pp = partParams(roleVoice, pe.capabilities())
+            val chars = ZipVoicePrep.readableCount(texts[i])
+            var attempt = 0
+            while (true) {
             val r = try {
-                pe.synthesize(texts[i], TtsParams(roleVoice.speakerId, ((if (duo != null && roleVoice.id == duo.id) roleVoice.speed else 1f) * part.speedScale).coerceIn(0.6f, 1.5f), emotion = pp.first, instruction = pp.second), tmp)
+                pe.synthesize(texts[i], TtsParams(roleVoice.speakerId, ((if (duo != null && roleVoice.id == duo.id) roleVoice.speed else 1f) * part.speedScale).coerceIn(0.6f, 1.5f), emotion = pp.first, instruction = pp.second, pauseScale = scale, attempt = attempt), tmp)
             } catch (e: com.yousheng.live.engine.tts.TtsException) {
                 if (e.message != "已取消") {
                     Log.e(TAG, "合成失败 " + mat.title + ": " + e.message)
@@ -1585,8 +1590,22 @@ class PlaybackService : MediaSessionService() {
             if (data == null) { if (pe !== eng && penalize(pe, t0)) Log.i("YS/TTS", "第二音色引擎失败：" + lastSynthError); return null }
             // 带限重采样：云端可能回 44.1k，线性插值会把高频折成杂音
             val pcm = if (data.sampleRate == rate) data.samples else PcmDecoder.resample(data.samples, data.sampleRate, rate)
+            // 时长兜底（A1，2026-12-24）：模型续说 / 复读（MOSS 超短句「下一首。」实测 7.1 s / 4 字）按时长上限重抽一次，仍异常按「输出异常」失败换下一个引擎
+            val durationMs = pcm.size * 1000L / rate
+            if (TtsSanity.isOverrunMs(durationMs, chars)) {
+                if (attempt == 0 && onDemand.get() + bgDemand.get() > 0 && (session != null || previewing.get() || preSynthing.get())) {
+                    attempt = 1
+                    log("TTS", "时长异常，重抽一次", mapOf("engine" to pe.id, "title" to mat.title, "chars" to chars, "durationMs" to durationMs, "capMs" to TtsSanity.maxDurationMs(chars)))
+                    continue
+                }
+                lastUnknownError = "输出异常：时长明显超过文本长度（疑似续说或复读）"
+                Log.e(TAG, "合成失败 " + mat.title + ": 时长 " + durationMs + " ms 超过上限 " + TtsSanity.maxDurationMs(chars) + " ms（" + chars + " 字，引擎 " + pe.id + "），重抽后仍异常")
+                if (pe !== eng && penalize(pe, t0)) Log.i("YS/TTS", "第二音色引擎失败：" + lastSynthError)
+                return null
+            }
             // 云端段与本地段同一响度口径：本地引擎各自已归到有效帧 -18 dBFS，云端直出的响度随音色 / 模型走，来回兜底时一条响一条轻
             return if (pe is CloudTtsEngine) withContext(Dispatchers.Default) { com.yousheng.live.engine.tts.AudioPost.matchLoudness(pcm, rate) } else pcm
+            }
         }
         /** 按序拼入：段音频 + 段间停顿 */
         suspend fun assemble(i: Int, pcm: ShortArray) {
@@ -1833,7 +1852,7 @@ class PlaybackService : MediaSessionService() {
             log("TTS", "MOSS-TTS-Nano 模型缺失", mapOf("dir" to st.dir.absolutePath, "missing" to st.missing))
             return null
         }
-        val eng = MossTtsEngine(applicationContext, settings.zipThreads.coerceIn(1, 8))
+        val eng = MossTtsEngine(applicationContext, settings.zipThreads.coerceIn(1, 8), MossCoverageVerifier { AppGraph.asr })   // 回识别校验复用按住说话的 ASR（默认 Paraformer）
         return try {
             eng.prepare()
             mossInst = eng
@@ -2882,7 +2901,23 @@ class PlaybackService : MediaSessionService() {
         // 试听合成同样计入在途（previewing / onDemand 在调用方置位）：空闲释放 / 线程步数重载都按 onDemand 判定，不计入会在生成中 free 原生模型（复审修复）
         preemptBackgroundForPreview()
         previewEng = eng
-        val r = try { eng.synthesize(spoken(t), TtsParams(pv.speakerId, 1f, emotion = pp.first, instruction = pp.second), out) }
+        val ptext = spoken(t)
+        val pchars = ZipVoicePrep.readableCount(ptext)
+        val pscale = settings.pauseScale / 100f
+        var r: com.yousheng.live.engine.tts.SynthesisResult? = null
+        try {
+            // 时长兜底与正式合成同一口径（A1，2026-12-24）：超长重抽一次，仍异常直接报错，不把续说的半截话放给用户听
+            var attempt = 0
+            while (true) {
+                val one = eng.synthesize(ptext, TtsParams(pv.speakerId, 1f, emotion = pp.first, instruction = pp.second, pauseScale = pscale, attempt = attempt), out)
+                if (!TtsSanity.isOverrunMs(one.durationMs, pchars)) { r = one; break }
+                if (attempt++ == 0 && my == previewGen.get()) {
+                    log("PREVIEW", "时长异常，重抽一次", mapOf("voice" to v.id, "engine" to eng.id, "chars" to pchars, "durationMs" to one.durationMs, "capMs" to TtsSanity.maxDurationMs(pchars)))
+                    continue
+                }
+                throw com.yousheng.live.engine.tts.TtsException("输出异常：时长明显超过文本长度（疑似续说或复读）")
+            }
+        }
         catch (e: com.yousheng.live.engine.tts.TtsException) { Log.e(TAG, "试听合成失败: " + e); err = e.message ?: err; null }
         catch (e: Exception) { Log.e(TAG, "试听合成失败: " + e); null }
         finally { if (previewEng === eng) previewEng = null }

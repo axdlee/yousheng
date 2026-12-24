@@ -8,10 +8,14 @@ import com.yousheng.live.engine.tts.FaultReportingTtsEngine
 import com.yousheng.live.engine.tts.NumberSpeech
 import com.yousheng.live.engine.tts.SynthesisResult
 import com.yousheng.live.engine.tts.TtsCapabilities
+import com.yousheng.live.engine.tts.SentencePacing
+import com.yousheng.live.engine.tts.SilenceTrimmer
 import com.yousheng.live.engine.tts.TtsEngine
 import com.yousheng.live.engine.tts.TtsException
 import com.yousheng.live.engine.tts.TtsParams
 import com.yousheng.live.engine.tts.TtsVoice
+import com.yousheng.live.engine.tts.ZipVoicePrep
+import com.yousheng.live.engine.tts.TtsSanity
 import com.yousheng.live.engine.tts.writeLocalSpeech
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CancellationException
@@ -27,7 +31,12 @@ import kotlin.math.min
  * 全部走 ys_ort（OrtGraphNative），KV cache 在原生侧按索引直通，只有小张量过 JNI。
  * 模型权重（global_shared 441 MB + local_shared 230 MB + 声码器 44 MB）由模型包按需下载，不进 APK。
  */
-class MossTtsEngine(private val context: Context, private val numThreads: Int = DEFAULT_THREADS) : TtsEngine, FaultReportingTtsEngine {
+/** 块级合成后校验（ADR 0028 A3）：返回不合格原因，合格或没法校验返回 null。MOSS 是自回归模型，EOS 会在句中提前收束，时长仍在正常范围，只能回识别看内容。 */
+fun interface ChunkVerifier {
+    fun verify(text: String, pcm: FloatArray, sampleRate: Int): String?
+}
+
+class MossTtsEngine(private val context: Context, private val numThreads: Int = DEFAULT_THREADS, private val verifier: ChunkVerifier? = null) : TtsEngine, FaultReportingTtsEngine {
     override val id = ID
     override val modelVersion = MODEL_VERSION
     private var graph = 0L
@@ -108,8 +117,23 @@ class MossTtsEngine(private val context: Context, private val numThreads: Int = 
                 val chunks = splitter.split(clean)
                 val acc = ArrayList<FloatArray>()
                 for ((ci, chunk) in chunks.withIndex()) {
-                    val pcm = synthesizeChunk(g, tk, m, voice, chunk) { job?.isActive != false && cancelGen.get() == myGen }
-                    if (pcm.isNotEmpty()) acc += pcm
+                    var pcm = synthesizeChunk(g, tk, m, voice, chunk, params.attempt) { job?.isActive != false && cancelGen.get() == myGen }
+                    // 空块不能悄悄跳过：整段里少一块就是漏读一段正文，按失败交给调用方重抽 / 换引擎（A1）
+                    if (pcm.isEmpty()) throw TtsException("MOSS 第 " + (ci + 1) + " 块没有生成音频（" + chunk.length + " 字）")
+                    // 漏读校验（A3）：自回归 EOS 会在句中提前收束（实测 147 字长稿丢了末句、三句样本丢一句），时长 0.18 s/字判不出来，
+                    // 只能回识别看内容；不合格换种子重抽这一块，仍不合格按失败交给调用方换引擎
+                    if (verifier != null) {
+                        val bad = verifier.verify(chunk, pcm, SAMPLE_RATE)
+                        if (bad != null) {
+                            Log.i(TAG, "MOSS 回识别校验未过（" + bad + "），第 " + (ci + 1) + " 块换种子重抽")
+                            val again = synthesizeChunk(g, tk, m, voice, chunk, params.attempt + 1) { job?.isActive != false && cancelGen.get() == myGen }
+                            if (again.isEmpty()) throw TtsException("MOSS 第 " + (ci + 1) + " 块重抽后没有生成音频")
+                            val bad2 = verifier.verify(chunk, again, SAMPLE_RATE)
+                            if (bad2 != null) throw TtsException("MOSS 漏读或读坏（" + bad2 + "），重抽后仍未过")
+                            pcm = again
+                        }
+                    }
+                    acc += pcm
                     // 块间停顿按官方口径补静音，交给后处理统一压底噪
                     if (ci < chunks.lastIndex) acc += FloatArray((splitter.pauseSeconds(chunk) * SAMPLE_RATE).toInt())
                 }
@@ -120,7 +144,11 @@ class MossTtsEngine(private val context: Context, private val numThreads: Int = 
             val pcm = FloatArray(total)
             var offset = 0
             for (p in parts) { p.copyInto(pcm, offset); offset += p.size }
-            writeLocalSpeech(target, pcm, SAMPLE_RATE, SystemClock.elapsedRealtime() - t0)
+            // A2 节奏统一：模型自带的停顿偏长（实测句内中位 480 ms、最长 2.8 s），段内超过 700 ms 的压到句末口径 350 ms × 倍率，尾部静音裁到 120 ms
+            val keepMs = (SentencePacing.SENTENCE_MS * params.pauseScale).toInt()
+            val paced = SilenceTrimmer.trimTail(
+                SilenceTrimmer.compress(pcm, SAMPLE_RATE, keepMs, maxOf(700, keepMs + 250)), SAMPLE_RATE)
+            writeLocalSpeech(target, paced, SAMPLE_RATE, SystemClock.elapsedRealtime() - t0)
         } catch (e: CancellationException) {
             throw e
         } catch (e: TtsException) {
@@ -133,7 +161,7 @@ class MossTtsEngine(private val context: Context, private val numThreads: Int = 
     }
 
     /** 一段（≤75 token）文本 → 48 kHz 单声道 PCM */
-    private fun synthesizeChunk(g: Long, tk: MossTokenizer, m: MossManifest, voice: MossManifest.BuiltinVoice, chunk: String, active: () -> Boolean): FloatArray {
+    private fun synthesizeChunk(g: Long, tk: MossTokenizer, m: MossManifest, voice: MossManifest.BuiltinVoice, chunk: String, attempt: Int, active: () -> Boolean): FloatArray {
         val cfg = m.ttsConfig
         val rowWidth = cfg.nVq + 1
         val textIds = tk.encodeIds(chunk)
@@ -173,11 +201,15 @@ class MossTtsEngine(private val context: Context, private val numThreads: Int = 
         if (sizes.any { it != sizes.first() }) throw TtsException("MOSS 码本尺寸不一致: " + sizes.joinToString(","))
         val codebook = sizes.firstOrNull() ?: 1024
         val seen = Array(cfg.nVq) { BooleanArray(codebook) }
-        // 种子固定：同一文本同一音色得到同一份音频，缓存才可靠
-        val random = java.util.Random((chunk.hashCode().toLong() shl 32) xor voice.voice.hashCode().toLong())
+        // 种子固定：同一文本同一音色得到同一份音频，缓存才可靠；重抽（attempt>0）换种子——种子不变时重抽结果逐样本相同，兜底等于没做（乘数是 64 位黄金比例奇常数 0x9E3779B97F4A7C15 的有符号写法）
+        val random = java.util.Random((chunk.hashCode().toLong() shl 32) xor voice.voice.hashCode().toLong() xor (attempt.toLong() * -7046029254386353131L))
         val frames = ArrayList<IntArray>()
         var pastLength = seq
-        for (step in 0 until m.generationDefaults.maxNewFrames) {
+        // 帧数上限按这块文本的长度收口（A1）：续说时会一路生成到 30 s 上限，白烧十几秒；超过「时长上限」还没停就不再往下生成，
+        // 交给调用方的时长检查去重抽或换引擎（上限与 TtsSanity 同一口径，正常语音 0.6 s/字 + 1.5 s 远够用）
+        val frameCap = ((TtsSanity.maxDurationMs(ZipVoicePrep.readableCount(chunk)) + FRAME_MS - 1) / FRAME_MS)
+            .toInt().coerceIn(1, m.generationDefaults.maxNewFrames)
+        for (step in 0 until frameCap) {
             if (!active()) throw CancellationException("已取消")
             val seenMask = IntArray(cfg.nVq * codebook)
             for (q in 0 until cfg.nVq) {
@@ -250,10 +282,12 @@ class MossTtsEngine(private val context: Context, private val numThreads: Int = 
     companion object {
         const val ID = "moss-nano"
         // v2：声码器改官方流式 decode_step（此前分窗 decode_full 硬拼，窗边 SNR 只 6.5 dB）——旧缓存按版本作废重合成
-        const val MODEL_VERSION = "moss-tts-nano-100m-onnx-fixed-v2"
+        const val MODEL_VERSION = "moss-tts-nano-100m-onnx-fixed-v4"   // 4：漏读回识别校验 + 重抽（A3），此前缓存里可能有漏读末句的音频，作废重合成；3：停顿压缩与尾部静音裁剪（A2）
         const val MODEL_DIR = "moss-tts-nano"
         const val VOICE_ID_PREFIX = "moss:"
         const val SAMPLE_RATE = 48000
+        /** 一帧 = 3840 样本（12.5 Hz，80 ms）：375 帧就是官方的 30 s 上限 */
+        private const val FRAME_MS = 80L
         const val DEFAULT_THREADS = 4
         private const val TAG = "YS/TTS"
         private const val LAYERS = 12

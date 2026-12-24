@@ -123,20 +123,37 @@ internal object SuxinStitcher {
         return out
     }
 
-    /** 官方 synthesize_long：逐句合成（空块跳过）→ 裁静音 → 与上一块交叉淡化；句间静音按 [sampleRate] 现算 */
-    fun synthesizeLong(text: String, sampleRate: Int, synth: (String) -> FloatArray): FloatArray {
-        val silence = FloatArray((sampleRate * INTER_SENTENCE_SILENCE).toInt())
+    /**
+     * 官方 synthesize_long：逐句合成（空块跳过）→ 裁静音 → 与上一块交叉淡化（这里每个接缝都补停顿，不只是成对的那些）。
+     * 句末接缝补 [sentenceGapMs]（A2 节奏统一：与 Matcha / ZipVoice 同口径的 350 ms × 倍率；官方为 50 ms），子句接缝仍补 50 ms。
+     */
+    fun synthesizeLong(
+        text: String,
+        sampleRate: Int,
+        sentenceGapMs: Int = (INTER_SENTENCE_SILENCE * 1000).toInt(),
+        synth: (String) -> FloatArray,
+    ): FloatArray {
+        val clauseSilence = FloatArray((sampleRate * INTER_SENTENCE_SILENCE).toInt())
+        val sentenceSilence = FloatArray((sampleRate * sentenceGapMs.coerceAtLeast(0) / 1000))
         val out = ArrayList<FloatArray>()
-        var prev: FloatArray? = null
+        var tail: FloatArray? = null   // 等着和下一句交叉淡化的一块
+        var prevText = ""
         for (sentence in splitSentences(text)) {
             val audio = synth(sentence)
             if (audio.isEmpty()) continue
             val trimmed = trimSilence(audio)
-            val p = prev
-            if (p != null) out += crossfade(p, trimmed, silence)
-            prev = if (p != null) null else trimmed
+            val t = tail
+            if (t == null) {
+                // 官方成对拼接会让第 3、5… 句直接硬接在上一对后面（没有停顿）：这里每个接缝都补，两侧都是裁过静音的近零边
+                if (out.isNotEmpty()) out += if (SentencePacing.endsSentence(prevText)) sentenceSilence else clauseSilence
+                tail = trimmed
+            } else {
+                out += crossfade(t, trimmed, if (SentencePacing.endsSentence(prevText)) sentenceSilence else clauseSilence)
+                tail = null
+            }
+            prevText = sentence
         }
-        prev?.let { out += it }
+        tail?.let { out += it }
         return concat(*out.toTypedArray())
     }
 

@@ -56,10 +56,27 @@ class MatchaTtsEngine(private val context: Context, private val numThreads: Int 
                 // 排队期间被抢占（cancel() 已让代次变化）就直接退出，不再进原生（与 ZipVoice 同理）
                 if (cancelGen.get() != myGen) throw TtsException("已取消")
                 try {
-                    val audio = obj.generateWithCallback(clean, 0, params.speed.coerceIn(0.6f, 1.5f)) { if (cancelGen.get() != myGen) 0 else 1 }
-                    if (cancelGen.get() != myGen) throw TtsException("已取消")
-                    if (audio.samples.isEmpty()) throw TtsException("合成结果为空")
-                    writeLocalSpeech(target, audio.samples, audio.sampleRate, (System.nanoTime() - t0) / 1_000_000)
+                    val speed = params.speed.coerceIn(0.6f, 1.5f)
+                    // A2 节奏统一：按句末 / 分号切句逐句合成，句间补 350 / 150 ms × 倍率的静音（此前整段送模型，句末停顿实测只有 120 ms，听着赶）
+                    val pieces = SentencePacing.split(clean)
+                    val rate = obj.sampleRate()
+                    val samples = if (pieces.size <= 1) {
+                        obj.generateWithCallback(clean, 0, speed) { if (cancelGen.get() != myGen) 0 else 1 }.samples
+                    } else {
+                        val chunks = ArrayList<FloatArray>()
+                        val pauses = ArrayList<Int>()
+                        for (piece in pieces) {
+                            if (cancelGen.get() != myGen) throw TtsException("已取消")
+                            val s = obj.generateWithCallback(piece.text, 0, speed) { if (cancelGen.get() != myGen) 0 else 1 }.samples
+                            if (cancelGen.get() != myGen) throw TtsException("已取消")
+                            // 每句自带的首尾静音先裁到 40 / 80 ms，补的停顿才是准的
+                            if (s.isNotEmpty()) { chunks += ZipVoicePrep.trimChunkEdges(s, rate); pauses += (piece.pauseMs * params.pauseScale).toInt() }
+                        }
+                        if (chunks.isEmpty()) throw TtsException("合成结果为空")
+                        SentencePacing.stitch(chunks, pauses.toIntArray(), rate)
+                    }
+                    if (samples.isEmpty()) throw TtsException("合成结果为空")
+                    writeLocalSpeech(target, samples, rate, (System.nanoTime() - t0) / 1_000_000)
                 } catch (e: TtsException) {
                     throw e
                 } catch (e: Throwable) {
@@ -85,8 +102,8 @@ class MatchaTtsEngine(private val context: Context, private val numThreads: Int 
 
     companion object {
         const val ID = "matcha-baker"
-        // ns667：noise_scale 对齐官方 0.667（此前 sherpa 默认 1.0，ADR 0027）——旧缓存按版本作废重合成
-        const val MODEL_VERSION = "matcha-zh-baker-3step-vocos-22k-ns667"
+        // ns667：noise_scale 对齐官方 0.667（此前 sherpa 默认 1.0，ADR 0027）；s2：分句合成 + 句间停顿（A2）——旧缓存按版本作废重合成
+        const val MODEL_VERSION = "matcha-zh-baker-3step-vocos-22k-ns667-s2"
         const val VOICE_ID = "mt:baker"
         const val VOICE_NAME = "抹茶·女声"
         const val SAMPLE_RATE = 22050

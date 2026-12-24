@@ -50,7 +50,8 @@ class SuxinLightTtsEngine(private val context: Context, private val numThreads: 
                 // 英文交给模型读（词典有 11.7 万条英文 IPA），数字仍翻成中文；按官方口径分句、裁静音、交叉淡化后再拼（ADR 0027）
                 val localized = SpokenText.localize(text, spellEnglish = false)
                 val speed = effectiveSpeed(params.speed)
-                val samples = SuxinStitcher.synthesizeLong(localized, SAMPLE_RATE) { sentence ->
+                // 句末停顿按全局倍率补（A2 节奏统一）
+                val samples = SuxinStitcher.synthesizeLong(localized, SAMPLE_RATE, (SentencePacing.SENTENCE_MS * params.pauseScale).toInt()) { sentence ->
                     if (cancelled) throw TtsException("已取消")
                     // 一句一次送模型（官方分句最长 120 字）；句内不再逢标点硬切，只有超过音素上限才兜底切开
                     val chunks = active.frontend.encode(sentence).map { active.run(it, speed) }
@@ -107,7 +108,7 @@ class SuxinLightTtsEngine(private val context: Context, private val numThreads: 
     companion object {
         const val ID = "suxin-light"
         // v3：英文走模型词典（不再拆字母 / 丢词）+ 官方分句与拼接（ADR 0027）——旧缓存按版本作废重合成
-        const val MODEL_VERSION = "suxin-light-int8-3"
+        const val MODEL_VERSION = "suxin-light-int8-4"   // 4：句末停顿按全局倍率补 350 ms（A2），旧缓存作废重合成
         const val MODEL_DIR = "suxin-light"
         const val VOICE_ID = "sx:light"
         const val SAMPLE_RATE = 22050
