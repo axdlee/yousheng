@@ -1,0 +1,116 @@
+{
+  "screens": {
+    "home.html": {
+      "original": {
+        "kind": "app",
+        "size": "390x844"
+      }
+    },
+    "more.html": {
+      "original": {
+        "kind": "app",
+        "size": "390x844"
+      }
+    },
+    "voices.html": {
+      "original": {
+        "kind": "app",
+        "size": "390x844"
+      }
+    },
+    "voice-settings.html": {
+      "original": {
+        "kind": "app",
+        "size": "390x844"
+      }
+    },
+    "ai-settings.html": {
+      "original": {
+        "kind": "app",
+        "size": "390x844"
+      }
+    },
+    "plans.html": {
+      "original": {
+        "kind": "app",
+        "size": "390x844"
+      }
+    },
+    "preference.html": {
+      "original": {
+        "kind": "app",
+        "size": "390x844"
+      }
+    },
+    "diagnostics.html": {
+      "original": {
+        "kind": "app",
+        "size": "390x844"
+      }
+    },
+    "data.html": {
+      "original": {
+        "kind": "app",
+        "size": "390x844"
+      }
+    },
+    "plan-editor.html": {
+      "original": {
+        "kind": "app",
+        "size": "390x844"
+      }
+    },
+    "music.html": {
+      "original": {
+        "kind": "app",
+        "size": "390x844"
+      }
+    },
+    "materials.html": {
+      "original": {
+        "kind": "app",
+        "size": "390x844"
+      }
+    },
+    "history.html": {
+      "original": {
+        "kind": "app",
+        "size": "390x844"
+      }
+    },
+    "material-editor.html": {
+      "original": {
+        "kind": "app",
+        "size": "390x844"
+      }
+    },
+    "studio.html": {
+      "original": {
+        "kind": "app",
+        "size": "390x844"
+      }
+    },
+    "knowledge.html": {
+      "original": {
+        "kind": "app",
+        "size": "390x844"
+      }
+    },
+    "remote.html": {
+      "original": {
+        "kind": "app",
+        "size": "390x844"
+      }
+    },
+    "float.html": {
+      "original": {
+        "kind": "app",
+        "size": "390x844"
+      }
+    }
+  },
+  "devices": [
+    "390x844"
+  ],
+  "format": "dsh-design-studio/page-settings@1"
+}

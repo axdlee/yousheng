@@ -1,0 +1,335 @@
+<!doctype html>
+<html lang='zh-CN' data-theme='dark' data-state='default'>
+<head>
+<meta charset='utf-8'>
+<meta name='viewport' content='width=device-width, initial-scale=1'>
+<meta name='dsh-design' content='app 390x844'>
+<meta name='dsh-states' content='default:默认（未改未测）, dirty:有未保存修改, invalid:本地校验失败红卡, saved-ok:保存成功内联卡, test-ok:连接测试成功, test-fail:连接测试失败带重试, discard:放弃未保存修改确认, clear-key:清除云端AI Key确认, picker:选主模型抽屉(键盘弹起), picker-empty:选模型搜索无匹配, cloud:云端好声音抽屉, cloud-fetch-err:云端好声音·拉取克隆失败, cloud-synth:云端好声音·正在合成试听, cloud-playing:云端好声音·试听播放中, cloud-done:云端好声音·试听完成, cloud-saved:云端好声音·已保存生效, cloud-fail:云端好声音·试听失败, cloud-clear:云端好声音·清除Key确认'>
+<title>AI 设置 · 有声小筑</title>
+<link rel='stylesheet' href='tokens.css'>
+<link rel='stylesheet' href='app.css'>
+<style>
+  .topwrap { padding: 10px 20px 0; max-width: 560px; margin: 0 auto; width: 100%; }
+  .page { padding-bottom: 96px; }
+  .chips.wrap { flex-wrap: wrap; overflow: visible; margin: 0; padding: 0; gap: 8px; }
+  .in { display: block; margin-top: 12px; }
+  .in:first-child { margin-top: 0; }
+  .in .lab { display: block; margin-bottom: 6px; font-size: var(--text-xs); color: var(--color-muted); line-height: 1.5; }
+  .in textarea { width: 100%; min-height: 84px; padding: 12px 18px; border-radius: var(--radius-md); border: 1px solid var(--color-line-subtle); background: var(--color-bg); color: var(--color-text); font: 14px/1.6 var(--font-sans); resize: none; box-sizing: border-box; }
+  .field input { min-width: 0; width: 100%; }
+  .field input.err { border-color: var(--color-danger); }
+  .row3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .used { display: block; margin-top: 6px; font-size: var(--text-xs); color: var(--color-muted); line-height: 1.6; }
+  .tbtn { min-height: 44px; padding: 0 12px; border: 0; background: none; color: var(--color-primary); font-weight: 600; font-size: var(--text-sm); white-space: nowrap; cursor: pointer; display: inline-flex; align-items: center; }
+  .tbtn.danger { color: var(--color-danger); }
+  .tbtn.plain { color: var(--color-text); font-weight: 500; }
+  .tbtn.sub { color: var(--color-muted); font-weight: 500; }
+  .btn:disabled { opacity: .38; }
+  .btn-danger { background: transparent; border-color: var(--color-danger); color: var(--color-danger); }
+  .btn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; align-items: center; margin-top: 12px; }
+  .btn-row .right-slot { display: flex; justify-content: flex-end; }
+  .note-line { font-size: var(--text-xs); color: var(--color-muted); margin-top: 6px; }
+  .call { display: grid; gap: 4px; min-height: 52px; padding: 10px 0; border-bottom: 1px solid var(--color-line-subtle); }
+  .call:last-child { border-bottom: 0; }
+  .call .l { display: flex; justify-content: space-between; gap: 12px; font-size: var(--text-sm); }
+  .call .l b { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .call .ok { color: var(--color-primary); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .call .bad { color: var(--color-danger); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .call .err { font-size: var(--text-xs); color: var(--color-danger); line-height: 1.5; }
+  .val-action { color: var(--color-primary); font-weight: 600; font-size: var(--text-sm); margin-left: auto; padding-left: 10px; }
+  /* YsInlineBanner：四态描边浅底横幅（Error 红 / Success 香槟金带勾 / Progress 转圈 / Info 灰） */
+  .banner { display: none; align-items: flex-start; gap: 10px; margin-top: 12px; padding: 12px 14px; border-radius: var(--radius-md); font-size: var(--text-sm); line-height: 1.65; border: 1px solid; }
+  .banner .b-txt { flex: 1; min-width: 0; white-space: pre-line; }
+  .banner .b-x { flex: none; width: 32px; height: 32px; margin: -6px -8px 0 0; display: grid; place-items: center; color: inherit; opacity: .8; border-radius: 50%; }
+  .banner .b-x svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; }
+  .banner.error { background: color-mix(in oklch, var(--color-danger) 12%, transparent); border-color: color-mix(in oklch, var(--color-danger) 42%, transparent); color: #F1A19C; }
+  .banner.success { background: var(--color-primary-soft); border-color: color-mix(in oklch, var(--color-primary) 38%, transparent); color: var(--color-primary); }
+  .banner.progress { background: var(--color-primary-soft); border-color: color-mix(in oklch, var(--color-primary) 28%, transparent); color: var(--color-primary); }
+  .banner .act-link { color: inherit; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; margin-left: 8px; white-space: nowrap; }
+  .banner svg.lead { flex: none; width: 16px; height: 16px; margin-top: 4px; fill: none; stroke: currentColor; stroke-width: 2.2; }
+  .spin { flex: none; width: 16px; height: 16px; margin-top: 4px; border-radius: 50%; border: 2px solid color-mix(in oklch, var(--color-primary) 25%, transparent); border-top-color: var(--color-primary); animation: sp 1s linear infinite; }
+  @keyframes sp { to { transform: rotate(360deg); } }
+  .dirty-tip { margin-top: 14px; font-size: var(--text-xs); color: var(--color-primary); line-height: 1.6; }
+  /* 多态显隐 */
+  html[data-state='dirty'] #b-dirty, html[data-state='discard'] #b-dirty { display: block; }
+  html[data-state='invalid'] #b-local-err { display: flex; }
+  html[data-state='invalid'] #temp-in { border-color: var(--color-danger); }
+  html[data-state='saved-ok'] #b-saved-ok { display: flex; }
+  html[data-state='test-ok'] #b-test-ok { display: flex; }
+  html[data-state='test-fail'] #b-test-fail { display: flex; }
+  .mask, .dlg, .sheet { display: none; }
+  .mask { position: fixed; inset: 0; background: color-mix(in oklch, var(--color-bg) 72%, transparent); z-index: 30; }
+  .dlg { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(330px, calc(100vw - 44px)); background: var(--color-surface); border: 1px solid var(--color-line-subtle); border-radius: var(--radius-lg); padding: 22px 22px 12px; z-index: 40; box-shadow: var(--shadow-lg); }
+  .dlg h3 { margin: 0 0 12px; font: 500 var(--text-lg)/1.35 var(--font-display); letter-spacing: .04em; }
+  .dlg p { margin: 0; font-size: var(--text-sm); color: var(--color-muted); line-height: 1.7; white-space: pre-line; }
+  .dlg .btns { display: flex; justify-content: flex-end; align-items: center; gap: 6px; margin: 12px -12px 0 0; }
+  html[data-state='discard'] .mask, html[data-state='discard'] .dlg.discard { display: block; }
+  html[data-state='clear-key'] .mask, html[data-state='clear-key'] .dlg.clear-key { display: block; }
+  /* 底部抽屉（ModelPicker / CloudTtsSheet） */
+  .sheet { position: fixed; left: 0; right: 0; bottom: 0; z-index: 35; margin: 0 auto; max-width: 560px; max-height: calc(100vh - 64px); background: var(--color-surface); border: 1px solid var(--color-line-subtle); border-bottom: 0; border-radius: var(--radius-xl) var(--radius-xl) 0 0; box-shadow: var(--shadow-lg), var(--highlight); padding: 18px 20px 22px; overflow: hidden; }
+  .sheet h2 { margin: 0; font: 500 var(--text-lg)/1.3 var(--font-display); letter-spacing: .06em; }
+  .sheet-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+  .sheet-body { overflow-y: auto; max-height: calc(100vh - 260px); padding-bottom: 4px; }
+  .sheet-foot { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--color-line-subtle); background: var(--color-surface); }
+  .sheet-foot p { margin: 0 0 10px; font-size: var(--text-xs); color: var(--color-muted); line-height: 1.6; }
+  .card-inner { background: var(--color-bg); border: 1px solid var(--color-line-subtle); border-radius: var(--radius-md); padding: 14px; margin-bottom: 12px; }
+  .row-between { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .mini-title { font-size: var(--text-sm); font-weight: 600; }
+  .sub { font-size: var(--text-xs); color: var(--color-muted); line-height: 1.6; margin: 8px 0 6px; }
+  /* ModelPicker：键盘弹起时用 flex column + flex:1 1 auto 限制列表高度（对齐 weight(1f, fill=false)） */
+  .mp-flex { display: flex; flex-direction: column; max-height: calc(100vh - 120px); }
+  .mp-list { flex: 1 1 auto; min-height: 0; max-height: 460px; overflow-y: hidden; display: flex; flex-direction: column; }
+  .mp-row { display: flex; align-items: center; justify-content: space-between; min-height: 56px; padding: 8px 4px; border-bottom: 1px solid var(--color-line-subtle); font-size: var(--text-md); }
+  .mp-row .cur { font-size: var(--text-xs); color: var(--color-primary); }
+  .kbd { margin: 10px -20px -22px; padding: 10px 8px 20px; background: #121215; border-top: 1px solid var(--color-line-subtle); display: grid; grid-template-columns: repeat(10, 1fr); gap: 5px; }
+  .kbd span { height: 34px; border-radius: 6px; background: var(--color-surface-2); color: var(--color-muted); display: grid; place-items: center; font-size: 12px; }
+  html[data-state='picker'] .mask, html[data-state='picker'] .sheet.mp,
+  html[data-state='picker-empty'] .mask, html[data-state='picker-empty'] .sheet.mp { display: block; }
+  .sheet.mp { display: none; }
+  html[data-state='picker'] .sheet.mp, html[data-state='picker-empty'] .sheet.mp { display: flex; flex-direction: column; }
+  .mp-only-normal, .mp-only-empty { display: none; }
+  html[data-state='picker'] .mp-only-normal { display: block; }
+  html[data-state='picker-empty'] .mp-only-empty { display: block; }
+  html[data-state='picker-empty'] .mp-only-normal { display: none; }
+  .empty { text-align: center; color: var(--color-muted); padding: 22px 10px; font-size: var(--text-sm); line-height: 1.6; }
+  .empty b { display: block; color: var(--color-text); font: 500 var(--text-lg)/1.4 var(--font-display); margin-bottom: 8px; }
+  .empty .btn-row2 { display: flex; justify-content: center; gap: 10px; margin-top: 12px; }
+  /* CloudTtsSheet 状态 */
+  html[data-state^='cloud'] .mask, html[data-state^='cloud'] .sheet.cloud { display: block; }
+  .cloud-only { display: none; }
+  html[data-state='cloud-synth'] .cloud-synth,
+  html[data-state='cloud-playing'] .cloud-playing,
+  html[data-state='cloud-done'] .cloud-done,
+  html[data-state='cloud-fail'] .cloud-fail { display: flex; }
+  html[data-state='cloud-synth'] .btn-synth,
+  html[data-state='cloud-playing'] .btn-playing,
+  html[data-state='cloud-done'] .btn-done { display: inline-flex; }
+  html[data-state='cloud-synth'] .btn-idle,
+  html[data-state='cloud-playing'] .btn-idle,
+  html[data-state='cloud-done'] .btn-idle { display: none; }
+  html[data-state='cloud-fetch-err'] .cloud-fetch-err { display: flex; }
+  html[data-state='cloud-fetch-err'] .btn-refetch { display: inline-flex; }
+  html[data-state='cloud-fetch-err'] .btn-fetch { display: none; }
+  html[data-state='cloud-saved'] .cloud-saved { display: flex; }
+  .btn-play { display: none; align-items: center; justify-content: center; gap: 8px; }
+  html[data-state='cloud-clear'] .mask { z-index: 42; display: block; }
+  html[data-state='cloud-clear'] .dlg.cloud-clear { display: block; }
+  html[data-state='picker'] .mp-q-normal { display: block; }
+  html[data-state='picker-empty'] .mp-q-empty { display: block; }
+</style>
+</head>
+<body>
+<div class='statusbar'><span>23:18</span><span class='icons'>
+  <svg viewBox='0 0 24 24'><path d='M3 17h3v4H3zM8 13h3v8H8zM13 9h3v12h-3zM18 5h3v16h-3z'/></svg>
+  <svg viewBox='0 0 24 24'><path d='M2 9a15 15 0 0 1 20 0l-2 2.4A12 12 0 0 0 4 11.4zM6 13.5a9 9 0 0 1 12 0L16 16a6 6 0 0 0-8 0zM9.5 17.2a4 4 0 0 1 5 0L12 20z'/></svg>
+  <svg viewBox='0 0 24 24'><rect x='2' y='7' width='18' height='10' rx='3'/><rect x='20' y='10' width='2' height='4' rx='1'/></svg>
+</span></div>
+<div class='topwrap'><header class='topbar'><a class='back' aria-label='返回'><svg viewBox='0 0 24 24'><path d='M15 5l-7 7 7 7'/></svg></a><h1>AI 设置</h1><span class='spacer'></span></header></div>
+<main class='page'>
+  <section class='section'>
+    <div class='label'>云端 AI 接口</div>
+    <div class='card'>
+      <span class='lab' style='display:block;margin-bottom:6px;font-size:var(--text-xs);color:var(--color-muted)'>服务商预设</span>
+      <div class='chips wrap'>
+        <span class='chip active'>智谱 GLM</span><span class='chip'>DeepSeek</span><span class='chip'>通义千问 · 阿里百炼</span><span class='chip'>Kimi · 月之暗面</span><span class='chip'>硅基流动</span><span class='chip'>Anthropic 官方</span>
+      </div>
+      <div class='row-between' style='margin-top:4px'><span class='note-line'>选预设只帮你填地址与默认模型</span><button class='tbtn'>没有 Key？去注册智谱 GLM</button></div>
+      <label class='in' style='margin-top:10px'><span class='lab'>接口格式</span></label>
+      <div class='chips wrap' style='margin-top:2px'><span class='chip active'>OpenAI 兼容</span><span class='chip'>Anthropic 兼容</span></div>
+      <label class='in'><span class='lab'>Base URL（如 https://api.example.com）</span>
+        <div class='field'><input type='text' value='https://open.bigmodel.cn/api/paas/v4'></div></label>
+      <label class='in'><span class='lab'>路径（/chat/completions）</span>
+        <div class='field'><input type='text' value='/chat/completions'></div></label>
+      <label class='in'><span class='lab'>额外请求头（每行 Key: Value）</span>
+        <textarea placeholder='X-Title: YouSheng'></textarea></label>
+      <label class='in'><span class='lab'>主模型（原创生成）</span>
+        <div class='field'><input type='text' value='glm-5.3-flash'><span class='val-action'>选</span></div></label>
+      <label class='in'><span class='lab'>轻量模型（选题、栏目规则、档案整理等短任务，可空=用主模型）</span>
+        <div class='field'><input type='text' value='glm-5.3-flash'><span class='val-action'>选</span></div></label>
+      <label class='in'><span class='lab'>备用模型（429/5xx 后切换，可空）</span>
+        <div class='field'><input type='text' placeholder=''><span class='val-action'>选</span></div></label>
+      <div style='margin-top:10px'><button class='btn btn-ghost'>拉取模型列表</button></div>
+      <label class='in'><span class='lab'>API Key（Keystore 加密保存；留空保持不变）</span>
+        <div class='field'><input type='password' value='1234567890123456' placeholder='••••••••••••••••' autocomplete='off'></div></label>
+      <div class='row3'>
+        <label class='in'><span class='lab'>温度</span><div class='field'><input id='temp-in' type='text' value='0.7' inputmode='decimal'></div></label>
+        <label class='in'><span class='lab'>最大输出</span><div class='field'><input type='text' value='20480' inputmode='numeric'></div></label>
+        <label class='in'><span class='lab'>超时 s</span><div class='field'><input type='text' value='120' inputmode='numeric'></div></label>
+      </div>
+      <div class='row2'>
+        <label class='in'><span class='lab'>并发（1–8）</span><div class='field'><input type='text' value='1' inputmode='numeric'></div></label>
+        <label class='in'><span class='lab'>每日 token 上限</span><div class='field'><input type='text' value='20000000' inputmode='numeric'></div>
+          <span class='used'>今日已用 12,480 · 达到上限后不再发起新的生成 · 默认 2000 万，填 0 不限</span></label>
+      </div>
+
+      <div class='banner error' id='b-local-err'><div class='b-txt'>温度要填 0 到 2 之间的数字（比如 0.7），当前是「3.5」。</div><span class='b-x'><svg viewBox='0 0 24 24'><path d='M6 6l12 12M18 6L6 18'/></svg></span></div>
+      <div class='banner success' id='b-saved-ok'><svg class='lead' viewBox='0 0 24 24'><circle cx='12' cy='12' r='9'/><path d='M8 12l3 3 5-5'/></svg><div class='b-txt'>已保存并立即生效。未粘贴新 Key 时会保留已保存的 Key。</div><span class='b-x'><svg viewBox='0 0 24 24'><path d='M6 6l12 12M18 6L6 18'/></svg></span></div>
+      <div class='dirty-tip' id='b-dirty'>有 2 项未保存的修改：Base URL、API Key（点「保存」才会用于生成）</div>
+
+      <div style='margin-top:14px'><button class='btn btn-primary btn-block'>保存</button></div>
+      <div class='btn-row'>
+        <button class='btn btn-ghost'>连接测试</button>
+        <div class='right-slot'><button class='tbtn danger'>清除 Key</button></div>
+      </div>
+      <div class='banner success' id='b-test-ok'>
+        <svg class='lead' viewBox='0 0 24 24'><circle cx='12' cy='12' r='9'/><path d='M8 12l3 3 5-5'/></svg>
+        <div class='b-txt'>连接成功：模型「glm-5.3-flash」耗时 842 ms
+回复预览：收到
+记得点「保存」让配置生效到播讲。</div>
+        <span class='b-x'><svg viewBox='0 0 24 24'><path d='M6 6l12 12M18 6L6 18'/></svg></span>
+      </div>
+      <div class='banner error' id='b-test-fail'>
+        <div class='b-txt'>连不上服务器（Connection refused）。检查 Base URL 是否写对、手机网络或 Wi-Fi 是否能访问该服务商，或稍后重试。</div>
+        <button class='tbtn act-link' style='color:inherit;padding:0'>重试</button>
+        <span class='b-x'><svg viewBox='0 0 24 24'><path d='M6 6l12 12M18 6L6 18'/></svg></span>
+      </div>
+    </div>
+  </section>
+
+  <section class='card'>
+    <div class='row-between' style='min-height:44px'>
+      <div><b style='font-weight:500'>AI 生成后自动入库</b> <span style='color:var(--color-muted);font-size:12px'>?</span></div>
+      <div class='switch on' role='switch' aria-checked='true'></div>
+    </div>
+  </section>
+
+  <section class='section'>
+    <div class='label'>播讲声音</div>
+    <div class='card rows' style='padding:4px 18px'>
+      <div class='row'>
+        <div class='txt'><b>云端好声音 · 已配置</b><small>模型 CosyVoice2 · 音色 温言 · 点这里试听与调整</small></div>
+        <svg class='chev' viewBox='0 0 24 24'><path d='M9 5l7 7-7 7'/></svg>
+      </div>
+    </div>
+  </section>
+
+  <section class='section'>
+    <div class='label'>最近调用</div>
+    <div class='card'>
+      <div class='call'><div class='l'><b>connection_test · glm-5.3-flash</b><span class='ok'>✓ 312 tok · 842 ms</span></div></div>
+      <div class='call'><div class='l'><b>generate:诗词 · glm-5.3-flash</b><span class='ok'>✓ 1846 tok · 12350 ms</span></div></div>
+      <div class='call'><div class='l'><b>plan_generate · glm-5.3-flash</b><span class='bad'>✗ 1204 ms</span></div><div class='err'>HTTP 429 Too Many Requests，已切换到备用模型</div></div>
+    </div>
+  </section>
+</main>
+
+<div class='mask'></div>
+
+<!-- 放弃未保存修改确认 -->
+<div class='dlg discard' role='dialog' aria-label='放弃未保存的修改？'>
+  <h3>放弃未保存的修改？</h3>
+  <p>有 2 项改动还没点「保存」：Base URL、API Key。
+直接离开会丢掉这些输入；也可以先点「连接测试」确认能通再保存。</p>
+  <div class='btns'><button class='tbtn plain'>取消</button><button class='tbtn'>放弃修改</button></div>
+</div>
+
+<!-- 清除云端 AI Key 确认 -->
+<div class='dlg clear-key' role='dialog' aria-label='清除云端 AI 的 API Key？'>
+  <h3>清除云端 AI 的 API Key？</h3>
+  <p>清掉后云端 AI 生成、知识库 / 风格 AI 起草都不可用，进行中的生成任务会失败；本地播讲和「云端好声音」的 Key 都不受影响。要换 Key 直接在输入框粘贴新的再保存即可，不必先清。</p>
+  <div class='btns'><button class='tbtn plain'>取消</button><button class='tbtn danger'>清除 Key</button></div>
+</div>
+
+<!-- 选模型抽屉：键盘弹起时列表只占剩余高度（weight(1f, fill=false)），行可点、点即回填并关闭 -->
+<section class='sheet mp' role='dialog' aria-label='选主模型'>
+  <div class='mp-flex'>
+    <div class='row-between' style='margin-bottom:6px'>
+      <h2>选主模型</h2>
+      <button class='tbtn sub'>取消</button>
+    </div>
+    <p class='sub' style='margin-top:0'>5 个模型 · 当前 glm-5.3-flash</p>
+    <div class='field' style='margin-bottom:8px'>
+      <input type='text' value='glm' aria-label='搜模型名' class='mp-q mp-q-normal' style='display:none'>
+      <input type='text' value='zzz-nope' aria-label='搜模型名' class='mp-q mp-q-empty' style='display:none'>
+    </div>
+    <div class='mp-list mp-only-normal'>
+      <div class='mp-row'><span>glm-5.3-flash</span><span class='cur'>当前</span></div>
+      <div class='mp-row'><span>glm-5.3</span></div>
+      <div class='mp-row'><span>glm-5.3-air</span></div>
+      <div class='mp-row'><span>glm-4.7-flash</span></div>
+      <div class='mp-row'><span>embedding-3</span></div>
+    </div>
+    <div class='mp-only-empty'>
+      <div class='empty'><b>没找到含「zzz-nope」的模型</b>换个关键词试试，或者清空搜索看全部 5 个模型。
+        <div class='btn-row2'><button class='btn btn-ghost'>清空搜索</button></div>
+      </div>
+    </div>
+    <div class='kbd'>
+      <span>q</span><span>w</span><span>e</span><span>r</span><span>t</span><span>y</span><span>u</span><span>i</span><span>o</span><span>p</span>
+      <span>a</span><span>s</span><span>d</span><span>f</span><span>g</span><span>h</span><span>j</span><span>k</span><span>l</span><span>⌫</span>
+    </div>
+  </div>
+</section>
+
+<!-- CloudTtsSheet：云端好声音抽屉（与音色管理/语音控制共用） -->
+<section class='sheet cloud' role='dialog' aria-label='云端好声音'>
+  <div class='sheet-head'>
+    <h2>云端好声音</h2>
+    <button class='tbtn sub' aria-label='关闭'>✕ 关闭</button>
+  </div>
+  <div class='sheet-body'>
+    <div class='banner success' style='display:flex;margin:0 0 12px'><div class='b-txt'>API Key 已保存（Keystore 加密）· 当前模型 CosyVoice2-0.5B · 好声音「温言」</div></div>
+    <div class='card-inner'>
+      <div class='row-between'><span class='mini-title'>硅基流动 API Key</span><button class='tbtn'>去注册拿 Key</button></div>
+      <div class='field' style='margin-top:8px'><input type='password' placeholder='已保存；粘贴新 Key 可直接替换' aria-label='硅基流动 API Key'></div>
+      <div class='row-between' style='margin-top:4px'>
+        <button class='tbtn sub'>接口地址 / 高级设置</button>
+        <button class='tbtn danger'>清除已保存 Key</button>
+      </div>
+    </div>
+    <p class='mini-title' style='margin:4px 0 8px'>播讲模型</p>
+    <div class='chips wrap'>
+      <span class='chip active'>CosyVoice2 · 预设好声音</span>
+      <span class='chip'>MOSS-TTSD · 克隆音色</span>
+    </div>
+    <p class='sub'>选一个声音风格（雅名是我们在 App 里起的称呼）</p>
+    <div class='chips wrap'>
+      <span class='chip active'>温言 · 温柔</span><span class='chip'>书瑶 · 知性</span><span class='chip'>知夏 · 亲切</span><span class='chip'>小满 · 活力</span>
+      <span class='chip'>沉岳 · 沉稳</span><span class='chip'>墨川 · 低音</span><span class='chip'>述白 · 叙述</span><span class='chip'>云开 · 清朗</span>
+    </div>
+    <div class='row-between' style='margin-top:10px'>
+      <span class='mini-title'>我的云端克隆音色</span>
+      <button class='tbtn btn-fetch'>拉取克隆音色</button>
+      <button class='tbtn btn-refetch' style='display:none'>重试拉取</button>
+    </div>
+    <div class='banner error cloud-fetch-err'><div class='b-txt'>API Key 不对或已失效（401/403）。请核对 Key 是否复制完整（开头一般是 sk-、前后不要带空格），或去硅基流动后台重新生成一个。</div><button class='tbtn' style='color:inherit;padding:0'>重试</button><span class='b-x'><svg viewBox='0 0 24 24'><path d='M6 6l12 12M18 6L6 18'/></svg></span></div>
+    <div class='chips wrap' style='margin-top:8px'>
+      <span class='chip'>妈妈的声音</span><span class='chip'>沉稳老爸</span>
+    </div>
+    <p class='sub'>另有 1 个克隆音色属于另一个模型，切换上方「播讲模型」即可看到并使用。</p>
+    <div class='card-inner' style='margin-top:10px;margin-bottom:0'>
+      <div class='row-between'><span class='mini-title'>先试听一下效果</span><button class='tbtn'>换一句</button></div>
+      <label class='in'><span class='lab'>试听文本</span>
+        <div class='field'><input type='text' value='今晚月色很好，咱们坐下来，慢慢聊一段好故事。'></div></label>
+      <div class='banner progress cloud-synth'><div class='spin'></div><div class='b-txt'>正在用「温言」合成 24 字，已等 3 秒（合成好才会暂停播讲）…</div><button class='tbtn' style='color:inherit;padding:0'>取消</button></div>
+      <div class='banner success cloud-playing'><div class='b-txt'>正在用「温言」播讲这句试听（已播 2 秒），原播讲已自动暂停，听完自动继续</div><button class='tbtn' style='color:inherit;padding:0'>停止</button></div>
+      <div class='banner success cloud-done'><svg class='lead' viewBox='0 0 24 24'><circle cx='12' cy='12' r='9'/><path d='M8 12l3 3 5-5'/></svg><div class='b-txt'>「温言」这句试听完了，满意就点下方「保存并使用」</div><span class='b-x'><svg viewBox='0 0 24 24'><path d='M6 6l12 12M18 6L6 18'/></svg></span></div>
+      <div class='banner error cloud-fail'><div class='b-txt'>API Key 不对或已失效（401/403）。请核对 Key 是否复制完整（开头一般是 sk-、前后不要带空格），或去硅基流动后台重新生成一个。</div><button class='tbtn' style='color:inherit;padding:0'>重试</button><span class='b-x'><svg viewBox='0 0 24 24'><path d='M6 6l12 12M18 6L6 18'/></svg></span></div>
+      <div class='banner success cloud-saved'><svg class='lead' viewBox='0 0 24 24'><circle cx='12' cy='12' r='9'/><path d='M8 12l3 3 5-5'/></svg><div class='b-txt'>已保存并立即生效！后续云端播讲就会用「温言」。</div><span class='b-x'><svg viewBox='0 0 24 24'><path d='M6 6l12 12M18 6L6 18'/></svg></span></div>
+      <div style='margin-top:12px'>
+        <button class='btn btn-primary btn-block btn-idle'>试听「温言」</button>
+        <button class='btn btn-primary btn-block btn-synth' style='display:none'>✕ 正在合成…点我取消</button>
+        <button class='btn btn-primary btn-block btn-playing' style='display:none'>✕ 停止试听</button>
+        <button class='btn btn-primary btn-block btn-done' style='display:none'>再试听一遍</button>
+      </div>
+    </div>
+  </div>
+  <div class='sheet-foot'>
+    <p>不保存也能先试听；「保存并使用」只改云端好声音配置，不覆盖音色管理里已选的主音色。</p>
+    <div class='btn-row' style='margin-top:0'>
+      <button class='btn btn-ghost'>取消</button>
+      <button class='btn btn-primary'>保存并使用</button>
+    </div>
+  </div>
+</section>
+
+<!-- CloudTtsSheet 内的清除 Key 二次确认（叠在抽屉之上） -->
+<div class='dlg cloud-clear' role='dialog' aria-label='清除云端 API Key？'>
+  <h3>清除云端 API Key？</h3>
+  <p>清除后这台手机上的云端好声音会停用，播讲改用本地内置声音（本地声音无需联网）。Key 只存在本机，不影响你在硅基流动账号后台的 Key。</p>
+  <div class='btns'><button class='tbtn plain'>取消</button><button class='tbtn danger'>清除 Key</button></div>
+</div>
+
+</body>
+</html>

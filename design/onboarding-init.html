@@ -1,0 +1,22 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="dsh-design" content="app 390x844"><title>引导 · 一键初始化 · 有声小筑</title><link rel="stylesheet" href="tokens.css"><link rel="stylesheet" href="app.css">
+<style>
+.wiz{display:flex;gap:6px;margin:6px 0 18px}.wiz i{flex:1;height:3px;border-radius:2px;background:var(--color-line)}.wiz i.on{background:var(--color-primary)}.wiz i.done{background:color-mix(in srgb,var(--color-primary) 55%,var(--color-line))}
+.step-kicker{font-size:12px;color:var(--color-muted);letter-spacing:.08em;margin-bottom:6px}.step-title{font-family:var(--font-display);font-size:26px;line-height:1.3;margin:0 0 8px}.step-sub{font-size:13px;color:var(--color-muted);line-height:1.6;margin:0 0 18px}
+.quote{font-size:14px;line-height:1.7;color:var(--color-text);padding:12px 14px;border-radius:12px;background:var(--color-surface-2);border:1px solid var(--color-line);margin:0 0 14px}
+.kv{display:flex;gap:10px;padding:9px 0;border-bottom:1px solid var(--color-line);font-size:13px}.kv:last-child{border-bottom:0}.kv b{width:56px;color:var(--color-muted);font-weight:500}.kv span{color:var(--color-text)}
+.chk{display:flex;align-items:center;gap:10px;padding:10px 0;font-size:14px;border-bottom:1px solid var(--color-line)}.chk:last-child{border-bottom:0}.chk .dot{width:18px;height:18px;border-radius:50%;border:1.5px solid var(--color-primary);flex:none;display:grid;place-items:center;font-size:11px;color:var(--color-primary)}.chk .dot.ok{background:var(--color-primary);color:var(--color-primary-ink);border-color:var(--color-primary)}.chk .dot.run{border-color:transparent;border-top-color:var(--color-primary);animation:spin 1s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}.chk small{display:block;color:var(--color-muted);font-size:12px;margin-top:2px}.chk .st{margin-left:auto;font-size:12px;color:var(--color-muted)}
+.foot{display:flex;gap:10px;margin-top:18px}.foot .btn{flex:1}.foot .btn.ghost{flex:0 0 auto;padding:0 18px}
+</style></head><body><div class="statusbar"><span>9:41</span><span>●●● ⌁ ▮</span></div><main class="page" style="padding-top:8px">
+<div class="wiz"><i class="done"></i><i class="done"></i><i class="done"></i><i class="on"></i><i></i></div>
+<p class="step-kicker">第 4 步 · 共 5 步</p><h1 class="step-title">把节目搭起来</h1><p class="step-sub">按你的档案一次性准备好栏目、知识库、风格、方案和第一批素材。AI 写的都先进「待审核」，确认后才会播。</p>
+<div class="card" style="padding:4px 16px 6px">
+<div class="chk"><span class="dot ok">✓</span><div>建议 3 个栏目<small>竹编小课堂 · 作品背后的故事 · 观众常问</small></div><span class="st">已加入</span></div>
+<div class="chk"><span class="dot ok">✓</span><div>知识库初稿 8 条<small>进了「主播知识库」，待你确认</small></div><span class="st">已加入</span></div>
+<div class="chk"><span class="dot ok">✓</span><div>解读风格 5 个<small>老朋友聊天 / 匠人视角 / 冷知识趣谈 …</small></div><span class="st">已加入</span></div>
+<div class="chk"><span class="dot run"></span><div>节目方案草案<small>正在编排…</small></div><span class="st">进行中</span></div>
+<div class="chk"><span class="dot"></span><div>第一批素材<small>每个栏目 1 条，约 1 分钟</small></div><span class="st">等待</span></div>
+</div>
+<div class="foot"><button class="btn btn-primary" disabled>正在生成…</button></div>
+<p style="font-size:12px;color:var(--color-muted);text-align:center;margin-top:12px">可以随时离开，进度会保留；稍后也能在「AI 创作室」补做</p>
+</main></body></html>

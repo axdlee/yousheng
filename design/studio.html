@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark" data-state="default">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="dsh-design" content="app 390x844">
+<meta name="dsh-states" content="default:默认, generating:生成中">
+<title>AI 创作室 · 有声小筑</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<style>
+  /* AI 创作室：五张功能卡 + 生成任务 / 待审核 / 最近调用三组列表 */
+  .topwrap { padding: 10px 20px 0; max-width: 560px; margin: 0 auto; width: 100%; }
+  .card .chips.wrap { margin-top: 12px; }
+  .dd.col { margin-top: 12px; }
+  .card .infield textarea { display: block; }
+  .infield.half { max-width: 140px; }
+  .switchrow { margin-top: 4px; }
+  .card .btn-block { margin-top: 8px; }
+  .card > .lead { margin: 12px 0 0; }
+  .two.grow { align-items: end; }
+  .two.grow .btn { height: 48px; }
+  .genning { display: none; }
+  html[data-state="generating"] .gen { display: none; }
+  html[data-state="generating"] .genning { display: block; opacity: .6; }
+  .draft { margin-top: 14px; padding-left: 14px; border-left: 2px solid var(--color-primary); }
+  .draft h3 { margin: 0; font: 500 var(--text-md)/1.4 var(--font-display); letter-spacing: .04em; }
+  .draft .lead { margin-top: 4px; }
+  .rows.inner { padding: 0; margin-top: 4px; }
+  .row.slim { min-height: 48px; }
+  .row.slim:last-child { border-bottom: 0; }
+  .row.slim .txt b { font-size: var(--text-sm); font-weight: 500; }
+  .row.slim .txt small { margin-top: 2px; }
+  .draft .acts { margin: 6px 0 10px; }
+  .story { margin: 8px 0 0; font-size: var(--text-sm); color: var(--color-text); line-height: 1.7; }
+  .sug { position: relative; margin-top: 12px; padding: 0 0 0 14px; border-left: 2px solid var(--color-line); }
+  .sug + .sug { margin-top: 14px; }
+  .sug b { display: block; font-weight: 500; font-size: var(--text-md); }
+  .sug b i { font-style: normal; font-size: var(--text-xs); color: var(--color-primary); }
+  .sug p { margin: 4px 0 0; font-size: var(--text-sm); color: var(--color-muted); line-height: 1.6; padding-right: 84px; }
+  .sug .textbtn { position: absolute; right: 10px; bottom: 0; }
+  .label .more { margin-left: auto; }
+  .row.job .txt b, .row.call .txt b { display: block; font-weight: 500; font-size: var(--text-md); }
+  .row.job .txt small { display: flex; justify-content: space-between; gap: 8px; }
+  .row.job .txt small .time { flex: none; }
+  .row.job .textbtn { flex: none; }
+  .cb { width: 22px; height: 22px; flex: none; border-radius: 7px; border: 1.5px solid var(--color-muted); display: grid; place-items: center; }
+  .cb.on { background: var(--color-primary); border-color: var(--color-primary); color: var(--color-primary-ink); }
+  .cb svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+  .row.unrev .txt b { display: block; font-weight: 500; font-size: var(--text-md); }
+  .row.unrev .iconbtn { margin-left: auto; }
+  .btn.danger { color: var(--color-danger); border-color: color-mix(in oklch, var(--color-danger) 50%, transparent); }
+  main > .btn-row { margin-top: 0; }
+  /* 二级页通用：顶栏 20px 标题、文字/图标按钮、表单字段、开关行、对话框、FAB */
+  .topbar h1 { font-size: var(--text-lg); letter-spacing: .06em; }
+  .topbar .back { min-width: 44px; min-height: 44px; display: grid; place-items: center; }
+  .topbar .spacer { width: 44px; }
+  .topbar .acts { display: flex; align-items: center; }
+  .topbar .act { height: 44px; min-width: 44px; padding: 0 8px; display: inline-flex; align-items: center; justify-content: center; gap: 4px; border: 0; border-radius: var(--radius-full); background: transparent; color: var(--color-primary); font: 600 var(--text-sm)/1 var(--font-sans); white-space: nowrap; }
+  .topbar .act svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .lead { margin: 0; font-size: var(--text-sm); color: var(--color-muted); line-height: 1.6; }
+  .lead.error, .err { color: var(--color-danger); }
+  .card .head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .card h2 { margin: 0; }
+  .card .sub { font-size: var(--text-xs); color: var(--color-muted); }
+  .chips.wrap { flex-wrap: wrap; overflow: visible; margin: 0; padding: 0; gap: 8px; }
+  .chips.wrap + .chips.wrap { margin-top: 8px; }
+  .iconbtn { width: 44px; height: 44px; display: grid; place-items: center; border: 0; border-radius: var(--radius-full); background: transparent; color: var(--color-primary); flex: none; padding: 0; }
+  .iconbtn.danger, .iconbtn.off { color: var(--color-danger); }
+  .iconbtn.off { color: var(--color-muted); }
+  .iconbtn svg, .textbtn svg, .sbtn svg, .tool svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+  .iconbtn svg.drag { fill: currentColor; stroke: none; }
+  .textbtn { height: 44px; padding: 0 10px; display: inline-flex; align-items: center; justify-content: center; gap: 4px; border: 0; border-radius: var(--radius-full); background: transparent; color: var(--color-primary); font: 600 var(--text-sm)/1 var(--font-sans); white-space: nowrap; }
+  .textbtn.danger { color: var(--color-danger); }
+  .textbtn:disabled { color: var(--color-muted); opacity: .5; }
+  .sbtn { flex: 1; min-width: 0; height: 44px; padding: 0 6px; display: inline-flex; align-items: center; justify-content: center; gap: 4px; border-radius: var(--radius-full); border: 1px solid color-mix(in oklch, var(--color-text) 18%, transparent); background: transparent; color: var(--color-text); font: 600 var(--text-sm)/1 var(--font-sans); white-space: nowrap; text-decoration: none; }
+  .sbtn:disabled { opacity: .4; }
+  .sbtn.danger { color: var(--color-danger); border-color: color-mix(in oklch, var(--color-danger) 50%, transparent); }
+  .sbtn svg { width: 18px; height: 18px; }
+  .acts { display: flex; gap: 8px; align-items: center; margin-top: 12px; }
+  .infield { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; }
+  .infield:first-child, .infield.first { margin-top: 0; }
+  .infield label { font-size: var(--text-xs); color: var(--color-muted); letter-spacing: .06em; }
+  .infield input, .infield textarea { width: 100%; box-sizing: border-box; min-height: 48px; padding: 12px 18px; border-radius: var(--radius-full); border: 1px solid var(--color-line-subtle); background: var(--color-bg); color: var(--color-text); font: 400 var(--text-md)/1.45 var(--font-sans); }
+  .infield textarea { border-radius: var(--radius-lg); resize: none; }
+  .infield input:focus, .infield textarea:focus { outline: none; border-color: var(--color-primary); }
+  .infield input::placeholder, .infield textarea::placeholder { color: var(--color-muted); }
+  .infield .note { font-size: var(--text-xs); color: var(--color-muted); }
+  .infield .note.gold { color: var(--color-primary); }
+  .dd { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 48px; padding: 0 18px; border-radius: var(--radius-full); border: 1px solid var(--color-line-subtle); background: var(--color-bg); font-size: var(--text-md); }
+  .dd .chev { width: 18px; height: 18px; fill: none; stroke: var(--color-muted); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+  .dd .ph { color: var(--color-muted); }
+  .switchrow { display: flex; align-items: center; justify-content: space-between; gap: 14px; min-height: 56px; }
+  .switchrow .txt b { display: block; font-weight: 500; font-size: var(--text-md); }
+  .switchrow .txt small { display: block; color: var(--color-muted); font-size: var(--text-xs); margin-top: 3px; line-height: 1.5; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .meta { font-size: var(--text-xs); color: var(--color-muted); line-height: 1.7; }
+  .row .txt small.err { color: var(--color-danger); }
+  .mask, .dialog { display: none; }
+  .mask { position: fixed; inset: 0; z-index: 30; background: color-mix(in oklch, var(--color-bg) 72%, transparent); }
+  .dialog { position: fixed; z-index: 31; left: 24px; right: 24px; top: 50%; transform: translateY(-50%); max-width: 360px; margin: 0 auto; padding: 22px 20px 14px; background: var(--color-surface); border: 1px solid var(--color-line-subtle); border-radius: var(--radius-xl); box-shadow: var(--shadow-lg), var(--highlight); }
+  .dialog h3 { margin: 0; font: 500 var(--text-lg)/1.3 var(--font-display); letter-spacing: .04em; }
+  .dialog p { margin: 8px 0 0; font-size: var(--text-sm); color: var(--color-muted); line-height: 1.6; }
+  .dialog .dacts { display: flex; justify-content: flex-end; gap: 4px; margin-top: 10px; }
+  .dialog .dacts .textbtn { color: var(--color-text); }
+  .dialog .dacts .textbtn.danger { color: var(--color-danger); }
+  .dialog .dacts .textbtn.gold { color: var(--color-primary); }
+  .fab { position: fixed; right: 20px; bottom: 104px; z-index: 10; height: 48px; padding: 0 18px 0 14px; display: inline-flex; align-items: center; gap: 6px; border: 0; border-radius: var(--radius-full); background: var(--color-primary); color: var(--color-primary-ink); font: 600 var(--text-sm)/1 var(--font-sans); box-shadow: var(--shadow-lg), var(--glow); text-decoration: none; }
+  .fab svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+</style>
+</head>
+<body>
+<div class="statusbar"><span>23:18</span><span class="icons">
+  <svg viewBox="0 0 24 24"><path d="M3 17h3v4H3zM8 13h3v8H8zM13 9h3v12h-3zM18 5h3v16h-3z"/></svg>
+  <svg viewBox="0 0 24 24"><path d="M2 9a15 15 0 0 1 20 0l-2 2.4A12 12 0 0 0 4 11.4zM6 13.5a9 9 0 0 1 12 0L16 16a6 6 0 0 0-8 0zM9.5 17.2a4 4 0 0 1 5 0L12 20z"/></svg>
+  <svg viewBox="0 0 24 24"><rect x="2" y="7" width="18" height="10" rx="3"/><rect x="20" y="10" width="2" height="4" rx="1"/></svg>
+</span></div>
+<div class="topwrap">
+  <header class="topbar"><a class="back" href="#" aria-label="返回"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></a><h1>AI 创作室</h1><div class="acts"><button class="act">AI 设置</button></div></header>
+</div>
+<main class="page">
+  <section class="card">
+    <div class="head"><h2>生成内容</h2><span class="sub">今日 2,340 tokens</span></div>
+    <div class="chips wrap"><span class="chip active">自定义</span><span class="chip">换个主题</span><span class="chip">今日全新</span><span class="chip">轻量焕新</span></div>
+    <div class="dd col"><span>栏目：诗词</span><svg class="chev" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></div>
+    <div class="infield"><label>主题（如：葫芦的寓意）</label><input type="text" value="葫芦的寓意"></div>
+    <div class="infield"><label>目标 / 想表达什么（可选）</label><input type="text" value="讲清福禄谐音，带出温暖祝福"></div>
+    <div class="infield"><label>风格（如：聊天感、温暖）</label><input type="text" value="聊天感、温暖"></div>
+    <div class="infield half"><label>条数</label><input type="text" value="3"></div>
+    <div class="switchrow"><div class="txt"><b>生成后自动审核入库</b></div><span class="switch on"></span></div>
+    <button class="btn btn-primary btn-block gen">开始生成</button>
+    <button class="btn btn-primary btn-block genning" disabled>生成中…</button>
+  </section>
+
+  <section class="card">
+    <div class="head"><h2>解读式改写</h2><span class="sub">用上方栏目与风格</span></div>
+    <p class="lead">把栏目里还没解读过的素材逐条写成解读式播讲稿（开场拉人、联系生活、关键句嵌入、情感与断句标注）；产物为新素材，审核后进素材池，原作保留。</p>
+    <div class="chips wrap"><span class="chip active">生活感悟</span><span class="chip">意境漫步</span><span class="chip">轻松拆解</span><span class="chip">深情治愈</span></div>
+    <div class="two grow"><div class="infield first"><label>改写条数</label><input type="text" value="5"></div><button class="btn btn-primary rewrite">开始改写</button></div>
+  </section>
+
+  <section class="card">
+    <div class="head"><h2>生成方案</h2><span class="sub">用上方主题 / 目标编排栏目</span></div>
+    <button class="btn btn-primary btn-block">生成方案草案</button>
+    <div class="draft">
+      <h3>「葫芦夜话」</h3>
+      <p class="lead">以葫芦寓意串联诗词、工艺与感悟，适合睡前慢听。</p>
+      <div class="rows inner">
+        <div class="row slim"><div class="txt"><b>1. 诗词</b><small>2 条 · 间隔 2 秒</small></div></div>
+        <div class="row slim"><div class="txt"><b>2. 手作知识</b><small>3 条 · 间隔 1 秒</small></div></div>
+        <div class="row slim"><div class="txt"><b>3. 生活感悟</b><small>2 条 · 间隔 2 秒</small></div></div>
+      </div>
+      <div class="acts"><button class="sbtn">保存到方案库</button><button class="sbtn">丢弃</button></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="head"><h2>风格扩展 · AI 建议新栏目</h2></div>
+    <p class="lead">参考已有栏目与主题，建议 3 个新栏目；确认后加入，不自动生成内容</p>
+    <button class="btn btn-primary btn-block">建议新栏目</button>
+    <div class="sug"><b>葫芦夜话 <i>· 生活感悟</i></b><p>以一只葫芦为引，聊一段生活感悟，收在一句温暖寄语。</p><button class="textbtn">加入栏目</button></div>
+    <div class="sug"><b>灯下小史 <i>· 冷知识趣谈</i></b><p>讲葫芦在民间器物里的冷知识，短、轻、带点意外。</p><button class="textbtn">加入栏目</button></div>
+    <div class="sug"><b>慢手作 <i>· 手作人视角</i></b><p>第一人称讲一道工序的手感与耐心，语速偏慢。</p><button class="textbtn">加入栏目</button></div>
+  </section>
+
+  <section class="card">
+    <div class="head"><h2>作品故事 / 取名</h2></div>
+    <div class="infield first"><label>作品特点（材质、工序、寓意…一两句）</label><textarea rows="2">素皮葫芦，手工去皮晾晒七天，取「福禄」寓意</textarea></div>
+    <button class="btn btn-primary btn-block">生成名字与故事</button>
+    <div class="draft">
+      <h3>「福禄˙七日晴」寓意</h3>
+      <p class="story">去皮七日，日日翻晒，皮色由青转金，像把一周的晴天都收进了葫芦里。挂在檐下，风过时轻响，是福气，也是禄运。</p>
+      <div class="acts"><button class="sbtn">存为「福禄˙七日晴」</button></div>
+    </div>
+  </section>
+
+  <div class="section"><div class="label">生成任务</div></div>
+  <section class="card rows">
+    <div class="row job"><div class="txt"><b>解读式改写 · 生成中 · 2/5 条</b><small><span>诗词 / 生活感悟</span><span class="time">12-19 11:02</span></small></div><button class="textbtn danger">取消</button></div>
+    <div class="row job"><div class="txt"><b>自定义 · 文本就绪 · 3/3 条</b><small><span>诗词 / 葫芦的寓意 / 讲清福禄谐音</span><span class="time">12-19 10:42</span></small></div></div>
+    <div class="row job"><div class="txt"><b>今日全新 · 失败 · 0/3 条</b><small><span>手作知识 · AI 服务超时</span><span class="time">12-19 09:15</span></small></div><button class="textbtn">重试</button></div>
+  </section>
+
+  <div class="section"><div class="label">待审核（3）<span class="more">全选 · 清空</span></div></div>
+  <section class="card rows">
+    <div class="row unrev"><span class="cb on"><svg viewBox="0 0 24 24"><path d="M5 12l4 4L19 6"/></svg></span><div class="txt"><b>葫芦谐音里的福气</b><small>诗词 · 文本 64 字</small></div><button class="iconbtn" aria-label="试听"><svg viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z"/></svg></button></div>
+    <div class="row unrev"><span class="cb on"><svg viewBox="0 0 24 24"><path d="M5 12l4 4L19 6"/></svg></span><div class="txt"><b>一枚葫芦的七天</b><small>手作知识 · 文本 58 字</small></div><button class="iconbtn" aria-label="试听"><svg viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z"/></svg></button></div>
+    <div class="row unrev"><span class="cb"></span><div class="txt"><b>檐下风响</b><small>诗词 · 文本 71 字</small></div><button class="iconbtn" aria-label="试听"><svg viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z"/></svg></button></div>
+  </section>
+  <div class="btn-row"><button class="btn btn-primary">入库 (2)</button><button class="btn btn-ghost danger">拒绝</button></div>
+
+  <div class="section"><div class="label">最近调用</div></div>
+  <section class="card rows">
+    <div class="row call"><div class="txt"><b>12-19 11:02  解读式改写  deepseek-chat</b><small>✓ 1,208 tok · 3,420 ms</small></div></div>
+    <div class="row call"><div class="txt"><b>12-19 10:42  自定义栏目  deepseek-chat</b><small>✓ 2,960 tok · 6,180 ms</small></div></div>
+    <div class="row call"><div class="txt"><b>12-19 09:15  今日全新  deepseek-chat</b><small class="err">✗ 0 tok · 12,000 ms</small></div></div>
+  </section>
+</main>
+</body>
+</html>

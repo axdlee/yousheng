@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="dsh-design" content="app 390x844"><title>浮窗 · 有声小筑</title>
+<link rel="stylesheet" href="tokens.css"><link rel="stylesheet" href="app.css">
+<style>
+body{background:#0E0E10;margin:0}
+.stage{position:relative;width:390px;height:844px;background:linear-gradient(180deg,#141416,#0E0E10);overflow:hidden;font-family:-apple-system,"PingFang SC",sans-serif}
+.hint{position:absolute;left:20px;top:24px;color:#A19C93;font-size:13px;letter-spacing:.14em}
+/* 浮球 */
+.ball{position:absolute;right:8px;top:180px;width:56px;height:56px;border-radius:50%;background:radial-gradient(circle at 50% 40%,#E8B86B,#C9A86A 70%);box-shadow:0 0 0 6px rgba(201,168,106,.14),0 8px 24px rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center}
+.ball svg{width:26px;height:26px;stroke:#17140E;stroke-width:1.9;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.ball.idle{background:#242428;box-shadow:0 0 0 1px rgba(255,255,255,.18),0 8px 24px rgba(0,0,0,.5)}
+.ball.idle svg{stroke:#C9A86A}
+.ball.rec{background:#D9635B;box-shadow:0 0 0 6px rgba(217,99,91,.18),0 8px 24px rgba(0,0,0,.5)}
+.ball.rec svg{stroke:#17140E}
+/* 面板 */
+.panel{position:absolute;left:12px;top:260px;width:366px;box-sizing:border-box;padding:16px;background:#19191C;border:1px solid rgba(255,255,255,.18);border-radius:20px;box-shadow:0 24px 48px rgba(0,0,0,.6);display:flex;flex-direction:column;gap:12px}
+.head{display:flex;align-items:flex-start;gap:10px}
+.head .t{flex:1;font-family:"Noto Serif SC","Songti SC",serif;font-size:16px;line-height:22px;color:#F2EFE9}
+.head .s{font-size:12px;line-height:18px;color:#A19C93;margin-top:4px}
+.pillx{font-size:11px;font-weight:600;letter-spacing:.08em;padding:3px 8px;border-radius:12px;background:rgba(201,168,106,.14);color:#C9A86A;white-space:nowrap;margin-top:1px}
+.x{width:32px;height:32px;border-radius:50%;display:flex;align-items:center;justify-content:center;margin:-4px -6px 0 0}
+.x svg{width:16px;height:16px;stroke:#A19C93;stroke-width:1.8;fill:none;stroke-linecap:round}
+.row{display:flex;gap:8px}
+.transport{width:56px;height:56px;border-radius:50%;background:linear-gradient(180deg,#E8B86B,#C9A86A);display:flex;align-items:center;justify-content:center;box-shadow:0 0 0 6px rgba(201,168,106,.12);flex:none}
+.transport svg{width:24px;height:24px;fill:#17140E}
+.btn{flex:1;height:44px;border-radius:22px;background:#242428;border:1px solid rgba(255,255,255,.18);display:flex;align-items:center;justify-content:center;gap:6px;color:#F2EFE9;font-size:13px;font-weight:500}
+.btn svg{width:18px;height:18px;stroke:#C9A86A;stroke-width:1.8;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.btn.fill{stroke:#C9A86A}
+.btn.sm{height:40px;font-size:12px;gap:5px}
+.btn.sm svg{width:16px;height:16px}
+.ptt{height:48px;border-radius:24px;background:rgba(201,168,106,.14);border:1px solid #C9A86A;color:#C9A86A;font-size:14px;font-weight:600;display:flex;align-items:center;justify-content:center;gap:8px}
+.ptt svg{width:20px;height:20px;stroke:#C9A86A;stroke-width:1.8;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.ptt.rec{background:rgba(217,99,91,.22);border-color:#D9635B;color:#F2EFE9}
+.ptt.rec svg{stroke:#F2EFE9}
+.msg{font-size:12px;line-height:18px;color:#C9A86A;min-height:18px}
+</style></head><body>
+<div class="stage">
+<div class="hint">浮窗 · 直播时可拖到直播 App 上层</div>
+<div class="ball"><svg viewBox="0 0 24 24"><path d="M9 4h6l-1 3h-4z"/><path d="M8 7h8v2a4 4 0 0 1-8 0z"/><path d="M12 13v3"/><path d="M9 20h6"/><path d="M12 16c-1.5 1-1.5 2.5 0 4 1.5-1.5 1.5-3 0-4z"/></svg></div>
+<div class="ball idle" style="right:76px"><svg viewBox="0 0 24 24"><path d="M9 4h6l-1 3h-4z"/><path d="M8 7h8v2a4 4 0 0 1-8 0z"/><path d="M12 13v3"/><path d="M9 20h6"/><path d="M12 16c-1.5 1-1.5 2.5 0 4 1.5-1.5 1.5-3 0-4z"/></svg></div>
+<div class="panel">
+  <div class="head">
+    <div style="flex:1"><div class="t">竹里馆 · 王维</div><div class="s">静享手作 · 第 3 / 4 段 · 诗词解读</div></div>
+    <div class="pillx">直播中</div>
+    <div class="x"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></div>
+  </div>
+  <div class="row">
+    <div class="transport"><svg viewBox="0 0 24 24"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/></svg></div>
+    <div class="btn"><svg viewBox="0 0 24 24"><path d="M6 6l8.5 6L6 18z" fill="#C9A86A" stroke="none"/><path d="M17 6v12"/></svg>下一条</div>
+    <div class="btn"><svg viewBox="0 0 24 24"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3z"/><path d="M19 11a7 7 0 0 1-14 0"/><path d="M12 18v3"/></svg>我要说</div>
+  </div>
+  <div class="row">
+    <div class="btn sm"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18c1.5 0 2-1 1.6-2.1-.4-1.2.3-2.4 1.8-2.4H17a4 4 0 0 0 4-4c0-5-4-9.5-9-9.5z"/><circle cx="7.5" cy="11" r="1.2" fill="#C9A86A" stroke="none"/><circle cx="10" cy="7.5" r="1.2" fill="#C9A86A" stroke="none"/><circle cx="14.5" cy="7" r="1.2" fill="#C9A86A" stroke="none"/></svg>风格</div>
+    <div class="btn sm"><svg viewBox="0 0 24 24"><path d="M9 18V6l10-2v11"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="15" r="2.5"/></svg>纯音乐</div>
+    <div class="btn sm"><svg viewBox="0 0 24 24"><path d="M4 10v4h3.5l4.5 3.5v-11L7.5 10z" fill="#C9A86A" stroke="none"/><path d="M15.5 9a4 4 0 0 1 0 6"/><path d="M18 6.5a7.5 7.5 0 0 1 0 11"/></svg>音乐</div>
+    <div class="btn sm"><svg viewBox="0 0 24 24"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z" fill="#C9A86A" stroke="none"/><path d="M18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z" fill="#C9A86A" stroke="none"/></svg>焕新</div>
+  </div>
+  <div class="ptt"><svg viewBox="0 0 24 24"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3z"/><path d="M19 11a7 7 0 0 1-14 0"/><path d="M12 18v3"/></svg>按住说话 · 上滑取消</div>
+  <div class="msg">已切换音色「小雅」，下一条生效</div>
+</div>
+</div></body></html>

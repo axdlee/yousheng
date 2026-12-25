@@ -34,10 +34,11 @@ models/
 *.log
 .ptc-repl-*.js
 /.dsh-browser/
-/design/
+# 测试报告 Markdown 与设计稿源文件（HTML / CSS / 素材）入库；只忽略证据大图与网页预览截图
+/design/preview/
 /docs/archive/
 /docs/design/
-/docs/testing/
+/docs/testing/evidence/
 /tmp/
 
 **.pyc

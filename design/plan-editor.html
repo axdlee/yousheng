@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark" data-state="default">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="dsh-design" content="app 390x844">
+<meta name="dsh-states" content="default:编排页, ai:AI 重排展开, advanced:展开高级, segment:编辑这一段, discard:放弃修改">
+<title>方案编排 · 有声小筑</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<style>
+  /* 方案编排：顶栏撤销/保存，四张栏目卡（拖动手柄 + 四个操作），高级折叠，编辑栏目对话框 */
+  .topbar .back { min-width: 44px; min-height: 44px; display: grid; place-items: center; }
+  .topbar .spacer { width: 44px; }
+  .topwrap { padding: 10px 20px 0; max-width: 560px; margin: 0 auto; width: 100%; }
+  .card h2 { font-family: var(--font-sans); font-size: var(--text-md); font-weight: 500; letter-spacing: 0; }
+  .advhead { width: 100%; min-height: 48px; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 0; border: 0; background: transparent; color: var(--color-text); font: 400 var(--text-md)/1.3 var(--font-sans); text-align: left; }
+  .advhead .chev { width: 18px; height: 18px; fill: none; stroke: var(--color-muted); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; transition: transform var(--dur) var(--ease); }
+  .advbody { display: none; margin-top: 4px; }
+  html[data-state="advanced"] .advbody { display: block; }
+  html[data-state="advanced"] .advhead .chev { transform: rotate(180deg); }
+  .advrow { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: var(--text-sm); }
+  .advrow .textbtn { margin-right: -10px; }
+  .section > .label { display: flex; align-items: center; }
+  .label small { margin-left: auto; color: var(--color-muted); letter-spacing: 0; }
+  .seg { padding: 10px 10px 8px 14px; }
+  .seghead { display: flex; align-items: flex-start; gap: 6px; }
+  .seg .handle { width: 44px; height: 44px; display: grid; place-items: center; color: var(--color-muted); flex: none; margin-top: -10px; }
+  .seg .handle svg { width: 22px; height: 22px; }
+  .seg .txt { flex: 1; min-width: 0; padding-top: 2px; }
+  .seg .txt b { display: block; font-weight: 500; font-size: var(--text-md); line-height: 1.4; }
+  .seg .txt small { display: block; color: var(--color-muted); font-size: var(--text-xs); margin-top: 4px; line-height: 1.6; }
+  .seg .tools { display: flex; justify-content: flex-end; margin: 6px -10px -8px 0; padding-top: 4px; border-top: 1px solid var(--color-line-subtle); }
+  .dialog.seg { top: 64px; bottom: 64px; transform: none; padding: 20px 20px 10px; }
+  .dialog.seg .dscroll { display: flex; flex-direction: column; gap: 10px; margin: 12px -20px 0; padding: 0 20px; overflow: auto; }
+  .dialog.seg .infield { margin-top: 0; }
+  .dialog.seg .in { display: grid; }
+  .unitrow { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .unitrow .chips { flex: 1; }
+  .unitrow .unit { font-size: var(--text-md); color: var(--color-text); white-space: nowrap; }
+  .dialog .lead { margin: 0; }
+  .textbtn.wide { justify-content: flex-start; align-items: center; white-space: normal; height: auto; min-height: 44px; padding: 4px 0; text-align: left; line-height: 1.4; }
+  html[data-state="segment"] .mask, html[data-state="discard"] .mask { display: block; }
+  html[data-state="segment"] .dialog.seg { display: flex; flex-direction: column; }
+  /* v0.4.4：「一句话重排」默认折叠成一行，展开后在基本信息卡顶部输入；语速上限 1.4×（与播放器变速一致） */
+  .airow { display: flex; align-items: center; gap: 12px; padding: 12px 14px; text-decoration: none; color: var(--color-text); }
+  .airow .ico { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; background: rgba(201,168,106,.12); color: var(--color-primary); flex: none; }
+  .airow .ico svg, .airow .chev { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .airow .txt { flex: 1; min-width: 0; }
+  .airow .txt b { display: block; font: 500 var(--text-md)/1.3 var(--font-sans); }
+  .airow .txt small { display: block; margin-top: 2px; font-size: var(--text-sm); color: var(--color-muted); }
+  .aibox { display: none; padding-bottom: 12px; margin-bottom: 12px; border-bottom: 1px solid var(--color-line-subtle); }
+  .aibox .aihead { display: flex; align-items: center; justify-content: space-between; }
+  .aibox h2 { margin: 0; }
+  html[data-state="ai"] .aibox { display: block; }
+  html[data-state="ai"] .airowcard { display: none; }
+  html[data-state="discard"] .dialog.discard { display: block; }
+  /* 二级页通用：顶栏 20px 标题、文字/图标按钮、表单字段、开关行、对话框、FAB */
+  .topbar h1 { font-size: var(--text-lg); letter-spacing: .06em; }
+  .topbar .acts { display: flex; align-items: center; }
+  .topbar .act { height: 44px; min-width: 44px; padding: 0 8px; display: inline-flex; align-items: center; justify-content: center; gap: 4px; border: 0; border-radius: var(--radius-full); background: transparent; color: var(--color-primary); font: 600 var(--text-sm)/1 var(--font-sans); white-space: nowrap; }
+  .topbar .act svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .lead { margin: 0; font-size: var(--text-sm); color: var(--color-muted); line-height: 1.6; }
+  .lead.error, .err { color: var(--color-danger); }
+  .card .head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .card h2 { margin: 0; }
+  .card .sub { font-size: var(--text-xs); color: var(--color-muted); }
+  .chips.wrap { flex-wrap: wrap; overflow: visible; margin: 0; padding: 0; gap: 8px; }
+  .chips.wrap + .chips.wrap { margin-top: 8px; }
+  .iconbtn { width: 44px; height: 44px; display: grid; place-items: center; border: 0; border-radius: var(--radius-full); background: transparent; color: var(--color-primary); flex: none; padding: 0; }
+  .iconbtn.danger, .iconbtn.off { color: var(--color-danger); }
+  .iconbtn.off { color: var(--color-muted); }
+  .iconbtn svg, .textbtn svg, .sbtn svg, .tool svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+  .iconbtn svg.drag { fill: currentColor; stroke: none; }
+  .textbtn { height: 44px; padding: 0 10px; display: inline-flex; align-items: center; justify-content: center; gap: 4px; border: 0; border-radius: var(--radius-full); background: transparent; color: var(--color-primary); font: 600 var(--text-sm)/1 var(--font-sans); white-space: nowrap; }
+  .textbtn.danger { color: var(--color-danger); }
+  .textbtn:disabled { color: var(--color-muted); opacity: .5; }
+  .sbtn { flex: 1; min-width: 0; height: 44px; padding: 0 6px; display: inline-flex; align-items: center; justify-content: center; gap: 4px; border-radius: var(--radius-full); border: 1px solid color-mix(in oklch, var(--color-text) 18%, transparent); background: transparent; color: var(--color-text); font: 600 var(--text-sm)/1 var(--font-sans); white-space: nowrap; text-decoration: none; }
+  .sbtn:disabled { opacity: .4; }
+  .sbtn.danger { color: var(--color-danger); border-color: color-mix(in oklch, var(--color-danger) 50%, transparent); }
+  .sbtn svg { width: 18px; height: 18px; }
+  .acts { display: flex; gap: 8px; align-items: center; margin-top: 12px; }
+  .infield { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; }
+  .infield:first-child, .infield.first { margin-top: 0; }
+  .infield label { font-size: var(--text-xs); color: var(--color-muted); letter-spacing: .06em; }
+  .infield input, .infield textarea { width: 100%; box-sizing: border-box; min-height: 48px; padding: 12px 18px; border-radius: var(--radius-full); border: 1px solid var(--color-line-subtle); background: var(--color-bg); color: var(--color-text); font: 400 var(--text-md)/1.45 var(--font-sans); }
+  .infield textarea { border-radius: var(--radius-lg); resize: none; }
+  .infield input:focus, .infield textarea:focus { outline: none; border-color: var(--color-primary); }
+  .infield input::placeholder, .infield textarea::placeholder { color: var(--color-muted); }
+  .infield .note { font-size: var(--text-xs); color: var(--color-muted); }
+  .infield .note.gold { color: var(--color-primary); }
+  .dd { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 48px; padding: 0 18px; border-radius: var(--radius-full); border: 1px solid var(--color-line-subtle); background: var(--color-bg); font-size: var(--text-md); }
+  .dd .chev { width: 18px; height: 18px; fill: none; stroke: var(--color-muted); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+  .dd .ph { color: var(--color-muted); }
+  .switchrow { display: flex; align-items: center; justify-content: space-between; gap: 14px; min-height: 56px; }
+  .switchrow .txt b { display: block; font-weight: 500; font-size: var(--text-md); }
+  .switchrow .txt small { display: block; color: var(--color-muted); font-size: var(--text-xs); margin-top: 3px; line-height: 1.5; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .meta { font-size: var(--text-xs); color: var(--color-muted); line-height: 1.7; }
+  .row .txt small.err { color: var(--color-danger); }
+  .mask, .dialog { display: none; }
+  .mask { position: fixed; inset: 0; z-index: 30; background: color-mix(in oklch, var(--color-bg) 72%, transparent); }
+  .dialog { position: fixed; z-index: 31; left: 24px; right: 24px; top: 50%; transform: translateY(-50%); max-width: 360px; margin: 0 auto; padding: 22px 20px 14px; background: var(--color-surface); border: 1px solid var(--color-line-subtle); border-radius: var(--radius-xl); box-shadow: var(--shadow-lg), var(--highlight); }
+  .dialog h3 { margin: 0; font: 500 var(--text-lg)/1.3 var(--font-display); letter-spacing: .04em; }
+  .dialog p { margin: 8px 0 0; font-size: var(--text-sm); color: var(--color-muted); line-height: 1.6; }
+  .dialog .dacts { display: flex; justify-content: flex-end; gap: 4px; margin-top: 10px; }
+  .dialog .dacts .textbtn { color: var(--color-text); }
+  .dialog .dacts .textbtn.danger { color: var(--color-danger); }
+  .dialog .dacts .textbtn.gold { color: var(--color-primary); }
+  .fab { position: fixed; right: 20px; bottom: 104px; z-index: 10; height: 48px; padding: 0 18px 0 14px; display: inline-flex; align-items: center; gap: 6px; border: 0; border-radius: var(--radius-full); background: var(--color-primary); color: var(--color-primary-ink); font: 600 var(--text-sm)/1 var(--font-sans); box-shadow: var(--shadow-lg), var(--glow); text-decoration: none; }
+  .fab svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+</style>
+</head>
+<body>
+<div class="statusbar"><span>23:18</span><span class="icons">
+  <svg viewBox="0 0 24 24"><path d="M3 17h3v4H3zM8 13h3v8H8zM13 9h3v12h-3zM18 5h3v16h-3z"/></svg>
+  <svg viewBox="0 0 24 24"><path d="M2 9a15 15 0 0 1 20 0l-2 2.4A12 12 0 0 0 4 11.4zM6 13.5a9 9 0 0 1 12 0L16 16a6 6 0 0 0-8 0zM9.5 17.2a4 4 0 0 1 5 0L12 20z"/></svg>
+  <svg viewBox="0 0 24 24"><rect x="2" y="7" width="18" height="10" rx="3"/><rect x="20" y="10" width="2" height="4" rx="1"/></svg>
+</span></div>
+<div class="topwrap">
+  <header class="topbar"><a class="back" href="#" aria-label="返回"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></a><h1>静享手作</h1><div class="acts"><button class="act" aria-label="撤销到上一版"><svg viewBox="0 0 24 24"><path d="M8 5L4 9l4 4"/><path d="M4 9h10a5 5 0 0 1 0 10h-3"/></svg></button><button class="act">保存</button></div></header>
+</div>
+<main class="page">
+  <section class="card airowcard"><a class="airow" href="#" data-go="ai"><span class="ico"><svg viewBox="0 0 24 24"><path d="M12 3l1.8 4.6L18 9.4l-4.2 1.8L12 16l-1.8-4.8L6 9.4l4.2-1.8z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></svg></span><div class="txt"><b>一句话重排这份方案</b><small>说一句想怎么调，AI 用现有栏目重排段落</small></div><svg class="chev" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></a></section>
+  <section class="card">
+    <div class="aibox">
+      <div class="aihead"><h2>一句话重排这份方案</h2><button class="textbtn gold">收起</button></div>
+      <div class="infield"><label>比如：晚上 40 分钟，轻松一点，少讲知识多讲故事</label><input type="text" value=""></div>
+      <button class="btn btn-ghost">AI 重排</button>
+    </div>
+    <div class="infield first"><label>方案名称</label><input type="text" value="静享手作"></div>
+    <div class="infield"><label>一句话描述（可选）</label><input type="text" value="古诗、手作知识、音乐留白、感悟，语速偏慢"></div>
+  </section>
+  <section class="card">
+    <h2>语速 0.95×</h2>
+    <div class="slider"><span class="k">0.7×</span><div class="track" style="--p:42%"></div><span class="v">1.4×</span></div>
+    <div class="infield"><label>默认音色（可选）</label><div class="dd"><span class="ph">（不指定）</span><svg class="chev" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></div></div>
+  </section>
+  <section class="card adv">
+    <button class="advhead"><span>高级（默认 AI 比例 / 新鲜度）</span><svg class="chev" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>
+    <div class="advbody">
+      <div class="advrow"><span>AI 比例：跟随全局默认</span><button class="textbtn">恢复默认</button></div>
+      <div class="slider"><span class="k">0%</span><div class="track" style="--p:60%"></div><span class="v">100%</span></div>
+      <div class="advrow"><span>新鲜度：跟随全局默认</span><button class="textbtn">恢复默认</button></div>
+      <div class="slider"><span class="k">0%</span><div class="track" style="--p:70%"></div><span class="v">100%</span></div>
+    </div>
+  </section>
+  <section class="section">
+    <div class="label">栏目顺序<small>长按手柄拖动排序</small></div>
+    <article class="card seg">
+      <div class="seghead"><span class="handle" aria-label="拖动排序"><svg viewBox="0 0 24 24" class="drag"><circle cx="9" cy="7" r="1.3"/><circle cx="9" cy="12" r="1.3"/><circle cx="9" cy="17" r="1.3"/><circle cx="15" cy="7" r="1.3"/><circle cx="15" cy="12" r="1.3"/><circle cx="15" cy="17" r="1.3"/></svg></span><div class="txt"><b>1. 诗词 ×2</b><small>智能 · 间隔 1 秒 · 标签 古风 · AI 60% · 新鲜 70% · 21:00–23:00</small></div></div>
+      <div class="tools"><button class="iconbtn" aria-label="试听这一段"><svg viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z"/></svg></button><button class="iconbtn" aria-label="编辑这一段"><svg viewBox="0 0 24 24"><path d="M4 20h4l10-10-4-4L4 16z"/><path d="M13 7l4 4"/></svg></button><button class="iconbtn" aria-label="复制这一段"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg></button><button class="iconbtn danger" aria-label="删除这一段"><svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg></button></div>
+    </article>
+    <article class="card seg">
+      <div class="seghead"><span class="handle" aria-label="拖动排序"><svg viewBox="0 0 24 24" class="drag"><circle cx="9" cy="7" r="1.3"/><circle cx="9" cy="12" r="1.3"/><circle cx="9" cy="17" r="1.3"/><circle cx="15" cy="7" r="1.3"/><circle cx="15" cy="12" r="1.3"/><circle cx="15" cy="17" r="1.3"/></svg></span><div class="txt"><b>2. 手作知识 ×2</b><small>智能 · 间隔 2 秒 · 音乐 古风</small></div></div>
+      <div class="tools"><button class="iconbtn" aria-label="试听这一段"><svg viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z"/></svg></button><button class="iconbtn" aria-label="编辑这一段"><svg viewBox="0 0 24 24"><path d="M4 20h4l10-10-4-4L4 16z"/><path d="M13 7l4 4"/></svg></button><button class="iconbtn" aria-label="复制这一段"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg></button><button class="iconbtn danger" aria-label="删除这一段"><svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg></button></div>
+    </article>
+    <article class="card seg">
+      <div class="seghead"><span class="handle" aria-label="拖动排序"><svg viewBox="0 0 24 24" class="drag"><circle cx="9" cy="7" r="1.3"/><circle cx="9" cy="12" r="1.3"/><circle cx="9" cy="17" r="1.3"/><circle cx="15" cy="7" r="1.3"/><circle cx="15" cy="12" r="1.3"/><circle cx="15" cy="17" r="1.3"/></svg></span><div class="txt"><b>3. 音乐 4 分钟</b><small>背景音乐</small></div></div>
+      <div class="tools"><button class="iconbtn" aria-label="编辑这一段"><svg viewBox="0 0 24 24"><path d="M4 20h4l10-10-4-4L4 16z"/><path d="M13 7l4 4"/></svg></button><button class="iconbtn" aria-label="复制这一段"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg></button><button class="iconbtn danger" aria-label="删除这一段"><svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg></button></div>
+    </article>
+    <article class="card seg">
+      <div class="seghead"><span class="handle" aria-label="拖动排序"><svg viewBox="0 0 24 24" class="drag"><circle cx="9" cy="7" r="1.3"/><circle cx="9" cy="12" r="1.3"/><circle cx="9" cy="17" r="1.3"/><circle cx="15" cy="7" r="1.3"/><circle cx="15" cy="12" r="1.3"/><circle cx="15" cy="17" r="1.3"/></svg></span><div class="txt"><b>4. 生活感悟 ×2</b><small>顺序循环 · 间隔 2 秒</small></div></div>
+      <div class="tools"><button class="iconbtn" aria-label="试听这一段"><svg viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z"/></svg></button><button class="iconbtn" aria-label="编辑这一段"><svg viewBox="0 0 24 24"><path d="M4 20h4l10-10-4-4L4 16z"/><path d="M13 7l4 4"/></svg></button><button class="iconbtn" aria-label="复制这一段"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg></button><button class="iconbtn danger" aria-label="删除这一段"><svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg></button></div>
+    </article>
+    <div class="acts"><button class="sbtn"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>添加栏目</button><button class="sbtn">添加音乐 / 留白段</button></div>
+  </section>
+  <section class="section">
+    <div class="label">历史版本</div>
+    <div class="card rows">
+      <div class="row"><div class="txt"><b>版本 4 · 12-18 22:40</b><small>保存</small></div><button class="textbtn">撤销到这版</button></div>
+      <div class="row"><div class="txt"><b>版本 3 · 12-15 09:12</b><small>保存</small></div></div>
+      <div class="row"><div class="txt"><b>版本 2 · 12-10 21:30</b><small>撤销</small></div></div>
+      <div class="row"><div class="txt"><b>版本 1 · 12-08 20:05</b><small>新建</small></div></div>
+    </div>
+  </section>
+</main>
+<div class="mask"></div>
+<div class="dialog seg">
+  <h3>编辑这一段</h3>
+  <div class="dscroll">
+    <div class="chips wrap"><span class="chip active">播讲</span><span class="chip">音乐</span><span class="chip">留白</span></div>
+    <div class="infield"><label>栏目</label><div class="dd"><span>诗词</span><svg class="chev" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></div></div>
+    <div class="unitrow"><div class="chips wrap"><span class="chip active">按条数</span><span class="chip">按分钟</span></div><span class="unit">2 条</span></div>
+    <div class="slider"><span class="k">1</span><div class="track" style="--p:5%"></div><span class="v">20</span></div>
+    <div class="chips wrap"><span class="chip">顺序循环</span><span class="chip">随机</span><span class="chip active">智能（冷却+配额）</span></div>
+    <p class="lead">条间间隔 1 秒</p>
+    <div class="slider"><span class="k">0</span><div class="track" style="--p:7%"></div><span class="v">15</span></div>
+    <div class="infield"><label>音色提示（可选，如：温柔女声）</label><input type="text" placeholder="温柔女声"></div>
+    <div class="infield"><label>音乐提示（可选，如：古风）</label><input type="text" value="古风"></div>
+    <button class="textbtn wide">高级：标签 / AI 比例 / 新鲜度 / 时间段 / 必播与排除</button>
+  </div>
+  <div class="dacts"><button class="textbtn gold">确定</button><button class="textbtn">取消</button></div>
+</div>
+<div class="dialog discard">
+  <h3>放弃未保存的修改？</h3>
+  <div class="dacts"><button class="textbtn danger">放弃</button><button class="textbtn gold">继续编辑</button></div>
+</div>
+</body>
+</html>

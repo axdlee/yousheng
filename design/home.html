@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="dsh-design" content="app 390x844">
+<title>陪伴 · 有声小筑</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<style>
+  /* 首页大卡「小品」（2026-12-19 二稿）：按系统媒体卡片的骨架——左侧方形封面（灯），右侧状态/标题/信息；
+     控件一行居中，进度压成一条细线。去掉所有光晕与大面积插画 */
+  .hero { position: relative; padding: 16px 16px 18px; border-radius: var(--radius-lg); background: var(--color-surface); border: 1px solid var(--color-line-subtle); box-shadow: var(--shadow-sm), var(--highlight); }
+  .hero .head { display: grid; grid-template-columns: 96px 1fr; gap: 14px; align-items: stretch; }
+  .hero .art { width: 96px; height: 96px; border-radius: 12px; background: url(assets/hero-lantern.png) 78% 6%/170% auto no-repeat; border: 1px solid color-mix(in oklch, var(--color-primary) 35%, transparent); }
+  .hero .info { min-width: 0; display: flex; flex-direction: column; justify-content: center; gap: 6px; }
+  .hero .info .line { display: flex; align-items: center; gap: 8px; color: var(--color-muted); font-size: var(--text-xs); }
+  .hero h1 { margin: 0; font: 500 22px/1.35 var(--font-display); letter-spacing: .03em; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .hero .meta { color: var(--color-muted); font-size: var(--text-xs); display: flex; flex-wrap: wrap; gap: 4px 8px; }
+  .hero .meta i { width: 3px; height: 3px; border-radius: 50%; background: var(--color-muted); align-self: center; }
+  .hero .prog { margin-top: 16px; }
+  .hero .bar { position: relative; height: 3px; border-radius: 3px; background: oklch(100% 0 0 / .1); }
+  .hero .bar::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 22%; border-radius: 3px; background: var(--color-primary); }
+  .hero .bar::after { content: ""; position: absolute; left: 22%; top: -4px; width: 11px; height: 11px; border-radius: 50%; background: var(--color-primary); }
+  .hero .time { display: flex; justify-content: space-between; margin-top: 6px; font-size: var(--text-xs); color: var(--color-muted); font-variant-numeric: tabular-nums; }
+  .hero .ctrl { margin-top: 12px; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; }
+  .hero .ctrl .side { justify-self: center; }
+  .ghost { width: 46px; height: 46px; border-radius: 50%; display: grid; place-items: center; background: transparent; border: 1px solid oklch(100% 0 0 / .1); color: var(--color-text); }
+  .ghost svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .ghost:first-child svg path:first-child { fill: currentColor; stroke: none; }
+  .lamp { justify-self: center; width: 68px; height: 68px; border-radius: 50%; display: grid; place-items: center; background: var(--color-primary); color: var(--color-primary-ink); box-shadow: inset 0 1px 0 oklch(100% 0 0 / .35), inset 0 -2px 3px oklch(0% 0 0 / .25); }
+  .lamp svg { width: 26px; height: 26px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; }
+  .lamp.paused { background: var(--color-surface-2); color: var(--color-primary); border: 1px solid color-mix(in oklch, var(--color-primary) 40%, transparent); }
+  .hint { position: relative; margin-top: 12px; font-size: var(--text-xs); color: var(--color-accent); text-align: center; }
+
+  .vol .slider { grid-template-columns: 28px 1fr 44px; }
+  .vol .slider .k { display: grid; place-items: center; }
+  .vol .slider .k svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+  .content .head { display: flex; align-items: center; gap: 12px; }
+  .content .head .txt { flex: 1; }
+  .content .head b { font-weight: 500; }
+  .content .head small { display: block; color: var(--color-muted); font-size: var(--text-xs); margin-top: 2px; }
+  .content .meta { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--color-line-subtle); color: var(--color-muted); font-size: var(--text-xs); display: flex; gap: 12px; font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+<div class="statusbar"><span>23:18</span><span class="icons">
+  <svg viewBox="0 0 24 24"><path d="M3 17h3v4H3zM8 13h3v8H8zM13 9h3v12h-3zM18 5h3v16h-3z"/></svg>
+  <svg viewBox="0 0 24 24"><path d="M2 9a15 15 0 0 1 20 0l-2 2.4A12 12 0 0 0 4 11.4zM6 13.5a9 9 0 0 1 12 0L16 16a6 6 0 0 0-8 0zM9.5 17.2a4 4 0 0 1 5 0L12 20z"/></svg>
+  <svg viewBox="0 0 24 24"><rect x="2" y="7" width="18" height="10" rx="3"/><rect x="20" y="10" width="2" height="4" rx="1"/></svg>
+</span></div>
+
+<main class="page">
+  <header class="brand">
+    <div><div class="name">有声小筑</div><div class="greet">夜深了，今天想怎么播</div></div>
+    <div class="seal"><svg viewBox="0 0 24 24"><path d="M9 4h6l-1 3h-4z"/><path d="M8 7h8v2a4 4 0 0 1-8 0z"/><path d="M12 13v3"/><path d="M9 20h6"/><path d="M12 16c-1.5 1-1.5 2.5 0 4 1.5-1.5 1.5-3 0-4z" class="fl"/></svg></div>
+  </header>
+
+  <section class="hero">
+    <div class="head">
+      <div class="art"></div>
+      <div class="info">
+        <div class="line"><span class="pill live">播讲中</span><span>静享手作</span></div>
+        <h1>定风波 · 莫听穿林打叶声</h1>
+        <div class="meta"><span>第 2/4 段</span><i></i><span>温柔夜话</span><i></i><span>女声 沅君</span></div>
+      </div>
+    </div>
+    <div class="prog">
+      <div class="bar"></div>
+      <div class="time"><span>00:42</span><span>03:10</span></div>
+    </div>
+    <div class="ctrl">
+      <button class="ghost side" aria-label="下一条"><svg viewBox="0 0 24 24"><path d="M6 5l10 7-10 7z"/><path d="M18 5v14"/></svg></button>
+      <button class="lamp" aria-label="暂停"><svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></svg></button>
+      <button class="ghost side" aria-label="停止"><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg></button>
+    </div>
+  </section>
+
+  <div class="chips">
+    <button class="chip"><svg viewBox="0 0 24 24"><path d="M9 18V6l10-2v12"/><circle cx="7" cy="18" r="2"/><circle cx="17" cy="16" r="2"/></svg>只听音乐 5 分钟</button>
+    <button class="chip"><svg viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg>留白 5 分钟</button>
+    <button class="chip"><svg viewBox="0 0 24 24"><path d="M12 20s-7-4.4-7-9.5A3.6 3.6 0 0 1 12 8a3.6 3.6 0 0 1 7 2.5C19 15.6 12 20 12 20z"/></svg>收藏</button>
+    <button class="chip">不再播放</button>
+  </div>
+
+  <div class="card field">
+    <input type="text" placeholder="对我说：暂停 / 下一条 / 音乐小一点" aria-label="文字指令">
+    <button class="btn btn-primary"><svg viewBox="0 0 24 24"><path d="M4 12l16-8-6 8 6 8z"/><path d="M14 12H4"/></svg>执行</button>
+  </div>
+
+  <section class="card vol">
+    <h2>音量</h2>
+    <div class="slider"><span class="k"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M7 7a7 7 0 0 0 0 10M17 7a7 7 0 0 1 0 10"/></svg></span><div class="track" style="--p:75%"></div><span class="v">75%</span></div>
+    <div class="slider"><span class="k"><svg viewBox="0 0 24 24"><path d="M9 18V6l10-2v12"/><circle cx="7" cy="18" r="2"/><circle cx="17" cy="16" r="2"/></svg></span><div class="track" style="--p:40%"></div><span class="v">40%</span></div>
+  </section>
+
+  <section class="card content">
+    <div class="head"><div class="txt"><b>自动补货</b><small>后台按库存目标预合成，机身较热时暂停</small></div><div class="switch on" role="switch" aria-checked="true"></div></div>
+    <div class="meta"><span>库存 32 分钟</span><span>引擎 就绪</span><span>音色 沅君</span></div>
+  </section>
+
+  <section class="section">
+    <div class="label">方案<span class="more">全部 ›</span></div>
+    <div class="chips">
+      <button class="chip active">静享手作</button>
+      <button class="chip">诗词陪伴</button>
+      <button class="chip">自然舒缓</button>
+      <button class="chip">夜读入睡</button>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="label">手作阶段</div>
+    <div class="chips">
+      <button class="chip">选材</button>
+      <button class="chip active">制作</button>
+      <button class="chip">展示</button>
+      <button class="chip">包装</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="btn-row"><button class="btn btn-ghost">救场一句</button><button class="btn btn-ghost">话题卡</button></div>
+  </section>
+
+  <section class="section">
+    <div class="label">主音色 · 下一条生效</div>
+    <div class="chips">
+      <button class="chip active">沅君</button>
+      <button class="chip">知远</button>
+      <button class="chip">小禾</button>
+      <button class="chip">随机池</button>
+    </div>
+  </section>
+</main>
+
+<nav class="tabbar">
+  <a class="active"><svg viewBox="0 0 24 24"><path d="M9 4h6l-1 3h-4z"/><path d="M8 7h8v2a4 4 0 0 1-8 0z"/><path d="M12 13v3"/><path d="M9 20h6"/><path d="M12 16c-1.5 1-1.5 2.5 0 4 1.5-1.5 1.5-3 0-4z" class="fl"/></svg>陪伴</a>
+  <a><svg viewBox="0 0 24 24"><path d="M12 3l9 5-9 5-9-5z"/><path d="M3 12.5l9 5 9-5"/><path d="M3 17l9 5 9-5"/></svg>方案</a>
+  <a><svg viewBox="0 0 24 24"><path d="M4 5a2 2 0 0 1 2-2h14v16H6a2 2 0 0 0-2 2z"/><path d="M4 19a2 2 0 0 1 2-2h14"/><path d="M8 7h8M8 11h6"/></svg>素材</a>
+  <a><svg viewBox="0 0 24 24"><circle cx="7" cy="7" r="2"/><circle cx="17" cy="7" r="2"/><circle cx="7" cy="17" r="2"/><circle cx="17" cy="17" r="2"/></svg>更多</a>
+</nav>
+</body>
+</html>

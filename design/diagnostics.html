@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="dsh-design" content="app 390x844">
+<title>后台运行诊断 · 有声小筑</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<style>
+  .topwrap { padding: 10px 20px 0; max-width: 560px; margin: 0 auto; width: 100%; }
+  /* 设置类页面通用：说明文字、开关行、状态文字、标签输入框、文字按钮 */
+  .desc { margin: 0 0 12px; font-size: var(--text-sm); color: var(--color-muted); line-height: 1.7; }
+  .desc.mt { margin: 12px 0 0; }
+  .sw { display: flex; align-items: center; gap: 14px; min-height: 64px; padding: 10px 0; border-bottom: 1px solid var(--color-line-subtle); }
+  .sw:last-child { border-bottom: 0; padding-bottom: 0; }
+  .sw .txt { flex: 1; min-width: 0; }
+  .sw .txt b { display: block; font-weight: 500; }
+  .sw .txt small { display: block; margin-top: 4px; color: var(--color-muted); font-size: var(--text-xs); line-height: 1.6; }
+  .sw.stack { flex-direction: column; align-items: stretch; gap: 10px; }
+  .chips.wrap { flex-wrap: wrap; overflow: visible; margin: 0; padding: 0; gap: 8px; }
+  .chips.wrap .chip { white-space: nowrap; }
+  .st { font-size: var(--text-sm); line-height: 1.7; color: var(--color-muted); }
+  .st.ok { color: var(--color-primary); }
+  .st.bad { color: var(--color-danger); }
+  .st.mt { margin-top: 12px; }
+  .in { display: block; margin-top: 12px; }
+  .in .lab { display: block; margin-bottom: 6px; font-size: var(--text-xs); color: var(--color-muted); }
+  .in textarea { width: 100%; min-height: 88px; padding: 12px 18px; border-radius: var(--radius-md); border: 1px solid var(--color-line-subtle); background: var(--color-bg); color: var(--color-text); font: 14px/1.6 inherit; resize: none; box-sizing: border-box; }
+  .in textarea:focus { outline: none; border-color: var(--color-primary); }
+  .field input { min-width: 0; width: 100%; }
+  .field .btn { flex: none; }
+  .btn:disabled { opacity: .38; }
+  .mt { margin-top: 12px; }
+  .kv { display: flex; align-items: center; justify-content: space-between; min-height: 44px; margin-bottom: 12px; font-size: var(--text-md); }
+  .tbtn { height: 44px; padding: 0 14px; margin-right: -14px; border: 0; background: none; color: var(--color-primary); font-weight: 600; font-size: var(--text-sm); white-space: nowrap; cursor: pointer; }
+  .tbtn.danger { color: var(--color-danger); }
+  .acts { display: flex; gap: 8px; flex: none; }
+  .acts .btn { padding: 0 16px; }
+  .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .logs { display: grid; gap: 6px; font: 12px/1.6 ui-monospace, SF Mono, Menlo, monospace; color: var(--color-muted); word-break: break-all; }
+  .logs b { color: var(--color-text); font-weight: 500; }
+  .logs i { color: var(--color-primary); font-style: normal; }
+  .logs em { color: var(--color-danger); font-style: normal; }
+  .mono { font-variant-numeric: tabular-nums; }
+  .it { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 64px; padding: 10px 0; border-bottom: 1px solid var(--color-line-subtle); }
+  .it:last-of-type { border-bottom: 0; }
+  .it .txt b { display: block; font-weight: 500; }
+  .it .txt small { display: block; margin-top: 3px; color: var(--color-muted); font-size: var(--text-sm); line-height: 1.5; }
+  .it .txt small.bad { color: var(--color-danger); }
+  .it + .btn-row { margin-top: 14px; }
+  .btn-row.tight .btn { padding: 0 8px; }
+  .logs span { display: block; padding: 3px 0; }
+  .logs i { color: var(--color-muted); }
+  .logs b { color: var(--color-primary); }
+  .logs em { color: var(--color-danger); }
+</style>
+</head>
+<body>
+<div class="statusbar"><span>23:18</span><span class="icons">
+  <svg viewBox="0 0 24 24"><path d="M3 17h3v4H3zM8 13h3v8H8zM13 9h3v12h-3zM18 5h3v16h-3z"/></svg>
+  <svg viewBox="0 0 24 24"><path d="M2 9a15 15 0 0 1 20 0l-2 2.4A12 12 0 0 0 4 11.4zM6 13.5a9 9 0 0 1 12 0L16 16a6 6 0 0 0-8 0zM9.5 17.2a4 4 0 0 1 5 0L12 20z"/></svg>
+  <svg viewBox="0 0 24 24"><rect x="2" y="7" width="18" height="10" rx="3"/><rect x="20" y="10" width="2" height="4" rx="1"/></svg>
+</span></div>
+<div class="topwrap"><header class="topbar"><a class="back" aria-label="返回"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></a><h1>后台运行诊断</h1><span class="spacer"></span></header></div>
+<main class="page">
+  <section class="card">
+      <div class="it"><div class="txt"><b>通知权限</b><small>已授权</small></div></div>
+      <div class="it"><div class="txt"><b>麦克风权限</b><small>已授权</small></div></div>
+      <div class="it"><div class="txt"><b>悬浮窗权限</b><small class="bad">未授权</small></div><button class="tbtn">修复</button></div>
+      <div class="it"><div class="txt"><b>电池优化白名单</b><small class="bad">受限制（ColorOS 可能冻结后台）</small></div><button class="tbtn">修复</button></div>
+      <div class="it"><div class="txt"><b>播放服务</b><small>运行中 · 播讲中</small></div></div>
+      <div class="it"><div class="txt"><b>音频输出</b><small>扬声器</small></div></div>
+      <div class="it"><div class="txt"><b>当前录音会话数</b><small>0（待机麦克风占用 0）</small></div></div>
+      <div class="it"><div class="txt"><b>温控状态</b><small>正常&nbsp;&nbsp;CPU 2208 MHz</small></div></div>
+      <div class="it"><div class="txt"><b>内存</b><small>PSS 412 MB</small></div></div>
+      <div class="it"><div class="txt"><b>库存</b><small>已就绪 32 分钟 / 目标 30 分钟</small></div></div>
+      <div class="it"><div class="txt"><b>AI 生成</b><small>空闲</small></div></div>
+    <div class="btn-row tight"><button class="btn btn-ghost">刷新</button><button class="btn btn-ghost">清空日志</button><button class="btn btn-ghost">导出诊断</button></div>
+  </section>
+
+  <section class="section">
+    <div class="label">运行日志（最近 200 行，已脱敏）</div>
+    <div class="card">
+      <div class="logs">
+      <span><i>12-19 23:12:01.412</i> <b>[SESSION]</b> 开始播讲 plan=静享手作 planName=静享手作 segments=4 voice=沅君</span>
+      <span><i>12-19 23:12:01.520</i> <b>[PLAY]</b> 开始播讲 material=m_001 title=定风波·莫听穿林打叶声 durationMs=190000 kind=诗词</span>
+      <span><i>12-19 23:12:06.118</i> <b>[TTS]</b> 合成完成 engine=voicebag material=m_002 durationMs=154000 wallMs=18300 rtf=0.12</span>
+      <span><i>12-19 23:15:11.002</i> <b>[PLAY]</b> 播完 material=m_001</span>
+      <span><i>12-19 23:15:11.080</i> <b>[QUEUE]</b> 素材不存在，跳过 material=m_007</span>
+      <span><i>12-19 23:15:11.102</i> <b>[PLAY]</b> 开始播讲 material=m_002 title=葫芦烙画入门三步 durationMs=154000 kind=手作知识</span>
+      <span><i>12-19 23:16:40.330</i> <b>[TTS]</b> <em>VoiceBag 合成故障，回退 Kokoro material=m_003</em></span>
+      <span><i>12-19 23:17:02.900</i> <b>[REFRESH]</b> 切换到新内容 stock=28 target=30</span>
+      <span><i>12-19 23:17:40.211</i> <b>[PLAN]</b> 方案已更新，热切换 plan=夜读入睡</span>
+      <span><i>12-19 23:18:05.774</i> <b>[TTS]</b> 合成完成 engine=voicebag material=m_003 durationMs=121000 wallMs=15200 rtf=0.13</span>
+      </div>
+    </div>
+  </section>
+</main>
+</body>
+</html>

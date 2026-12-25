@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark" data-state="on">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="dsh-design" content="app 390x844">
+<meta name="dsh-states" content="on:已开启, off:已关闭, code:配对码, error:错误">
+<title>遥控配对 · 有声小筑</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<style>
+  /* 遥控配对：总开关卡 → 地址卡（复制 / 生成配对码）→ 配对码卡 → 已配对设备卡 */
+  .topwrap { padding: 10px 20px 0; max-width: 560px; margin: 0 auto; width: 100%; }
+  .switchrow { min-height: 64px; }
+  .switchrow .txt small { padding-right: 4px; }
+  .card > .lead { margin-top: 4px; }
+  .sw-off, .card.on.code, .card > .lead.error, main > .lead.off { display: none; }
+  html[data-state="off"] .sw-on, html[data-state="off"] .card.on { display: none; }
+  html[data-state="off"] .sw-off, html[data-state="off"] main > .lead.off { display: block; }
+  html[data-state="code"] .card.on.code { display: block; }
+  html[data-state="error"] .card > .lead.error { display: block; }
+  html[data-state="error"] .card.on { display: none; }
+  .label.in { margin: 0 0 6px; }
+  .url { margin: 0; font: 500 var(--text-lg)/1.3 var(--font-mono); color: var(--color-text); word-break: break-all; }
+  .meta.wifi { margin: 6px 0 0; }
+  .code { margin: 0; font: 500 var(--text-3xl)/1.2 var(--font-mono); letter-spacing: .28em; color: var(--color-primary); text-indent: .28em; text-align: center; padding: 6px 0 2px; }
+  .card .head h2.sm { font-size: var(--text-md); font-family: var(--font-sans); font-weight: 500; letter-spacing: 0; }
+  .head .textbtn.danger { margin-right: -10px; }
+  .rows.dev { padding: 0; margin-top: 4px; }
+  .rows.dev .row { min-height: 56px; }
+  .rows.dev .row .txt b { font-weight: 500; }
+  .card.on > .lead { margin-top: 12px; }
+  main > .lead.off { padding: 0 4px; }
+  /* 二级页通用：顶栏 20px 标题、文字/图标按钮、表单字段、开关行、对话框、FAB */
+  .topbar h1 { font-size: var(--text-lg); letter-spacing: .06em; }
+  .topbar .back { min-width: 44px; min-height: 44px; display: grid; place-items: center; }
+  .topbar .spacer { width: 44px; }
+  .topbar .acts { display: flex; align-items: center; }
+  .topbar .act { height: 44px; min-width: 44px; padding: 0 8px; display: inline-flex; align-items: center; justify-content: center; gap: 4px; border: 0; border-radius: var(--radius-full); background: transparent; color: var(--color-primary); font: 600 var(--text-sm)/1 var(--font-sans); white-space: nowrap; }
+  .topbar .act svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .lead { margin: 0; font-size: var(--text-sm); color: var(--color-muted); line-height: 1.6; }
+  .lead.error, .err { color: var(--color-danger); }
+  .card .head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .card h2 { margin: 0; }
+  .card .sub { font-size: var(--text-xs); color: var(--color-muted); }
+  .chips.wrap { flex-wrap: wrap; overflow: visible; margin: 0; padding: 0; gap: 8px; }
+  .chips.wrap + .chips.wrap { margin-top: 8px; }
+  .iconbtn { width: 44px; height: 44px; display: grid; place-items: center; border: 0; border-radius: var(--radius-full); background: transparent; color: var(--color-primary); flex: none; padding: 0; }
+  .iconbtn.danger, .iconbtn.off { color: var(--color-danger); }
+  .iconbtn.off { color: var(--color-muted); }
+  .iconbtn svg, .textbtn svg, .sbtn svg, .tool svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+  .iconbtn svg.drag { fill: currentColor; stroke: none; }
+  .textbtn { height: 44px; padding: 0 10px; display: inline-flex; align-items: center; justify-content: center; gap: 4px; border: 0; border-radius: var(--radius-full); background: transparent; color: var(--color-primary); font: 600 var(--text-sm)/1 var(--font-sans); white-space: nowrap; }
+  .textbtn.danger { color: var(--color-danger); }
+  .textbtn:disabled { color: var(--color-muted); opacity: .5; }
+  .sbtn { flex: 1; min-width: 0; height: 44px; padding: 0 6px; display: inline-flex; align-items: center; justify-content: center; gap: 4px; border-radius: var(--radius-full); border: 1px solid color-mix(in oklch, var(--color-text) 18%, transparent); background: transparent; color: var(--color-text); font: 600 var(--text-sm)/1 var(--font-sans); white-space: nowrap; text-decoration: none; }
+  .sbtn:disabled { opacity: .4; }
+  .sbtn.danger { color: var(--color-danger); border-color: color-mix(in oklch, var(--color-danger) 50%, transparent); }
+  .sbtn svg { width: 18px; height: 18px; }
+  .acts { display: flex; gap: 8px; align-items: center; margin-top: 12px; }
+  .infield { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; }
+  .infield:first-child, .infield.first { margin-top: 0; }
+  .infield label { font-size: var(--text-xs); color: var(--color-muted); letter-spacing: .06em; }
+  .infield input, .infield textarea { width: 100%; box-sizing: border-box; min-height: 48px; padding: 12px 18px; border-radius: var(--radius-full); border: 1px solid var(--color-line-subtle); background: var(--color-bg); color: var(--color-text); font: 400 var(--text-md)/1.45 var(--font-sans); }
+  .infield textarea { border-radius: var(--radius-lg); resize: none; }
+  .infield input:focus, .infield textarea:focus { outline: none; border-color: var(--color-primary); }
+  .infield input::placeholder, .infield textarea::placeholder { color: var(--color-muted); }
+  .infield .note { font-size: var(--text-xs); color: var(--color-muted); }
+  .infield .note.gold { color: var(--color-primary); }
+  .dd { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 48px; padding: 0 18px; border-radius: var(--radius-full); border: 1px solid var(--color-line-subtle); background: var(--color-bg); font-size: var(--text-md); }
+  .dd .chev { width: 18px; height: 18px; fill: none; stroke: var(--color-muted); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+  .dd .ph { color: var(--color-muted); }
+  .switchrow { display: flex; align-items: center; justify-content: space-between; gap: 14px; min-height: 56px; }
+  .switchrow .txt b { display: block; font-weight: 500; font-size: var(--text-md); }
+  .switchrow .txt small { display: block; color: var(--color-muted); font-size: var(--text-xs); margin-top: 3px; line-height: 1.5; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .meta { font-size: var(--text-xs); color: var(--color-muted); line-height: 1.7; }
+  .row .txt small.err { color: var(--color-danger); }
+  .mask, .dialog { display: none; }
+  .mask { position: fixed; inset: 0; z-index: 30; background: color-mix(in oklch, var(--color-bg) 72%, transparent); }
+  .dialog { position: fixed; z-index: 31; left: 24px; right: 24px; top: 50%; transform: translateY(-50%); max-width: 360px; margin: 0 auto; padding: 22px 20px 14px; background: var(--color-surface); border: 1px solid var(--color-line-subtle); border-radius: var(--radius-xl); box-shadow: var(--shadow-lg), var(--highlight); }
+  .dialog h3 { margin: 0; font: 500 var(--text-lg)/1.3 var(--font-display); letter-spacing: .04em; }
+  .dialog p { margin: 8px 0 0; font-size: var(--text-sm); color: var(--color-muted); line-height: 1.6; }
+  .dialog .dacts { display: flex; justify-content: flex-end; gap: 4px; margin-top: 10px; }
+  .dialog .dacts .textbtn { color: var(--color-text); }
+  .dialog .dacts .textbtn.danger { color: var(--color-danger); }
+  .dialog .dacts .textbtn.gold { color: var(--color-primary); }
+  .fab { position: fixed; right: 20px; bottom: 104px; z-index: 10; height: 48px; padding: 0 18px 0 14px; display: inline-flex; align-items: center; gap: 6px; border: 0; border-radius: var(--radius-full); background: var(--color-primary); color: var(--color-primary-ink); font: 600 var(--text-sm)/1 var(--font-sans); box-shadow: var(--shadow-lg), var(--glow); text-decoration: none; }
+  .fab svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+</style>
+</head>
+<body>
+<div class="statusbar"><span>23:18</span><span class="icons">
+  <svg viewBox="0 0 24 24"><path d="M3 17h3v4H3zM8 13h3v8H8zM13 9h3v12h-3zM18 5h3v16h-3z"/></svg>
+  <svg viewBox="0 0 24 24"><path d="M2 9a15 15 0 0 1 20 0l-2 2.4A12 12 0 0 0 4 11.4zM6 13.5a9 9 0 0 1 12 0L16 16a6 6 0 0 0-8 0zM9.5 17.2a4 4 0 0 1 5 0L12 20z"/></svg>
+  <svg viewBox="0 0 24 24"><rect x="2" y="7" width="18" height="10" rx="3"/><rect x="20" y="10" width="2" height="4" rx="1"/></svg>
+</span></div>
+<div class="topwrap">
+  <header class="topbar"><a class="back" href="#" aria-label="返回"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></a><h1>遥控配对</h1><span class="spacer"></span></header>
+</div>
+<main class="page">
+  <section class="card">
+    <div class="switchrow"><div class="txt"><b>副机遥控</b><small>同一 Wi-Fi 下，用另一台手机浏览器打开地址即可遥控（F-19）</small></div><span class="switch on sw-on"></span><span class="switch sw-off"></span></div>
+    <p class="lead error">错误：Wi-Fi 未连接，无法启动遥控服务</p>
+  </section>
+  <section class="card on">
+    <div class="label in">副机地址</div>
+    <p class="url">http://192.168.1.23:8766</p>
+    <p class="meta wifi">本机 Wi-Fi：Xiaodu_5G</p>
+    <div class="acts"><button class="sbtn"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg>复制地址</button><button class="sbtn"><svg viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="M11 12l8-8M16 7l2 2M14 9l2 2"/></svg>生成配对码</button></div>
+  </section>
+  <section class="card on code">
+    <div class="label in">配对码（23:27:05 前有效，输错 3 次作废）</div>
+    <p class="code">482913</p>
+  </section>
+  <section class="card on">
+    <div class="head"><h2 class="sm">已配对设备：2</h2><button class="textbtn danger">全部解除</button></div>
+    <div class="rows dev">
+      <div class="row"><div class="txt"><b>一加 Ace 3 Pro · 客厅</b><small>12-18 20:12 配对</small></div><span class="pill live">在线</span></div>
+      <div class="row"><div class="txt"><b>iPhone 15 · 书房</b><small>12-10 09:30 配对</small></div><span class="pill idle">离线</span></div>
+    </div>
+    <p class="lead">只接受已配对令牌与白名单命令；重复 commandId 忽略；300ms 内限速；默认不传语音，只上传转写文本。</p>
+  </section>
+  <p class="lead off">打开开关后在本页生成配对码。</p>
+</main>
+</body>
+</html>

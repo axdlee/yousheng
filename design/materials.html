@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark" data-state="default">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="dsh-design" content="app 390x844">
+<meta name="dsh-states" content="default:素材库, selected:已选批量, export:导出菜单, import:导入预览, block:屏蔽确认, tag:批量标签, del:移入回收站, dedupe:去重结果, trash:回收站">
+<title>素材 · 有声小筑</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<style>
+  /* 素材库根页：品牌页头 + 四格工具条 + 搜索/筛选卡 + 栏目芯片 + 素材卡；已选态出现底部批量栏 */
+  .brand .selall { display: none; margin-right: -10px; }
+  .brand .selcount, .brand .t-trash { display: none; }
+  .brand .name .selcount { letter-spacing: 0; }
+  html[data-state="selected"] .brand .selall { display: inline-flex; }
+  html[data-state="selected"] .brand .seal, html[data-state="selected"] .fab { display: none; }
+  html[data-state="selected"] .brand .selcount { display: inline; }
+  html[data-state="trash"] .brand .t-default, html[data-state="trash"] .fab, html[data-state="trash"] .normlist, html[data-state="trash"] .cats, html[data-state="trash"] .filtercard { display: none; }
+  html[data-state="trash"] .brand .t-trash, html[data-state="trash"] .trashlist { display: inline; }
+  html[data-state="trash"] .trashlist { display: block; }
+  .tools { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  .toolwrap { position: relative; }
+  .tool { width: 100%; height: 64px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; border: 1px solid var(--color-line-subtle); border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-text); font: 500 var(--text-xs)/1 var(--font-sans); box-shadow: var(--shadow-sm), var(--highlight); }
+  .tool svg { color: var(--color-primary); }
+  /* v0.4.4 同步实现：回收站格选中态、页头「返回素材库」、语音状态金字、「AI 写成节目稿」行 */
+  .tool.on, html[data-state="trash"] .tools .tool:last-child { border-color: var(--color-primary); background: rgba(201,168,106,.12); color: var(--color-primary); }
+  .brand .backbtn { display: none; margin-right: -10px; }
+  html[data-state="trash"] .brand .backbtn { display: inline-flex; }
+  .meta .gold { color: var(--color-primary); }
+  .airow { display: flex; align-items: center; gap: 12px; margin-top: 12px; padding: 12px 14px; text-decoration: none; color: var(--color-text); }
+  .airow .ico { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; background: rgba(201,168,106,.12); color: var(--color-primary); flex: none; }
+  .airow .ico svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .airow .txt { flex: 1; min-width: 0; }
+  .airow .txt b { display: block; font: 500 var(--text-md)/1.3 var(--font-sans); }
+  .airow .txt small { display: block; margin-top: 2px; font-size: var(--text-sm); color: var(--color-muted); }
+  .menu { display: none; position: absolute; z-index: 15; top: calc(100% + 4px); left: 0; min-width: 196px; padding: 6px; background: var(--color-surface); border: 1px solid var(--color-line); border-radius: var(--radius-md); box-shadow: var(--shadow-lg); }
+  .menu button { display: flex; width: 100%; min-height: 44px; align-items: center; padding: 0 12px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--color-text); font: 400 var(--text-sm)/1.3 var(--font-sans); white-space: nowrap; text-align: left; }
+  html[data-state="export"] .menu { display: block; }
+  .filterbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; }
+  .filterbar .textbtn { padding-left: 0; }
+  .filterpanel { margin-top: 4px; padding-top: 10px; border-top: 1px solid var(--color-line-subtle); }
+  .flags { display: flex; align-items: center; gap: 8px; }
+  .flags .chips { flex: 1; }
+  .flags .textbtn { margin-right: -10px; }
+  .lbl { margin: 10px 0 8px; font-size: var(--text-xs); color: var(--color-muted); letter-spacing: .14em; }
+  .mat { padding: 14px 14px 16px 18px; }
+  .mathead { display: flex; align-items: flex-start; gap: 8px; }
+  .cb { display: none; width: 22px; height: 22px; border-radius: 7px; border: 1.8px solid var(--color-muted); place-items: center; flex: none; }
+  .cb svg { width: 14px; height: 14px; fill: none; stroke: var(--color-primary-ink); stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; }
+  .cb.on { background: var(--color-primary); border-color: var(--color-primary); }
+  .mat .cb { margin: 5px 2px 0 0; }
+  html[data-state="selected"] .mat .cb, html[data-state="tag"] .mat .cb, html[data-state="del"] .mat .cb { display: grid; }
+  html[data-state="tag"] .mat .cb.off, html[data-state="del"] .mat .cb.off { display: none; }
+  .mat .title { flex: 1; min-width: 0; font-weight: 500; font-size: var(--text-md); line-height: 1.4; }
+  .mat .acts.tools { display: flex; justify-content: flex-end; gap: 0; margin: 4px -10px -10px 0; }
+  .iconbtn.on { color: var(--color-primary); }
+  .iconbtn.on svg { fill: currentColor; }
+  .mat .meta { margin-top: 4px; }
+  .mat .speech { margin: 8px 0 0; font-size: var(--text-sm); line-height: 1.6; color: var(--color-text); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .mat .acts { margin-top: 6px; justify-content: flex-end; }
+  .batch { display: none; position: fixed; left: 0; right: 0; bottom: 84px; z-index: 12; max-width: 560px; margin: 0 auto; padding: 6px 20px; background: var(--color-surface); border-top: 1px solid var(--color-line-subtle); box-shadow: var(--shadow-lg); }
+  .batch .in { display: flex; align-items: center; gap: 2px; }
+  .batch .n { flex: 1; font-size: var(--text-md); font-weight: 500; }
+  html[data-state="selected"] .batch { display: block; }
+  .dialog .ck { display: flex; align-items: center; gap: 10px; min-height: 44px; margin-top: 6px; font-size: var(--text-md); }
+  .dialog .ck .cb { display: grid; }
+  .dl { margin-top: 4px; border-top: 1px solid var(--color-line-subtle); }
+  .drow { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 44px; border-bottom: 1px solid var(--color-line-subtle); font-size: var(--text-sm); }
+  .drow:last-child { border-bottom: 0; }
+  .drow b { font-weight: 500; }
+  .dialog .infield { margin-top: 8px; }
+  .dialog .infield input { background: var(--color-surface-2); }
+  html[data-state="import"] .mask, html[data-state="import"] .dialog.import,
+  html[data-state="block"] .mask, html[data-state="block"] .dialog.block,
+  html[data-state="tag"] .mask, html[data-state="tag"] .dialog.tag,
+  html[data-state="del"] .mask, html[data-state="del"] .dialog.del,
+  html[data-state="dedupe"] .mask, html[data-state="dedupe"] .dialog.dedupe { display: block; }
+  /* 二级页通用：顶栏 20px 标题、文字/图标按钮、表单字段、开关行、对话框、FAB */
+  .topbar h1 { font-size: var(--text-lg); letter-spacing: .06em; }
+  .topbar .back { min-width: 44px; min-height: 44px; display: grid; place-items: center; }
+  .topbar .spacer { width: 44px; }
+  .topbar .acts { display: flex; align-items: center; }
+  .topbar .act { height: 44px; min-width: 44px; padding: 0 8px; display: inline-flex; align-items: center; justify-content: center; gap: 4px; border: 0; border-radius: var(--radius-full); background: transparent; color: var(--color-primary); font: 600 var(--text-sm)/1 var(--font-sans); white-space: nowrap; }
+  .topbar .act svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .lead { margin: 0; font-size: var(--text-sm); color: var(--color-muted); line-height: 1.6; }
+  .lead.error, .err { color: var(--color-danger); }
+  .card .head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .card h2 { margin: 0; }
+  .card .sub { font-size: var(--text-xs); color: var(--color-muted); }
+  .chips.wrap { flex-wrap: wrap; overflow: visible; margin: 0; padding: 0; gap: 8px; }
+  .chips.wrap + .chips.wrap { margin-top: 8px; }
+  .iconbtn { width: 44px; height: 44px; display: grid; place-items: center; border: 0; border-radius: var(--radius-full); background: transparent; color: var(--color-primary); flex: none; padding: 0; }
+  .iconbtn.danger, .iconbtn.off { color: var(--color-danger); }
+  .iconbtn.off { color: var(--color-muted); }
+  .iconbtn svg, .textbtn svg, .sbtn svg, .tool svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+  .iconbtn svg.drag { fill: currentColor; stroke: none; }
+  .textbtn { height: 44px; padding: 0 10px; display: inline-flex; align-items: center; justify-content: center; gap: 4px; border: 0; border-radius: var(--radius-full); background: transparent; color: var(--color-primary); font: 600 var(--text-sm)/1 var(--font-sans); white-space: nowrap; }
+  .textbtn.danger { color: var(--color-danger); }
+  .textbtn:disabled { color: var(--color-muted); opacity: .5; }
+  .sbtn { flex: 1; min-width: 0; height: 44px; padding: 0 6px; display: inline-flex; align-items: center; justify-content: center; gap: 4px; border-radius: var(--radius-full); border: 1px solid color-mix(in oklch, var(--color-text) 18%, transparent); background: transparent; color: var(--color-text); font: 600 var(--text-sm)/1 var(--font-sans); white-space: nowrap; text-decoration: none; }
+  .sbtn:disabled { opacity: .4; }
+  .sbtn.danger { color: var(--color-danger); border-color: color-mix(in oklch, var(--color-danger) 50%, transparent); }
+  .sbtn svg { width: 18px; height: 18px; }
+  .acts { display: flex; gap: 8px; align-items: center; margin-top: 12px; }
+  .infield { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; }
+  .infield:first-child, .infield.first { margin-top: 0; }
+  .infield label { font-size: var(--text-xs); color: var(--color-muted); letter-spacing: .06em; }
+  .infield input, .infield textarea { width: 100%; box-sizing: border-box; min-height: 48px; padding: 12px 18px; border-radius: var(--radius-full); border: 1px solid var(--color-line-subtle); background: var(--color-bg); color: var(--color-text); font: 400 var(--text-md)/1.45 var(--font-sans); }
+  .infield textarea { border-radius: var(--radius-lg); resize: none; }
+  .infield input:focus, .infield textarea:focus { outline: none; border-color: var(--color-primary); }
+  .infield input::placeholder, .infield textarea::placeholder { color: var(--color-muted); }
+  .infield .note { font-size: var(--text-xs); color: var(--color-muted); }
+  .infield .note.gold { color: var(--color-primary); }
+  .dd { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 48px; padding: 0 18px; border-radius: var(--radius-full); border: 1px solid var(--color-line-subtle); background: var(--color-bg); font-size: var(--text-md); }
+  .dd .chev { width: 18px; height: 18px; fill: none; stroke: var(--color-muted); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+  .dd .ph { color: var(--color-muted); }
+  .switchrow { display: flex; align-items: center; justify-content: space-between; gap: 14px; min-height: 56px; }
+  .switchrow .txt b { display: block; font-weight: 500; font-size: var(--text-md); }
+  .switchrow .txt small { display: block; color: var(--color-muted); font-size: var(--text-xs); margin-top: 3px; line-height: 1.5; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .meta { font-size: var(--text-xs); color: var(--color-muted); line-height: 1.7; }
+  .row .txt small.err { color: var(--color-danger); }
+  .mask, .dialog { display: none; }
+  .mask { position: fixed; inset: 0; z-index: 30; background: color-mix(in oklch, var(--color-bg) 72%, transparent); }
+  .dialog { position: fixed; z-index: 31; left: 24px; right: 24px; top: 50%; transform: translateY(-50%); max-width: 360px; margin: 0 auto; padding: 22px 20px 14px; background: var(--color-surface); border: 1px solid var(--color-line-subtle); border-radius: var(--radius-xl); box-shadow: var(--shadow-lg), var(--highlight); }
+  .dialog h3 { margin: 0; font: 500 var(--text-lg)/1.3 var(--font-display); letter-spacing: .04em; }
+  .dialog p { margin: 8px 0 0; font-size: var(--text-sm); color: var(--color-muted); line-height: 1.6; }
+  .dialog .dacts { display: flex; justify-content: flex-end; gap: 4px; margin-top: 10px; }
+  .dialog .dacts .textbtn { color: var(--color-text); }
+  .dialog .dacts .textbtn.danger { color: var(--color-danger); }
+  .dialog .dacts .textbtn.gold { color: var(--color-primary); }
+  .fab { position: fixed; right: 20px; bottom: 104px; z-index: 10; height: 48px; padding: 0 18px 0 14px; display: inline-flex; align-items: center; gap: 6px; border: 0; border-radius: var(--radius-full); background: var(--color-primary); color: var(--color-primary-ink); font: 600 var(--text-sm)/1 var(--font-sans); box-shadow: var(--shadow-lg), var(--glow); text-decoration: none; }
+  .fab svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+</style>
+</head>
+<body>
+<div class="statusbar"><span>23:18</span><span class="icons">
+  <svg viewBox="0 0 24 24"><path d="M3 17h3v4H3zM8 13h3v8H8zM13 9h3v12h-3zM18 5h3v16h-3z"/></svg>
+  <svg viewBox="0 0 24 24"><path d="M2 9a15 15 0 0 1 20 0l-2 2.4A12 12 0 0 0 4 11.4zM6 13.5a9 9 0 0 1 12 0L16 16a6 6 0 0 0-8 0zM9.5 17.2a4 4 0 0 1 5 0L12 20z"/></svg>
+  <svg viewBox="0 0 24 24"><rect x="2" y="7" width="18" height="10" rx="3"/><rect x="20" y="10" width="2" height="4" rx="1"/></svg>
+</span></div>
+<main class="page">
+  <header class="brand">
+    <div><div class="name"><span class="t-default">素材库 75 条</span><span class="t-trash">回收站 2 条</span><span class="selcount"> · 已选 2</span></div><div class="greet">精选 12 · 我的 48 · AI 15</div></div>
+    <button class="textbtn selall">全选</button>
+    <button class="textbtn backbtn">返回素材库</button>
+    <div class="seal"><svg viewBox="0 0 24 24"><path d="M9 4h6l-1 3h-4z"/><path d="M8 7h8v2a4 4 0 0 1-8 0z"/><path d="M12 13v3"/><path d="M9 20h6"/><path d="M12 16c-1.5 1-1.5 2.5 0 4 1.5-1.5 1.5-3 0-4z" class="fl"/></svg></div>
+  </header>
+  <div class="tools">
+    <button class="tool"><svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 19h14"/></svg>导入</button>
+    <div class="toolwrap"><button class="tool"><svg viewBox="0 0 24 24"><path d="M12 15V4M7 9l5-5 5 5M5 19h14"/></svg>导出</button><div class="menu"><button>导出 JSON（当前列表）</button><button>导出 CSV（当前列表）</button></div></div>
+    <button class="tool"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg>去重</button>
+    <button class="tool"><svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>回收站</button>
+  </div>
+  <a class="card airow" href="studio.html"><span class="ico"><svg viewBox="0 0 24 24"><path d="M12 3l1.8 4.6L18 9.4l-4.2 1.8L12 16l-1.8-4.8L6 9.4l4.2-1.8z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></svg></span><div class="txt"><b>AI 写成节目稿</b><small>全库 50 条待讲解 · 按栏目与风格把只有原文的条目写成可播的节目稿</small></div><svg class="chev" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></a>
+  <section class="card filtercard">
+    <div class="field"><input type="search" placeholder="搜索（字符三元组）" aria-label="搜索"></div>
+    <div class="filterbar"><button class="textbtn"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>收起筛选</button><button class="sbtn"><svg viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z"/></svg>随机抽取 3 条试听</button></div>
+    <div class="filterpanel">
+      <div class="chips wrap"><span class="chip">精选</span><span class="chip">我的</span><span class="chip">AI</span><span class="chip">AI 点评</span></div>
+      <div class="flags"><div class="chips wrap"><span class="chip">收藏</span><span class="chip">必播</span><span class="chip">未审核</span></div><button class="textbtn">清除全部</button></div>
+      <div class="lbl">标签</div>
+      <div class="chips wrap"><span class="chip soft">#古风</span><span class="chip soft">#葫芦</span><span class="chip soft">#寓意</span><span class="chip soft">#典故</span><span class="chip soft">#示例</span><span class="chip soft">#治愈</span></div>
+    </div>
+  </section>
+  <div class="chips cats"><span class="chip active">全部</span><span class="chip">诗词</span><span class="chip">手作知识</span><span class="chip">生活感悟</span><span class="chip">怀旧故事</span><span class="chip">葫芦文化</span><span class="chip">工艺知识</span><span class="chip">作品故事</span><span class="chip">历史典故</span></div>
+  <section class="section normlist">
+    <article class="card mat">
+      <div class="mathead"><span class="cb on"><svg viewBox="0 0 24 24"><path d="M5 12l4 4L19 6"/></svg></span><b class="title">定风波·莫听穿林打叶声</b></div>
+      <div class="meta">诗词 · #古风 #宋词 #豁达 · 播过 12 次 · <span class="gold">语音已合成</span></div>
+      <p class="speech">莫听穿林打叶声，何妨吟啸且徐行。竹杖芒鞋轻胜马，谁怕？一蓑烟雨任平生。</p>
+      <div class="acts tools"><button class="iconbtn star on" aria-label="取消收藏"><svg viewBox="0 0 24 24"><path d="M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1.1 5.9-5.3-2.9-5.3 2.9 1.1-5.9L3.5 9.7l5.9-.8z"/></svg></button><button class="iconbtn pin" aria-label="必播"><svg viewBox="0 0 24 24"><path d="M9 4h6l-1 5 3 3v1H7v-1l3-3z"/><path d="M12 13v7"/></svg></button><button class="iconbtn" aria-label="播放"><svg viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z"/></svg></button><button class="iconbtn" aria-label="合成语音"><svg viewBox="0 0 24 24"><path d="M4 12h.01M8 8v8M12 5v14M16 8v8M20 12h.01"/></svg></button><button class="iconbtn" aria-label="更多操作"><svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg></button></div>
+    </article>
+    <article class="card mat">
+      <div class="mathead"><span class="cb on"><svg viewBox="0 0 24 24"><path d="M5 12l4 4L19 6"/></svg></span><b class="title">静夜思</b></div>
+      <div class="meta">诗词 · #思乡 #唐诗 · 播过 8 次 · 未合成语音</div>
+      <p class="speech">床前明月光，疑是地上霜。举头望明月，低头思故乡。</p>
+      <div class="acts tools"><button class="iconbtn star" aria-label="收藏"><svg viewBox="0 0 24 24"><path d="M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1.1 5.9-5.3-2.9-5.3 2.9 1.1-5.9L3.5 9.7l5.9-.8z"/></svg></button><button class="iconbtn pin" aria-label="必播"><svg viewBox="0 0 24 24"><path d="M9 4h6l-1 5 3 3v1H7v-1l3-3z"/><path d="M12 13v7"/></svg></button><button class="iconbtn" aria-label="播放"><svg viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z"/></svg></button><button class="iconbtn" aria-label="合成语音"><svg viewBox="0 0 24 24"><path d="M4 12h.01M8 8v8M12 5v14M16 8v8M20 12h.01"/></svg></button><button class="iconbtn" aria-label="更多操作"><svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg></button></div>
+    </article>
+    <article class="card mat">
+      <div class="mathead"><span class="cb on"><svg viewBox="0 0 24 24"><path d="M5 12l4 4L19 6"/></svg></span><b class="title">福禄谐音</b></div>
+      <div class="meta">葫芦文化 · #葫芦 #寓意 · 我的 · 必播 · 播过 3 次</div>
+      <p class="speech">葫芦谐音「福禄」，古人常在檐下挂一串葫芦，取个福气与禄运双至的好彩头。</p>
+      <div class="acts tools"><button class="iconbtn star" aria-label="收藏"><svg viewBox="0 0 24 24"><path d="M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1.1 5.9-5.3-2.9-5.3 2.9 1.1-5.9L3.5 9.7l5.9-.8z"/></svg></button><button class="iconbtn pin on" aria-label="取消必播"><svg viewBox="0 0 24 24"><path d="M9 4h6l-1 5 3 3v1H7v-1l3-3z"/><path d="M12 13v7"/></svg></button><button class="iconbtn" aria-label="播放"><svg viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z"/></svg></button><button class="iconbtn" aria-label="合成语音"><svg viewBox="0 0 24 24"><path d="M4 12h.01M8 8v8M12 5v14M16 8v8M20 12h.01"/></svg></button><button class="iconbtn" aria-label="更多操作"><svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg></button></div>
+    </article>
+    <article class="card mat">
+      <div class="mathead"><span class="cb on"><svg viewBox="0 0 24 24"><path d="M5 12l4 4L19 6"/></svg></span><b class="title">示例·第一只葫芦笔筒</b></div>
+      <div class="meta">作品故事 · #示例 #葫芦 · AI · 未审核</div>
+      <p class="speech">第一只笔筒是用歪脖子葫芦改的，口小肚大，插笔稳当，磨了整整一下午才顺眼。</p>
+      <div class="acts tools"><button class="iconbtn star" aria-label="收藏"><svg viewBox="0 0 24 24"><path d="M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1.1 5.9-5.3-2.9-5.3 2.9 1.1-5.9L3.5 9.7l5.9-.8z"/></svg></button><button class="iconbtn pin" aria-label="必播"><svg viewBox="0 0 24 24"><path d="M9 4h6l-1 5 3 3v1H7v-1l3-3z"/><path d="M12 13v7"/></svg></button><button class="iconbtn" aria-label="播放"><svg viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z"/></svg></button><button class="iconbtn" aria-label="合成语音"><svg viewBox="0 0 24 24"><path d="M4 12h.01M8 8v8M12 5v14M16 8v8M20 12h.01"/></svg></button><button class="iconbtn" aria-label="更多操作"><svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg></button></div>
+    </article>
+    <article class="card mat">
+      <div class="mathead"><span class="cb on"><svg viewBox="0 0 24 24"><path d="M5 12l4 4L19 6"/></svg></span><b class="title">悬壶济世</b></div>
+      <div class="meta">葫芦文化 · #典故 · AI 点评 · <span class="err">已驳回</span> · <span class="err">播过 0 次</span></div>
+      <p class="speech">「悬壶」的壶指的是葫芦，郎中行医背着的药葫芦便由此而来。</p>
+      <div class="acts tools"><button class="iconbtn star" aria-label="收藏"><svg viewBox="0 0 24 24"><path d="M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1.1 5.9-5.3-2.9-5.3 2.9 1.1-5.9L3.5 9.7l5.9-.8z"/></svg></button><button class="iconbtn pin" aria-label="必播"><svg viewBox="0 0 24 24"><path d="M9 4h6l-1 5 3 3v1H7v-1l3-3z"/><path d="M12 13v7"/></svg></button><button class="iconbtn" aria-label="播放"><svg viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z"/></svg></button><button class="iconbtn" aria-label="合成语音"><svg viewBox="0 0 24 24"><path d="M4 12h.01M8 8v8M12 5v14M16 8v8M20 12h.01"/></svg></button><button class="iconbtn" aria-label="更多操作"><svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg></button></div>
+    </article>
+  </section>
+  <section class="section trashlist">
+    <article class="card mat">
+      <div class="mathead"><span class="cb on"><svg viewBox="0 0 24 24"><path d="M5 12l4 4L19 6"/></svg></span><b class="title">悬壶济世</b></div>
+      <div class="meta">葫芦文化 · #典故 · AI 点评 · <span class="err">播过 0 次</span></div>
+      <p class="speech">「悬壶」的壶指的是葫芦，郎中行医背着的药葫芦便由此而来。</p>
+      <div class="acts"><button class="textbtn">解除屏蔽</button><button class="textbtn">恢复</button><button class="iconbtn" aria-label="更多操作"><svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg></button></div>
+    </article>
+    <article class="card mat">
+      <div class="mathead"><span class="cb on"><svg viewBox="0 0 24 24"><path d="M5 12l4 4L19 6"/></svg></span><b class="title">静夜思（节选）</b></div>
+      <div class="meta">诗词 · #思乡 · 我的</div>
+      <p class="speech">床前明月光，疑是地上霜。举头望明月。</p>
+      <div class="acts"><button class="textbtn">恢复</button><button class="iconbtn" aria-label="更多操作"><svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg></button></div>
+    </article>
+  </section>
+</main>
+<a class="fab" href="material-editor.html"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>新建素材</a>
+<nav class="tabbar">
+  <a href="home.html"><svg viewBox="0 0 24 24"><path d="M9 4h6l-1 3h-4z"/><path d="M8 7h8v2a4 4 0 0 1-8 0z"/><path d="M12 13v3"/><path d="M9 20h6"/><path d="M12 16c-1.5 1-1.5 2.5 0 4 1.5-1.5 1.5-3 0-4z" class="fl"/></svg>陪伴</a>
+  <a href="plans.html"><svg viewBox="0 0 24 24"><path d="M12 3l9 5-9 5-9-5z"/><path d="M3 12.5l9 5 9-5"/><path d="M3 17l9 5 9-5"/></svg>方案</a>
+  <a class="active"><svg viewBox="0 0 24 24"><path d="M4 5a2 2 0 0 1 2-2h14v16H6a2 2 0 0 0-2 2z"/><path d="M4 19a2 2 0 0 1 2-2h14"/><path d="M8 7h8M8 11h6"/></svg>素材</a>
+  <a href="more.html"><svg viewBox="0 0 24 24"><circle cx="7" cy="7" r="2"/><circle cx="17" cy="7" r="2"/><circle cx="7" cy="17" r="2"/><circle cx="17" cy="17" r="2"/></svg>更多</a>
+</nav>
+<div class="batch"><div class="in"><span class="n">已选 2</span><button class="textbtn">标签</button><button class="textbtn danger">删除所选</button><button class="textbtn">取消</button></div></div>
+<div class="mask"></div>
+<div class="dialog import">
+  <h3>导入预览：5 条</h3>
+  <p>精确重复 1 条，近似重复 1 条</p>
+  <label class="ck"><span class="cb on"><svg viewBox="0 0 24 24"><path d="M5 12l4 4L19 6"/></svg></span>跳过与库内完全相同的条目</label>
+  <div class="dl">
+    <div class="drow"><b>静夜思</b><span class="pill idle">重复</span></div>
+    <div class="drow"><b>静夜思（节选）</b><span class="pill idle">近似：静夜思</span></div>
+    <div class="drow"><b>去皮与晾晒</b></div>
+    <div class="drow"><b>守株待兔</b></div>
+    <div class="drow"><b>拔苗助长</b></div>
+  </div>
+  <div class="dacts"><button class="textbtn gold">导入 3 条</button><button class="textbtn">取消</button></div>
+</div>
+<div class="dialog block">
+  <h3>屏蔽「悬壶济世」？</h3>
+  <p>调度器不再选用这条素材（可在此页回收站解除）。</p>
+  <div class="infield"><input type="text" placeholder="原因（可选）" aria-label="原因（可选）"></div>
+  <div class="dacts"><button class="textbtn danger">屏蔽</button><button class="textbtn gold">取消</button></div>
+</div>
+<div class="dialog tag">
+  <h3>批量标签</h3>
+  <div class="infield"><input type="text" placeholder="如：+治愈, 睡前, -旧标签" aria-label="批量标签"></div>
+  <div class="dacts"><button class="textbtn gold">应用</button><button class="textbtn">取消</button></div>
+</div>
+<div class="dialog del">
+  <h3>把「静夜思」移入回收站？</h3>
+  <p>软删除，可在回收站恢复。</p>
+  <div class="dacts"><button class="textbtn danger">删除</button><button class="textbtn gold">取消</button></div>
+</div>
+<div class="dialog dedupe">
+  <h3>近似重复 2 组（SimHash 汉明距离 ≤ 3）</h3>
+  <p>2 条相似：静夜思、静夜思（节选）<br>2 条相似：去皮、去皮与晾晒</p>
+  <div class="dacts"><button class="textbtn gold">保留首条，删其余</button><button class="textbtn">关闭</button></div>
+</div>
+</body>
+</html>

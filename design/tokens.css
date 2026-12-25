@@ -1,0 +1,39 @@
+/* 有声小筑 · 深夜书斋（方向 B 变体：近黑底 + 香槟金 + 宋体标题）
+   来源：夜里书斋的一盏灯——表面像上了漆的乌木，金色只给灯芯与关键操作。 */
+:root {
+  --color-bg: #0E0E10;
+  --color-surface: #19191C;
+  --color-surface-2: #242428;
+  --color-text: #F2EFE9;
+  --color-muted: #A19C93;
+  --color-line: #2C2C30;
+  --color-primary: #C9A86A;
+  --color-primary-ink: #17140E;
+  --color-accent: #E8B86B;        /* 烛光：播放中的光晕与状态点 */
+  --color-success: oklch(70% 0.12 150);
+  --color-warning: oklch(78% 0.13 80);
+  --color-danger: #D9635B;
+  --color-primary-soft: color-mix(in oklch, var(--color-primary) 14%, transparent);
+  --color-line-subtle: oklch(100% 0 0 / 0.07);
+
+  --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "HarmonyOS Sans SC", "MiSans", "Microsoft YaHei", system-ui, sans-serif;
+  --font-display: "Songti SC", "Noto Serif SC", "Source Han Serif SC", "STSong", serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+
+  --text-xs: 12px; --text-sm: 14px; --text-md: 16px; --text-lg: 20px; --text-xl: 24px; --text-2xl: 32px; --text-3xl: 40px;
+
+  --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 16px; --space-5: 24px; --space-6: 32px; --space-7: 48px;
+
+  --radius-sm: 10px; --radius-md: 14px; --radius-lg: 20px; --radius-xl: 28px; --radius-full: 999px;
+
+  --shadow-sm: 0 1px 2px oklch(0% 0 0 / 0.4);
+  --shadow-md: 0 8px 24px oklch(0% 0 0 / 0.45);
+  --shadow-lg: 0 24px 56px -12px oklch(0% 0 0 / 0.6);
+  --highlight: inset 0 1px 0 oklch(100% 0 0 / 0.06);
+  --glow: 0 0 0 6px color-mix(in oklch, var(--color-accent) 14%, transparent), 0 0 48px 8px color-mix(in oklch, var(--color-accent) 35%, transparent);
+
+  --dur-fast: 120ms; --dur: 200ms; --dur-sheet: 320ms;
+  --ease: cubic-bezier(.22, 1, .36, 1);
+  --ease-sheet: cubic-bezier(.32, .72, 0, 1);
+  --ease-spring: cubic-bezier(.34, 1.4, .64, 1);
+}

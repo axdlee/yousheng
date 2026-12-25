@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="dsh-design" content="app 390x844">
+<title>更多 · 有声小筑</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<style>
+  /* 「更多」根页：品牌页头 + 三组两列格子（内容 / 直播 / 设置） */
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .tile { min-height: 76px; display: flex; align-items: center; gap: 10px; padding: 0 14px; background: var(--color-surface); border: 1px solid var(--color-line-subtle); border-radius: var(--radius-md); box-shadow: var(--shadow-sm), var(--highlight); font-size: var(--text-md); font-weight: 500; transition: transform var(--dur-fast) var(--ease); }
+  .tile:active { transform: scale(.98); }
+  .tile .ico { width: 36px; height: 36px; border-radius: 11px; background: var(--color-primary-soft); color: var(--color-primary); display: grid; place-items: center; flex: none; }
+  .tile .ico svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .tile.solo { grid-column: 1 / -1; }
+</style>
+</head>
+<body>
+<div class="statusbar"><span>23:18</span><span class="icons">
+  <svg viewBox="0 0 24 24"><path d="M3 17h3v4H3zM8 13h3v8H8zM13 9h3v12h-3zM18 5h3v16h-3z"/></svg>
+  <svg viewBox="0 0 24 24"><path d="M2 9a15 15 0 0 1 20 0l-2 2.4A12 12 0 0 0 4 11.4zM6 13.5a9 9 0 0 1 12 0L16 16a6 6 0 0 0-8 0zM9.5 17.2a4 4 0 0 1 5 0L12 20z"/></svg>
+  <svg viewBox="0 0 24 24"><rect x="2" y="7" width="18" height="10" rx="3"/><rect x="20" y="10" width="2" height="4" rx="1"/></svg>
+</span></div>
+
+<main class="page">
+  <header class="brand">
+    <div><div class="name">更多</div><div class="greet">全部入口都在这里，按用途分四组</div></div>
+    <div class="seal"><svg viewBox="0 0 24 24"><path d="M9 4h6l-1 3h-4z"/><path d="M8 7h8v2a4 4 0 0 1-8 0z"/><path d="M12 13v3"/><path d="M9 20h6"/><path d="M12 16c-1.5 1-1.5 2.5 0 4 1.5-1.5 1.5-3 0-4z" class="fl"/></svg></div>
+  </header>
+
+  <section class="section">
+    <div class="label">内容</div>
+    <div class="grid2">
+      <a class="tile" href="studio.html"><span class="ico"><svg viewBox="0 0 24 24"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z"/></svg></span>AI 创作室</a>
+      <a class="tile" href="knowledge.html"><span class="ico"><svg viewBox="0 0 24 24"><path d="M4 5a2 2 0 0 1 2-2h6v16H6a2 2 0 0 0-2 2z"/><path d="M20 5a2 2 0 0 0-2-2h-6v16h6a2 2 0 0 1 2 2z"/></svg></span>主播知识库</a>
+      <a class="tile"><span class="ico"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></svg></span>播放历史</a>
+      <a class="tile"><span class="ico"><svg viewBox="0 0 24 24"><path d="M9 18V6l10-2v12"/><circle cx="7" cy="18" r="2"/><circle cx="17" cy="16" r="2"/></svg></span>音乐中心</a>
+    </div>
+  </section>
+
+  <!-- 2026-12-19 瘦身：「声音」组并入「直播」 -->
+  <section class="section">
+    <div class="label">直播</div>
+    <div class="grid2">
+      <a class="tile"><span class="ico"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-7 8-7s8 3 8 7"/></svg></span>主播设定</a>
+      <a class="tile" href="voices.html"><span class="ico"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></span>音色管理</a>
+      <a class="tile"><span class="ico"><svg viewBox="0 0 24 24"><path d="M4 12h2M8 8v8M12 5v14M16 8v8M20 10v4"/></svg></span>语音控制</a>
+      <a class="tile"><span class="ico"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg></span>智能偏好</a>
+      <a class="tile" href="remote.html"><span class="ico"><svg viewBox="0 0 24 24"><rect x="5" y="8" width="14" height="11" rx="3"/><path d="M12 8V5"/><circle cx="12" cy="4" r="1"/><path d="M9 13h.01M15 13h.01M9 16h6"/></svg></span>遥控</a>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="label">设置</div>
+    <div class="grid2">
+      <a class="tile"><span class="ico"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></span>AI 设置</a>
+      <a class="tile"><span class="ico"><svg viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg></span>运行诊断</a>
+      <a class="tile"><span class="ico"><svg viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v12c0 1.7 3.1 3 7 3s7-1.3 7-3V6"/><path d="M5 12c0 1.7 3.1 3 7 3s7-1.3 7-3"/></svg></span>数据管理</a>
+      <a class="tile"><span class="ico"><svg viewBox="0 0 24 24"><path d="M10 3v6l-5 9a2 2 0 0 0 1.8 3h10.4a2 2 0 0 0 1.8-3l-5-9V3"/><path d="M8 3h8M7.5 15h9"/></svg></span>阶段 00 探针</a>
+    </div>
+  </section>
+</main>
+
+<nav class="tabbar">
+  <a href="home.html"><svg viewBox="0 0 24 24"><path d="M9 4h6l-1 3h-4z"/><path d="M8 7h8v2a4 4 0 0 1-8 0z"/><path d="M12 13v3"/><path d="M9 20h6"/><path d="M12 16c-1.5 1-1.5 2.5 0 4 1.5-1.5 1.5-3 0-4z" class="fl"/></svg>陪伴</a>
+  <a href="plans.html"><svg viewBox="0 0 24 24"><path d="M12 3l9 5-9 5-9-5z"/><path d="M3 12.5l9 5 9-5"/><path d="M3 17l9 5 9-5"/></svg>方案</a>
+  <a href="materials.html"><svg viewBox="0 0 24 24"><path d="M4 5a2 2 0 0 1 2-2h14v16H6a2 2 0 0 0-2 2z"/><path d="M4 19a2 2 0 0 1 2-2h14"/><path d="M8 7h8M8 11h6"/></svg>素材</a>
+  <a class="active"><svg viewBox="0 0 24 24"><circle cx="7" cy="7" r="2"/><circle cx="17" cy="7" r="2"/><circle cx="7" cy="17" r="2"/><circle cx="17" cy="17" r="2"/></svg>更多</a>
+</nav>
+</body>
+</html>

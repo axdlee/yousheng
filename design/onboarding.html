@@ -1,0 +1,19 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="dsh-design" content="app 390x844"><title>引导 · 主播档案 · 有声小筑</title><link rel="stylesheet" href="tokens.css"><link rel="stylesheet" href="app.css">
+<style>
+.wiz{display:flex;gap:6px;margin:6px 0 18px}.wiz i{flex:1;height:3px;border-radius:2px;background:var(--color-line)}.wiz i.on{background:var(--color-primary)}.wiz i.done{background:color-mix(in srgb,var(--color-primary) 55%,var(--color-line))}
+.step-kicker{font-size:12px;color:var(--color-muted);letter-spacing:.08em;margin-bottom:6px}.step-title{font-family:var(--font-display);font-size:26px;line-height:1.3;margin:0 0 8px}.step-sub{font-size:13px;color:var(--color-muted);line-height:1.6;margin:0 0 18px}
+.quote{font-size:14px;line-height:1.7;color:var(--color-text);padding:12px 14px;border-radius:12px;background:var(--color-surface-2);border:1px solid var(--color-line);margin:0 0 14px}
+.kv{display:flex;gap:10px;padding:9px 0;border-bottom:1px solid var(--color-line);font-size:13px}.kv:last-child{border-bottom:0}.kv b{width:56px;color:var(--color-muted);font-weight:500}.kv span{color:var(--color-text)}
+.chk{display:flex;align-items:center;gap:10px;padding:10px 0;font-size:14px;border-bottom:1px solid var(--color-line)}.chk:last-child{border-bottom:0}.chk .dot{width:18px;height:18px;border-radius:50%;border:1.5px solid var(--color-primary);flex:none;display:grid;place-items:center;font-size:11px;color:var(--color-primary)}.chk .dot.ok{background:var(--color-primary);color:var(--color-primary-ink);border-color:var(--color-primary)}.chk .dot.run{border-color:transparent;border-top-color:var(--color-primary);animation:spin 1s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}.chk small{display:block;color:var(--color-muted);font-size:12px;margin-top:2px}.chk .st{margin-left:auto;font-size:12px;color:var(--color-muted)}
+.foot{display:flex;gap:10px;margin-top:18px}.foot .btn{flex:1}.foot .btn.ghost{flex:0 0 auto;padding:0 18px}
+</style></head><body><div class="statusbar"><span>9:41</span><span>●●● ⌁ ▮</span></div><main class="page" style="padding-top:8px">
+<div class="wiz"><i class="done"></i><i class="done"></i><i class="on"></i><i></i><i></i></div>
+<p class="step-kicker">第 3 步 · 共 5 步</p><h1 class="step-title">先认识一下主播</h1><p class="step-sub">用一两句话介绍你的直播：做什么、给谁看、什么语气。AI 会整理成档案，之后所有内容都按这份档案来写。</p>
+<div class="card" style="padding:14px 14px 12px"><div class="field" style="margin:0"><span style="color:var(--color-text);font-size:15px;line-height:1.6">我做竹编藤编八年了，直播间主要给喜欢手作的年轻人看，说话像老朋友，不端着。</span></div></div>
+<div style="display:flex;gap:10px;margin:12px 0 16px"><button class="btn btn-primary" style="flex:1">AI 帮我整理</button><button class="btn btn-ghost">手动填写</button></div>
+<div class="label">整理结果 · 可改</div><div class="card" style="padding:4px 16px 6px">
+<div class="kv"><b>主播名</b><span>阿禾</span></div><div class="kv"><b>主题</b><span>竹编 · 藤编</span></div><div class="kv"><b>背景</b><span>做竹编藤编八年，待补充：常用什么材料？</span></div><div class="kv"><b>语气</b><span>像老朋友聊天，温和不说教</span></div><div class="kv"><b>观众</b><span>喜欢手作的年轻人</span></div>
+</div>
+<div class="foot"><button class="btn btn-ghost">上一步</button><button class="btn btn-primary">就用这个，下一步</button></div>
+</main></body></html>

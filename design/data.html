@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark" data-state="default">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="dsh-design" content="app 390x844">
+<meta name="dsh-states" content="default:默认, banner-saved:备份成功横幅, banner-fail:备份失败红卡, busy-preflight:预检中(不停播), restore-confirm:恢复二次确认, clear-confirm:清理缓存确认, reset-confirm:重置全部数据确认, cache-cleared:清理完成成功横幅, cache-err:清理失败红卡">
+<title>数据管理 · 有声小筑</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<style>
+
+.page { padding-bottom: 96px; }
+.paper-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.row3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.help { flex: none; width: 26px; height: 26px; border-radius: 50%; border: 1px solid var(--color-line-subtle); color: var(--color-muted); display: inline-grid; place-items: center; font-size: 13px; }
+.cap-row { display: flex; align-items: center; gap: 8px; margin: 6px 0 2px; }
+.cache-num { font-size: var(--text-md); color: var(--color-text); }
+.cap-title { margin: 12px 0 4px; font-size: var(--text-sm); font-weight: 500; color: var(--color-text); }
+.banner { display: none; align-items: flex-start; gap: 10px; margin-top: 12px; padding: 12px 14px; border-radius: var(--radius-md); font-size: var(--text-sm); line-height: 1.65; border: 1px solid; }
+.banner .b-txt { flex: 1; min-width: 0; white-space: pre-line; }
+.banner .b-x { flex: none; width: 32px; height: 32px; margin: -6px -8px 0 0; display: grid; place-items: center; color: inherit; opacity: .8; }
+.banner .b-x svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; }
+.banner.error { background: color-mix(in oklch, var(--color-danger) 12%, transparent); border-color: color-mix(in oklch, var(--color-danger) 42%, transparent); color: #F1A19C; }
+.banner.success { background: var(--color-primary-soft); border-color: color-mix(in oklch, var(--color-primary) 38%, transparent); color: var(--color-primary); }
+.banner.info { background: var(--color-surface-2); border-color: var(--color-line-subtle); color: var(--color-muted); }
+.banner.success svg.lead, .banner.progress svg.lead { flex: none; width: 16px; height: 16px; margin-top: 4px; fill: none; stroke: currentColor; stroke-width: 2.2; }
+.banner .act-link { color: inherit; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; margin-left: 6px; white-space: nowrap; }
+.spin { flex: none; width: 16px; height: 16px; margin-top: 4px; border-radius: 50%; border: 2px solid color-mix(in oklch, var(--color-primary) 25%, transparent); border-top-color: var(--color-primary); animation: sp 1s linear infinite; }
+@keyframes sp { to { transform: rotate(360deg); } }
+.tbtn { min-height: 44px; padding: 0 12px; border: 0; background: none; color: var(--color-primary); font-weight: 600; font-size: var(--text-sm); }
+.tbtn.danger { color: var(--color-danger); }
+.tbtn.plain { color: var(--color-text); font-weight: 500; }
+.btn-danger { background: transparent; border-color: var(--color-danger); color: var(--color-danger); }
+.btn:disabled { opacity: .38; }
+.mask, .dlg { display: none; }
+.mask { position: fixed; inset: 0; background: color-mix(in oklch, var(--color-bg) 72%, transparent); z-index: 30; }
+.dlg { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(330px, calc(100vw - 44px)); background: var(--color-surface); border: 1px solid var(--color-line-subtle); border-radius: var(--radius-lg); padding: 22px 22px 12px; z-index: 40; box-shadow: var(--shadow-lg); }
+.dlg h3 { margin: 0 0 12px; font: 500 var(--text-lg)/1.35 var(--font-display); letter-spacing: .04em; }
+.dlg p { margin: 0; font-size: var(--text-sm); color: var(--color-muted); line-height: 1.7; white-space: pre-line; }
+.dlg .btns { display: flex; justify-content: flex-end; align-items: center; gap: 6px; margin: 12px -12px 0 0; }
+.banner.progress { display: none; }
+html[data-state='busy-preflight'] .banner.preflight { display: flex; }
+html[data-state='busy-preflight'] .tbtn, html[data-state='busy-preflight'] .cap-row .chip { opacity: .38; pointer-events: none; }
+html[data-state='banner-saved'] .banner.saved { display: flex; }
+html[data-state='banner-fail'] .banner.fail { display: flex; }
+html[data-state='cache-cleared'] .banner.cleared { display: flex; }
+html[data-state='cache-err'] .banner.cacheerr { display: flex; }
+html[data-state='restore-confirm'] .mask, html[data-state='restore-confirm'] .dlg.restore { display: block; }
+html[data-state='clear-confirm'] .mask, html[data-state='clear-confirm'] .dlg.clear { display: block; }
+html[data-state='reset-confirm'] .mask, html[data-state='reset-confirm'] .dlg.reset { display: block; }
+
+</style>
+</head>
+<body>
+<div class="statusbar"><span>23:18</span><span class="icons">
+  <svg viewBox="0 0 24 24"><path d="M3 17h3v4H3zM8 13h3v8H8zM13 9h3v12h-13z"/></svg>
+  <svg viewBox="0 0 24 24"><path d="M2 9a15 15 0 0 1 20 0l-2 2.4A12 12 0 0 0 4 11.4zM6 13.5a9 9 0 0 1 12 0L16 16a6 6 0 0 0-8 0zM9.5 17.2a4 4 0 0 1 5 0L12 20z"/></svg>
+  <svg viewBox="0 0 24 24"><rect x="2" y="7" width="18" height="10" rx="3"/><rect x="20" y="10" width="2" height="4" rx="1"/></svg>
+</span></div>
+<main class="page">
+  <section class="section">
+    <div class="card">
+      <div class="paper-row"><span class="card-title" style="font:500 var(--text-lg)/1.3 var(--font-display);letter-spacing:.04em">备份与恢复</span><span class="help" aria-label="说明">?</span></div>
+      <p class="desc">建议换手机、大改方案前或升级前先备份一份到下载目录</p>
+      <div class="btn-row">
+        <button class="btn btn-ghost"><svg viewBox="0 0 24 24" style="width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2"><path d="M12 16V4M7 9l5-5 5 5M4 20h16"/></svg>备份到文件</button>
+        <button class="btn btn-ghost"><svg viewBox="0 0 24 24" style="width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2"><path d="M12 4v12M7 11l5 5 5-5M4 20h16"/></svg>从文件恢复</button>
+      </div>
+      <div class="banner progress preflight"><span class="spin"></span><div class="b-txt">正在检查备份文件是否完整、版本是否兼容（不会改动当前数据）…</div></div>
+      <div class="banner success saved"><svg class="lead" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 12l3 3 5-5"/></svg><div class="b-txt">备份已存到「yousheng-backup-20261224-0915.zip」（不含 API Key，换手机后记得在新机重新填 Key）</div><span class="b-x"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></span></div>
+      <div class="banner error fail"><div class="b-txt">备份失败：写入文件时出错，请换个位置再试</div><span class="b-x"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></span></div>
+    </div>
+  </section>
+  <section class="section">
+    <div class="card">
+      <div class="paper-row"><span class="cache-num">缓存空间：<b style="font-weight:500">128.4 MB</b></span><span class="help" aria-label="说明">?</span></div>
+      <div class="cap-title">自动清理上限</div>
+      <p class="desc" style="margin-bottom:8px">缓存超过上限时自动清理最久没听的语音（正在播和接下来几条保留）</p>
+      <div class="cap-row chips"><span class="chip">1 GB</span><span class="chip active">2 GB</span><span class="chip">4 GB</span><span class="chip">8 GB</span><span class="chip">不限</span></div>
+      <div class="btn-row">
+        <button class="btn btn-ghost">清理缓存</button>
+        <button class="btn btn-ghost btn-danger"><svg viewBox="0 0 24 24" style="width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg>重置全部数据</button>
+      </div>
+      <div class="banner success cleared"><svg class="lead" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 12l3 3 5-5"/></svg><div class="b-txt">已释放 96.2 MB，当前缓存 32.2 MB。文字素材、方案、设置和底乐都没有动。</div><span class="b-x"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></span></div>
+      <div class="banner error cacheerr"><div class="b-txt">没能停止当前播讲，没有清理缓存。请先回首页停止播讲再试。</div><span class="b-x"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></span></div>
+    </div>
+  </section>
+</main>
+
+<div class="mask"></div>
+<!-- 清理缓存确认 -->
+<div class="dlg clear" role="dialog" aria-labelledby="clear-t">
+  <h3 id="clear-t">清理缓存？</h3>
+  <p>这会删除已合成的语音缓存和临时文件，释放存储空间；文字素材、方案、设置、底乐文件都不受影响。
+
+如果正在播讲，需要先停播再清理，清理完回首页点「开始」即可继续听。</p>
+  <div class="btns"><button class="tbtn plain">取消</button><button class="tbtn">清理缓存</button></div>
+</div>
+<!-- 恢复二次确认（预检通过后才弹；点确认才停播） -->
+<div class="dlg restore" role="dialog" aria-labelledby="restore-t">
+  <h3 id="restore-t">确认恢复这份备份？</h3>
+  <p style="white-space:normal">备份时间：2026-12-24 09:10　App 0.4.3　数据版本 v12
+素材 67 条 · 方案 5 个 · 栏目 13 个 · 声音 9 个 · 音乐 7 首
+这份备份不含 API Key 与遥控配对。
+
+恢复后，备份里的素材、方案、栏目与偏好会覆盖本机当前内容（Key 与本机遥控配对保持不变）。如果你正在听节目，点「停播并恢复」才会暂停播讲；点「取消」什么都不会改。</p>
+  <div class="btns"><button class="tbtn plain">取消</button><button class="tbtn danger">停播并恢复</button></div>
+</div>
+<!-- 重置全部数据确认 -->
+<div class="dlg reset" role="dialog" aria-labelledby="reset-t">
+  <h3 id="reset-t">重置全部数据？</h3>
+  <p>这会删除本机的全部素材、方案、栏目、历史、设置（包括已保存的 API Key）、导入的音乐，以及本机克隆的参考音频，恢复到刚安装时的样子。
+
+内置模型和 App 自带底乐会保留。操作不可撤销，建议先点「备份到文件」。</p>
+  <div class="btns"><button class="tbtn plain">取消</button><button class="tbtn danger">确认重置全部数据</button></div>
+</div>
+</body>
+</html>

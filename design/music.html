@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark" data-state="default">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="dsh-design" content="app 390x844">
+<meta name="dsh-states" content="default:曲库列表, playing:试听中, empty:空曲库空态, nomatch:搜索无匹配, import-ready:导入弹窗已预检, importing:正在导入, import-error:预检错误(超50MB), import-failed:导入失败可重试, category:选择分类弹窗, delete:删除确认, credits:展开内置底乐署名">
+<title>音乐中心 · 有声小筑</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<style>
+
+.page { padding-bottom: 96px; }
+.topbar .tbtn { color: var(--color-primary); font-weight: 600; font-size: var(--text-sm); min-height: 44px; padding: 0 4px; border: 0; background: none; }
+.searchrow { display: flex; align-items: center; gap: 8px; background: var(--color-bg); border: 1px solid var(--color-line-subtle); border-radius: var(--radius-md); padding: 0 14px; min-height: 46px; margin-bottom: 10px; }
+.searchrow svg { width: 16px; height: 16px; fill: none; stroke: var(--color-muted); stroke-width: 2; }
+.searchrow input { flex: 1; min-width: 0; background: none; border: 0; outline: 0; color: var(--color-text); font: 14px var(--font-sans); padding: 10px 0; }
+.chips { margin: 0 0 6px; }
+.track { background: var(--color-surface); border: 1px solid var(--color-line-subtle); border-radius: var(--radius-lg); padding: 14px 14px 12px; margin-bottom: 10px; }
+.track-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.track-title { font-size: var(--text-md); font-weight: 500; color: var(--color-text); display: flex; align-items: center; gap: 5px; }
+.track-title .star { color: var(--color-primary); fill: var(--color-primary); width: 15px; height: 15px; }
+.track-sub { margin-top: 3px; font-size: var(--text-xs); color: var(--color-muted); font-variant-numeric: tabular-nums; }
+.starbtn { flex: none; width: 44px; height: 44px; margin: -8px -8px 0 0; background: none; border: 0; color: var(--color-muted); display: grid; place-items: center; }
+.starbtn svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.9; }
+.starbtn.on { color: var(--color-primary); } .starbtn.on svg { fill: var(--color-primary); }
+.track-btns { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+.track-btns .btn { min-height: 40px; padding: 0 14px; font-size: var(--text-sm); gap: 5px; }
+.track-btns .btn svg { width: 14px; height: 14px; fill: currentColor; }
+.banner { display: none; align-items: flex-start; gap: 10px; margin: 0 0 10px; padding: 12px 14px; border-radius: var(--radius-md); font-size: var(--text-sm); line-height: 1.65; border: 1px solid; }
+.banner .b-txt { flex: 1; min-width: 0; white-space: pre-line; }
+.banner .b-x { flex: none; width: 32px; height: 32px; margin: -6px -8px 0 0; display: grid; place-items: center; color: inherit; opacity: .8; }
+.banner .b-x svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; }
+.banner.error { background: color-mix(in oklch, var(--color-danger) 12%, transparent); border-color: color-mix(in oklch, var(--color-danger) 42%, transparent); color: #F1A19C; }
+.banner.progress { background: var(--color-primary-soft); border-color: color-mix(in oklch, var(--color-primary) 28%, transparent); color: var(--color-primary); }
+.banner .act-link { color: inherit; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; margin-left: 6px; white-space: nowrap; }
+.spin { flex: none; width: 16px; height: 16px; margin-top: 4px; border-radius: 50%; border: 2px solid color-mix(in oklch, var(--color-primary) 25%, transparent); border-top-color: var(--color-primary); animation: sp 1s linear infinite; }
+@keyframes sp { to { transform: rotate(360deg); } }
+.credits { background: var(--color-surface); border: 1px solid var(--color-line-subtle); border-radius: var(--radius-lg); padding: 12px 14px; margin-top: 4px; }
+.credits-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.credits-title { font-size: var(--text-sm); font-weight: 500; color: var(--color-text); }
+.credits-sub { font-size: var(--text-xs); color: var(--color-muted); margin-top: 2px; }
+.credits-more { display: none; margin-top: 8px; font-size: var(--text-xs); color: var(--color-muted); line-height: 1.65; }
+html[data-state='credits'] .credits-more { display: block; }
+html[data-state='credits'] .credits-toggle .open { display: none; }
+.credits-toggle .close { display: none; }
+html[data-state='credits'] .credits-toggle .close { display: inline; }
+.mask, .dlg, .sheet { display: none; }
+.mask { position: fixed; inset: 0; background: color-mix(in oklch, var(--color-bg) 72%, transparent); z-index: 30; }
+.dlg { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(330px, calc(100vw - 44px)); background: var(--color-surface); border: 1px solid var(--color-line-subtle); border-radius: var(--radius-lg); padding: 22px 22px 12px; z-index: 40; box-shadow: var(--shadow-lg); }
+.dlg h3 { margin: 0 0 12px; font: 500 var(--text-lg)/1.35 var(--font-display); letter-spacing: .04em; }
+.dlg p { margin: 0; font-size: var(--text-sm); color: var(--color-muted); line-height: 1.7; white-space: pre-line; }
+.dlg .btns { display: flex; justify-content: flex-end; align-items: center; gap: 6px; margin: 12px -12px 0 0; }
+.tbtn { min-height: 44px; padding: 0 12px; border: 0; background: none; color: var(--color-primary); font-weight: 600; font-size: var(--text-sm); white-space: nowrap; display: inline-flex; align-items: center; }
+.tbtn.danger { color: var(--color-danger); }
+.tbtn.plain { color: var(--color-text); font-weight: 500; }
+.tbtn.sub { color: var(--color-muted); font-weight: 500; }
+.btn:disabled { opacity: .38; }
+.chips.wrap { flex-wrap: wrap; overflow: visible; margin: 0; gap: 8px; }
+.field input { min-width: 0; width: 100%; }
+.in { display: block; margin-top: 12px; } .in .lab { display: block; margin-bottom: 6px; font-size: var(--text-xs); color: var(--color-muted); line-height: 1.5; }
+.cap { font-size: var(--text-sm); color: var(--color-muted); }
+.filecard { background: var(--color-bg); border: 1px solid var(--color-line-subtle); border-radius: var(--radius-md); padding: 12px 14px; margin-bottom: 10px; }
+.filecard b { display: block; font-size: var(--text-md); font-weight: 500; color: var(--color-text); word-break: break-all; }
+.filecard small { display: block; margin-top: 3px; font-size: var(--text-xs); color: var(--color-muted); }
+.empty { text-align: center; color: var(--color-muted); padding: 34px 12px 26px; font-size: var(--text-sm); line-height: 1.65; }
+.empty .eicon { width: 54px; height: 54px; margin: 0 auto 14px; border-radius: 50%; display: grid; place-items: center; background: var(--color-primary-soft); color: var(--color-primary); }
+.empty .eicon svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.8; }
+.empty b { display: block; color: var(--color-text); font: 500 var(--text-xl)/1.4 var(--font-display); letter-spacing: .04em; margin-bottom: 8px; }
+.empty .btn { margin-top: 14px; min-width: 160px; }
+.empty .btn + .btn { margin-left: 8px; }
+.b-up { display: none; }
+html[data-state='import-error'] .btn-cancel { display: none; }
+html[data-state='importing'] #imp-t { }
+.cap { margin-top: 12px; }
+.btn-retry, .btn-otherfile { display: none; }
+html[data-state='importing'] .b-importing, html[data-state='import-failed'] .b-importfail { display: flex; }
+html[data-state='playing'] .btn-play-idle { display: none; } .btn-stop { display: none; } html[data-state='playing'] .btn-stop { display: inline-flex; }
+html[data-state='empty'] .real-list, html[data-state='nomatch'] .real-list, html[data-state='empty'] .chips-row, html[data-state='nomatch'] .chips-row { display: none; }
+html[data-state='default'] .empty, html[data-state='playing'] .empty, html[data-state='import-ready'] .empty, html[data-state='importing'] .empty, html[data-state='import-error'] .empty, html[data-state='import-failed'] .empty, html[data-state='category'] .empty, html[data-state='delete'] .empty, html[data-state='credits'] .empty { display: none; }
+html[data-state='empty'] .e-empty { display: block; } html[data-state='nomatch'] .e-nomatch { display: block; }
+.dlg-import { width: min(340px, calc(100vw - 40px)); z-index: 41; }
+html[data-state='import-ready'] .mask, html[data-state='importing'] .mask, html[data-state='import-error'] .mask, html[data-state='import-failed'] .mask, html[data-state='import-ready'] .dlg-import, html[data-state='importing'] .dlg-import, html[data-state='import-error'] .dlg-import, html[data-state='import-failed'] .dlg-import { display: block; }
+html[data-state='import-error'] .probe-err { display: flex; }
+html[data-state='importing'] .probe-prog { display: flex; } html[data-state='importing'] .filecard { display: none; } html[data-state='importing'] .btn-cancel { display: none; } html[data-state='importing'] .btn-import { display: none; }
+html[data-state='import-error'] .btn-import, html[data-state='importing'] .btn-import { display: none; }
+html[data-state='import-failed'] .btn-import { display: none; }
+html[data-state='import-failed'] .btn-retry, html[data-state='import-error'] .btn-otherfile, html[data-state='importing'] .btn-dismiss-none { display: inline-flex; }
+.btn-retry, .btn-otherfile, .btn-dismiss-none { display: none; }
+html[data-state='category'] .mask, html[data-state='category'] .sheet.cat { display: block; }
+html[data-state='delete'] .mask, html[data-state='delete'] .dlg.del { display: block; }
+.sheet { position: fixed; left: 0; right: 0; bottom: 0; z-index: 35; margin: 0 auto; max-width: 560px; background: var(--color-surface); border: 1px solid var(--color-line-subtle); border-bottom: 0; border-radius: var(--radius-xl) var(--radius-xl) 0 0; box-shadow: var(--shadow-lg); padding: 18px 20px 22px; }
+.sheet h2 { margin: 0 0 10px; font: 500 var(--text-lg)/1.3 var(--font-display); letter-spacing: .06em; }
+.sheet .chips.wrap .chip { min-height: 40px; display: inline-flex; align-items: center; }
+.sheet .sfoot { display: flex; justify-content: flex-end; margin-top: 8px; padding-top: 6px; border-top: 1px solid var(--color-line-subtle); }
+
+</style>
+</head>
+<body>
+<div class="statusbar"><span>23:18</span><span class="icons">
+  <svg viewBox="0 0 24 24"><path d="M3 17h3v4H3zM8 13h3v8H8zM13 9h3v12h-13z"/></svg>
+  <svg viewBox="0 0 24 24"><path d="M2 9a15 15 0 0 1 20 0l-2 2.4A12 12 0 0 0 4 11.4zM6 13.5a9 9 0 0 1 12 0L16 16a6 6 0 0 0-8 0zM9.5 17.2a4 4 0 0 1 5 0L12 20z"/></svg>
+  <svg viewBox="0 0 24 24"><rect x="2" y="7" width="18" height="10" rx="3"/><rect x="20" y="10" width="2" height="4" rx="1"/></svg>
+</span></div>
+<main class="page">
+  <section class="section">
+    <div class="label">曲库</div>
+    <div class="searchrow"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg><input type="text" placeholder="搜索曲名或分类" aria-label="搜索"></div>
+    <div class="chips chips-row"><span class="chip active">全部</span><span class="chip">轻音乐</span><span class="chip">古风</span><span class="chip">环境</span><span class="chip">欢快</span><span class="chip">钢琴</span><span class="chip">其他</span></div>
+    <div class="banner progress b-importing"><span class="spin"></span><div class="b-txt">正在复制音频到曲库，完成后会自动出现在列表里…</div></div>
+    <div class="banner error b-importfail"><div class="b-txt">上次导入未完成：读取音频文件失败<span class="act-link">重新导入</span></div><span class="b-x"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></span></div>
+    <div class="empty e-empty"><div class="eicon"><svg viewBox="0 0 24 24"><path d="M9 18V6l11-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="17.5" cy="16" r="2.5"/></svg></div><b>曲库还是空的</b>导入手机里的 MP3 / WAV / FLAC 等音频当直播底乐，单个不超过 50 MB。<div><button class="btn btn-primary">导入音频</button></div></div>
+    <div class="empty e-nomatch"><div class="eicon"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4M8 11h6"/></svg></div><b>没有匹配的曲子</b>换个关键词，或清空分类筛选看看（共 7 首）。<div><button class="btn btn-primary">清空筛选</button><button class="btn btn-ghost">导入音频</button></div></div>
+    <div class="real-list">
+      <div class="track">
+        <div class="track-top"><div><div class="track-title">夜琴</div><div class="track-sub">钢琴 · 249 秒 · 内置</div></div><button class="starbtn" aria-label="收藏"><svg viewBox="0 0 24 24"><path d="M12 3l2.8 5.9 6.4.8-4.7 4.4 1.2 6.4L12 17.4 6.3 20.5l1.2-6.4L2.8 9.7l6.4-.8z"/></svg></button></div>
+        <div class="track-btns"><button class="btn btn-ghost"><svg viewBox="0 0 24 24"><path d="M7 4l13 8-13 8z"/></svg>试听</button><button class="btn btn-ghost">分类</button></div>
+      </div>
+      <div class="track">
+        <div class="track-top"><div><div class="track-title"><svg class="star" viewBox="0 0 24 24"><path d="M12 3l2.8 5.9 6.4.8-4.7 4.4 1.2 6.4L12 17.4 6.3 20.5l1.2-6.4L2.8 9.7l6.4-.8z"/></svg>静思</div><div class="track-sub">轻音乐 · 177 秒 · 内置</div></div><button class="starbtn on" aria-label="取消收藏"><svg viewBox="0 0 24 24"><path d="M12 3l2.8 5.9 6.4.8-4.7 4.4 1.2 6.4L12 17.4 6.3 20.5l1.2-6.4L2.8 9.7l6.4-.8z"/></svg></button></div>
+        <div class="track-btns"><button class="btn btn-ghost"><svg viewBox="0 0 24 24"><path d="M7 4l13 8-13 8z"/></svg>试听</button><button class="btn btn-ghost">分类</button></div>
+      </div>
+      <div class="track">
+        <div class="track-top"><div><div class="track-title">流光</div><div class="track-sub">环境 · 300 秒 · 内置</div></div><button class="starbtn" aria-label="收藏"><svg viewBox="0 0 24 24"><path d="M12 3l2.8 5.9 6.4.8-4.7 4.4 1.2 6.4L12 17.4 6.3 20.5l1.2-6.4L2.8 9.7l6.4-.8z"/></svg></button></div>
+        <div class="track-btns"><button class="btn btn-ghost"><svg viewBox="0 0 24 24"><path d="M7 4l13 8-13 8z"/></svg>试听</button><button class="btn btn-ghost">分类</button></div>
+      </div>
+      <div class="track">
+        <div class="track-top"><div><div class="track-title">暖日</div><div class="track-sub">欢快 · 363 秒 · 内置</div></div><button class="starbtn" aria-label="收藏"><svg viewBox="0 0 24 24"><path d="M12 3l2.8 5.9 6.4.8-4.7 4.4 1.2 6.4L12 17.4 6.3 20.5l1.2-6.4L2.8 9.7l6.4-.8z"/></svg></button></div>
+        <div class="track-btns"><button class="btn btn-ghost"><svg viewBox="0 0 24 24"><path d="M7 4l13 8-13 8z"/></svg>试听</button><button class="btn btn-ghost">分类</button></div>
+      </div>
+      <div class="track">
+        <div class="track-top"><div><div class="track-title">午后</div><div class="track-sub">欢快 · 193 秒 · 内置</div></div><button class="starbtn" aria-label="收藏"><svg viewBox="0 0 24 24"><path d="M12 3l2.8 5.9 6.4.8-4.7 4.4 1.2 6.4L12 17.4 6.3 20.5l1.2-6.4L2.8 9.7l6.4-.8z"/></svg></button></div>
+        <div class="track-btns"><button class="btn btn-ghost"><svg viewBox="0 0 24 24"><path d="M7 4l13 8-13 8z"/></svg>试听</button><button class="btn btn-ghost">分类</button></div>
+      </div>
+      <div class="track">
+        <div class="track-top"><div><div class="track-title">筝城</div><div class="track-sub">古风 · 114 秒 · 内置</div></div><button class="starbtn" aria-label="收藏"><svg viewBox="0 0 24 24"><path d="M12 3l2.8 5.9 6.4.8-4.7 4.4 1.2 6.4L12 17.4 6.3 20.5l1.2-6.4L2.8 9.7l6.4-.8z"/></svg></button></div>
+        <div class="track-btns"><button class="btn btn-ghost"><svg viewBox="0 0 24 24"><path d="M7 4l13 8-13 8z"/></svg>试听</button><button class="btn btn-ghost">分类</button></div>
+      </div>
+      <div class="track">
+        <div class="track-top"><div><div class="track-title">川火</div><div class="track-sub">古风 · 400 秒 · 内置</div></div><button class="starbtn" aria-label="收藏"><svg viewBox="0 0 24 24"><path d="M12 3l2.8 5.9 6.4.8-4.7 4.4 1.2 6.4L12 17.4 6.3 20.5l1.2-6.4L2.8 9.7l6.4-.8z"/></svg></button></div>
+        <div class="track-btns"><button class="btn btn-ghost"><svg viewBox="0 0 24 24"><path d="M7 4l13 8-13 8z"/></svg>试听</button><button class="btn btn-ghost">分类</button></div>
+      </div>
+      <div class="track">
+        <div class="track-top"><div><div class="track-title">清晨的西湖</div><div class="track-sub">轻音乐 · 182 秒 · 本地</div></div><button class="starbtn" aria-label="收藏"><svg viewBox="0 0 24 24"><path d="M12 3l2.8 5.9 6.4.8-4.7 4.4 1.2 6.4L12 17.4 6.3 20.5l1.2-6.4L2.8 9.7l6.4-.8z"/></svg></button></div>
+        <div class="track-btns"><button class="btn btn-ghost btn-play-idle"><svg viewBox="0 0 24 24"><path d="M7 4l13 8-13 8z"/></svg>试听</button><button class="btn btn-ghost btn-stop"><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1.5"/></svg>停止</button><button class="btn btn-ghost">分类</button><button class="btn btn-ghost">删除</button></div>
+      </div>
+    </div>
+    <div class="credits">
+      <div class="credits-top"><div><div class="credits-title">关于内置底乐</div><div class="credits-sub">7 首 · Kevin MacLeod · CC BY 4.0</div></div><button class="tbtn credits-toggle"><span class="open">展开</span><span class="close">收起</span></button></div>
+      <div class="credits-more">内置曲来源 incompetech.com，许可证 CC BY 4.0（creativecommons.org/licenses/by/4.0/）。内置曲已重新编码并统一响度；「流光」截取原曲前 5 分钟。</div>
+    </div>
+  </section>
+</main>
+
+<div class="mask"></div>
+<!-- 导入弹窗 -->
+<div class="dlg dlg-import" role="dialog" aria-labelledby="imp-t">
+  <h3 id="imp-t" style="font:500 var(--text-lg)/1.35 var(--font-display);margin:0 0 12px">导入到底乐库</h3>
+  <div class="banner progress probe-prog" style="margin:0 0 10px"><span class="spin"></span><div class="b-txt">正在读取文件信息…</div></div>
+  <div class="filecard"><b>清晨的西湖.mp3</b><small>MP3 · 6.2 MB / 上限 50 MB</small></div>
+  <div class="banner error probe-err" style="margin:0 0 10px"><div class="b-txt">文件有 58.3 MB，超过 50 MB 上限：请先剪短或压缩，或换一首小一点的</div><span class="b-x"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></span></div>
+  <div class="banner error b-runtime" style="display:none"></div>
+  <label class="in" style="margin-top:4px"><span class="lab">曲名</span><div class="field"><input type="text" placeholder="留空用文件名"></div></label>
+  <div class="cap" style="margin-top:12px">底乐分类</div>
+  <div class="chips wrap" style="margin-top:8px"><span class="chip active">轻音乐</span><span class="chip">古风</span><span class="chip">环境</span><span class="chip">欢快</span><span class="chip">钢琴</span><span class="chip">其他</span></div>
+  <div class="dlg-foot" style="display:flex;justify-content:flex-end;align-items:center;gap:4px;margin-top:10px;padding-left:0">
+    <button class="tbtn plain btn-cancel">取消</button>
+    <button class="tbtn sub btn-otherfile">换文件</button>
+    <button class="tbtn btn-dismiss-none" disabled>导入中…</button>
+    <button class="tbtn btn-import">导入</button>
+    <button class="tbtn btn-retry">重试导入</button>
+  </div>
+</div>
+<!-- 选择分类 -->
+<section class="sheet cat" role="dialog" aria-label="选择分类">
+  <h2>选择分类 · 清晨的西湖</h2>
+  <div class="chips wrap"><span class="chip">轻音乐</span><span class="chip">古风</span><span class="chip">环境</span><span class="chip">欢快</span><span class="chip active">钢琴</span><span class="chip">其他</span></div>
+  <div class="sfoot"><button class="tbtn plain">取消</button></div>
+</section>
+<!-- 删除确认 -->
+<div class="dlg del" role="dialog" aria-labelledby="del-t">
+  <h3 id="del-t">删除「清晨的西湖」？</h3>
+  <p>导入的音频文件会一起删掉，无法恢复；内置底乐不受影响。</p>
+  <div class="btns"><button class="tbtn plain">取消</button><button class="tbtn danger">删除</button></div>
+</div>
+</body>
+</html>

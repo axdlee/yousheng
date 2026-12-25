@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark" data-state="default">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="dsh-design" content="app 390x844">
+<meta name="dsh-states" content="default:干净(未改动·保存禁用), dirty:有未保存修改(保存可点), error:主播名超长(保存禁用)">
+<title>主播设定 · 有声小筑</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<style>
+  .topwrap { padding: 10px 20px 0; max-width: 560px; margin: 0 auto; width: 100%; }
+  .topbar h1 { font-size: var(--text-lg); letter-spacing: .06em; }
+  .topbar .back { min-width: 44px; min-height: 44px; display: grid; place-items: center; }
+  .topbar .spacer { width: 44px; }
+  .topbar .act { height: 44px; min-width: 44px; padding: 0 8px; border: 0; background: transparent; color: var(--color-primary); font: 600 var(--text-sm)/1 var(--font-sans); }
+  .topbar .act:disabled { color: var(--color-muted); opacity: .5; }
+  .section { display: flex; flex-direction: column; gap: 10px; }
+  .label { font-size: var(--text-xs); letter-spacing: .14em; color: var(--color-muted); display: flex; align-items: center; gap: 8px; }
+  .label::before { content: ""; width: 3px; height: 12px; border-radius: 2px; background: var(--color-primary); }
+  .help { display: inline-grid; place-items: center; width: 16px; height: 16px; margin-left: 4px; border: 1px solid currentColor; border-radius: 50%; font-size: 10px; line-height: 1; color: var(--color-muted); vertical-align: 1px; }
+  .infield { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; }
+  .infield.first, .card > .infield:first-child { margin-top: 0; }
+  .infield label { font-size: var(--text-xs); color: var(--color-muted); letter-spacing: .06em; }
+  .infield input, .infield textarea { width: 100%; box-sizing: border-box; min-height: 48px; padding: 12px 18px; border-radius: var(--radius-full); border: 1px solid var(--color-line-subtle); background: var(--color-bg); color: var(--color-text); font: 400 var(--text-md)/1.45 var(--font-sans); }
+  .infield textarea { border-radius: var(--radius-lg); resize: none; }
+  .infield input:focus, .infield textarea:focus { outline: none; border-color: var(--color-primary); }
+  .infield input::placeholder, .infield textarea::placeholder { color: var(--color-muted); }
+  .infield .note { font-size: var(--text-xs); color: var(--color-muted); line-height: 1.6; }
+  .infield .note.err { color: var(--color-danger); }
+  .infield input.bad { border-color: var(--color-danger); }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .two .infield { margin-top: 0; }
+  .grid2 { margin-top: 12px; }
+  .chips.wrap { flex-wrap: wrap; overflow: visible; margin: 0; padding: 0; gap: 8px; }
+  .textbtn { height: 44px; padding: 0 10px; border: 0; background: transparent; color: var(--color-primary); font: 600 var(--text-sm)/1 var(--font-sans); white-space: nowrap; }
+  .textbtn.danger { color: var(--color-danger); }
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 48px; padding: 0 18px; white-space: nowrap; border-radius: var(--radius-full); border: 1px solid transparent; font-weight: 600; font-size: var(--text-md); }
+  .btn svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .btn-primary { background: var(--color-primary); color: var(--color-primary-ink); }
+  .btn-ghost { background: transparent; border-color: color-mix(in oklch, var(--color-text) 18%, transparent); color: var(--color-text); }
+  .btn-ghost.danger { color: var(--color-danger); border-color: color-mix(in oklch, var(--color-danger) 50%, transparent); }
+  .btn-block { width: 100%; }
+  .btn-row { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 10px; }
+  .sbtn { height: 44px; padding: 0 14px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; border-radius: var(--radius-full); border: 1px solid color-mix(in oklch, var(--color-text) 18%, transparent); background: transparent; color: var(--color-text); font: 600 var(--text-sm)/1 var(--font-sans); white-space: nowrap; }
+  .banner { display: none; align-items: flex-start; gap: 10px; margin-top: 12px; padding: 12px 14px; border-radius: var(--radius-md); font-size: var(--text-sm); line-height: 1.65; border: 1px solid; }
+  .banner .b-txt { flex: 1; min-width: 0; }
+  .banner.info { background: var(--color-surface-2); border-color: var(--color-line-subtle); color: var(--color-muted); }
+  .banner.error { background: color-mix(in oklch, var(--color-danger) 12%, transparent); border-color: color-mix(in oklch, var(--color-danger) 42%, transparent); color: #F1A19C; }
+  html[data-state="dirty"] .banner.dirty, html[data-state="error"] .banner.dirty { display: flex; }
+  html[data-state="error"] .banner.err { display: flex; }
+  html[data-state="error"] input.bad { border-color: var(--color-danger); }
+  html[data-state="default"] .topbar .act { color: var(--color-muted); opacity: .5; }
+  html[data-state="error"] .topbar .act { color: var(--color-muted); opacity: .5; }
+  .stage { padding: 14px 0; border-top: 1px solid var(--color-line-subtle); }
+  .stage:first-of-type { border-top: 0; padding-top: 0; }
+  .stage .head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .stage .head .name { flex: 1; display: flex; align-items: center; gap: 8px; font-weight: 500; }
+  .stage .head .name input { flex: 1; min-width: 0; height: 40px; padding: 0 14px; border-radius: var(--radius-full); border: 1px solid var(--color-line-subtle); background: var(--color-bg); color: var(--color-text); font: 400 var(--text-sm)/1 var(--font-sans); }
+  .switchrow { display: flex; align-items: center; justify-content: space-between; gap: 14px; min-height: 44px; }
+  .switchrow .txt b { display: block; font-weight: 500; font-size: var(--text-sm); }
+  .switchrow .txt small { display: block; color: var(--color-muted); font-size: var(--text-xs); margin-top: 2px; }
+  .rows { padding: 0; }
+  .row { display: flex; align-items: center; gap: 14px; min-height: 56px; padding: 8px 0; border-bottom: 1px solid var(--color-line-subtle); }
+  .row:last-child { border-bottom: 0; }
+  .row .ico { width: 40px; height: 40px; border-radius: 12px; background: var(--color-surface-2); display: grid; place-items: center; color: var(--color-primary); flex: none; }
+  .row .ico svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .row .txt { flex: 1; min-width: 0; }
+  .row .txt b { display: block; font-weight: 500; font-size: var(--text-sm); }
+  .row .txt small { display: block; color: var(--color-muted); font-size: var(--text-xs); margin-top: 2px; }
+  .row .chev { color: var(--color-muted); font-size: 18px; line-height: 1; }
+  .draft { margin-top: 10px; padding: 10px 14px; border-radius: var(--radius-md); background: var(--color-bg); font-size: var(--text-xs); color: var(--color-muted); line-height: 1.7; }
+  .mt { margin-top: 12px; }
+</style>
+</head>
+<body>
+<div class="statusbar"><span>23:18</span><span class="icons">
+  <svg viewBox="0 0 24 24"><path d="M3 17h3v4H3zM8 13h3v8H8zM13 9h3v12h-3zM18 5h3v16h-3z"/></svg>
+  <svg viewBox="0 0 24 24"><path d="M2 9a15 15 0 0 1 20 0l-2 2.4A12 12 0 0 0 4 11.4zM6 13.5a9 9 0 0 1 12 0L16 16a6 6 0 0 0-8 0zM9.5 17.2a4 4 0 0 1 5 0L12 20z"/></svg>
+  <svg viewBox="0 0 24 24"><rect x="2" y="7" width="18" height="10" rx="3"/><rect x="20" y="10" width="2" height="4" rx="1"/></svg>
+</span></div>
+<div class="topwrap"><header class="topbar"><a class="back" href="#" aria-label="返回"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></a><h1>主播设定</h1><button class="act" disabled>保存</button></header></div>
+<main class="page">
+  <!-- v0.4.5 新稿：保存挪到顶栏、改动即提示、返回先确认；主播名 / 阶段名不再静默截断 -->
+  <div class="banner info dirty">有未保存的修改：点右上角「保存」生效</div>
+  <div class="banner error err">主播名最多 12 个字（现在 14 个），保存前改短一些</div>
+
+  <section class="section">
+    <div class="card">
+      <div class="infield first"><label>一句话介绍自己 <span class="help" title="AI 按这句话整理出主播档案草稿；确认后点右上角「保存」生效">?</span></label><textarea rows="2" placeholder="比如：我是在灯下做葫芦的人，慢热，爱引诗，聊手艺也聊生活">一个在灯下做葫芦的人，慢热，爱引诗，聊手艺也聊生活</textarea></div>
+      <div class="acts mt"><button class="btn btn-ghost btn-block"><svg viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8zM19 16l.9 2.1L22 19l-2.1.9L19 22l-.9-2.1L16 19l2.1-.9z"/></svg>AI 帮我填</button></div>
+      <p class="draft">AI 已按你的描述填好草稿，改完点右上角「保存」</p>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="label">主播档案 <span class="help" title="生成内容时的「我是谁」：话题、语气、经历都从这里取；分隔符用顿号或逗号">?</span></div>
+    <div class="card">
+      <div class="infield first"><label>主播名（最多 12 个字）</label><input type="text" class="bad" value="小筑 · 灯下做葫芦的小筑姐（14 字示例）"></div>
+      <div class="grid2 two">
+        <div class="infield"><label>擅长话题（顿号分隔）</label><input type="text" value="葫芦手作、诗词、夜读"></div>
+        <div class="infield"><label>特长</label><input type="text" value="去皮晾晒、烙画、说文解字"></div>
+      </div>
+      <div class="infield"><label>不聊的内容</label><input type="text" value="时事、价格战、别人的短处"></div>
+      <div class="infield"><label>背景经历</label><textarea rows="2">做了八年葫芦，从去皮学起；白天有本职，晚上在直播间陪人说话。</textarea></div>
+      <div class="grid2 two">
+        <div class="infield"><label>语气</label><input type="text" value="慢、温和、带点书卷气"></div>
+        <div class="infield"><label>观众</label><input type="text" value="夜里的手艺爱好者、失眠的人"></div>
+      </div>
+      <div class="acts mt"><button class="sbtn danger">清空档案</button></div>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="label">直播阶段 <span class="help" title="每个阶段可指定偏向的栏目、提示与多留白；首页按阶段切换。改完点右上角「保存」">?</span></div>
+    <div class="card">
+      <div class="stage">
+        <div class="head"><div class="name"><input type="text" value="开场" aria-label="阶段名"><span class="meta">·</span></div><button class="textbtn danger">删除</button></div>
+        <div class="infield"><textarea rows="2" placeholder="这个阶段的提示（可空）">先打招呼，报今晚主题，别急着上货</textarea></div>
+        <div class="infield"><label>偏向栏目</label><div class="chips wrap"><span class="chip active">灯下读诗</span><span class="chip">古人的今晚</span><span class="chip">夜话小札</span></div></div>
+        <div class="switchrow"><div class="txt"><b>多留白</b><small>条与条之间多停一会儿</small></div><div class="switch" role="switch" aria-checked="false"></div></div>
+      </div>
+      <div class="stage">
+        <div class="head"><div class="name"><input type="text" value="正题" aria-label="阶段名"></div><button class="textbtn danger">删除</button></div>
+        <div class="infield"><textarea rows="2">讲透主题，穿插手艺细节</textarea></div>
+        <div class="switchrow"><div class="txt"><b>多留白</b></div><div class="switch on" role="switch" aria-checked="true"></div></div>
+      </div>
+      <div class="stage">
+        <div class="head"><div class="name"><input type="text" value="互动" aria-label="阶段名"></div><button class="textbtn danger">删除</button></div>
+        <div class="switchrow"><div class="txt"><b>多留白</b></div><div class="switch" role="switch" aria-checked="false"></div></div>
+      </div>
+      <div class="stage">
+        <div class="head"><div class="name"><input type="text" value="收尾" aria-label="阶段名"></div><button class="textbtn danger">删除</button></div>
+        <div class="switchrow"><div class="txt"><b>多留白</b></div><div class="switch on" role="switch" aria-checked="true"></div></div>
+      </div>
+      <div class="acts"><button class="sbtn">+ 添加阶段</button></div>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="label">AI 帮你准备内容 <span class="help" title="按主播档案一键起草；产物先进草稿区，去对应页面确认后才生效">?</span></div>
+    <div class="card">
+      <div class="rows">
+        <div class="row"><div class="ico"><svg viewBox="0 0 24 24"><path d="M4 5h16v14H4zM4 9h16M8 5v14"/></svg></div><div class="txt"><b>生成知识库初稿</b><small>按档案写 5 条经历 / 方法草稿</small></div><button class="textbtn">去知识库</button></div>
+        <div class="row"><div class="ico"><svg viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/></svg></div><div class="txt"><b>生成解读风格</b><small>夜读 / 诗词各一条风格草稿</small></div><button class="textbtn">查看</button></div>
+        <div class="row"><div class="ico"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h10M4 18h7"/></svg></div><div class="txt"><b>一键编排节目方案</b><small>按档案与栏目库排一份草案</small></div><button class="textbtn">去方案页</button></div>
+      </div>
+      <div class="draft">草稿：知识库 5 条 · 风格 2 条 · 方案「灯下夜话」已放进方案库草案区</div>
+    </div>
+  </section>
+</main>
+</body>
+</html>

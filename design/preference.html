@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="dsh-design" content="app 390x844">
+<title>智能偏好 · 有声小筑</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<style>
+  .topwrap { padding: 10px 20px 0; max-width: 560px; margin: 0 auto; width: 100%; }
+  /* 设置类页面通用：说明文字、开关行、状态文字、标签输入框、文字按钮 */
+  .desc { margin: 0 0 12px; font-size: var(--text-sm); color: var(--color-muted); line-height: 1.7; }
+  .desc.mt { margin: 12px 0 0; }
+  .sw { display: flex; align-items: center; gap: 14px; min-height: 64px; padding: 10px 0; border-bottom: 1px solid var(--color-line-subtle); }
+  .sw:last-child { border-bottom: 0; padding-bottom: 0; }
+  .sw .txt { flex: 1; min-width: 0; }
+  .sw .txt b { display: block; font-weight: 500; }
+  .sw .txt small { display: block; margin-top: 4px; color: var(--color-muted); font-size: var(--text-xs); line-height: 1.6; }
+  .sw.stack { flex-direction: column; align-items: stretch; gap: 10px; }
+  .chips.wrap { flex-wrap: wrap; overflow: visible; margin: 0; padding: 0; gap: 8px; }
+  .chips.wrap .chip { white-space: nowrap; }
+  .st { font-size: var(--text-sm); line-height: 1.7; color: var(--color-muted); }
+  .st.ok { color: var(--color-primary); }
+  .st.bad { color: var(--color-danger); }
+  .st.mt { margin-top: 12px; }
+  .in { display: block; margin-top: 12px; }
+  .in .lab { display: block; margin-bottom: 6px; font-size: var(--text-xs); color: var(--color-muted); }
+  .in textarea { width: 100%; min-height: 88px; padding: 12px 18px; border-radius: var(--radius-md); border: 1px solid var(--color-line-subtle); background: var(--color-bg); color: var(--color-text); font: 14px/1.6 inherit; resize: none; box-sizing: border-box; }
+  .in textarea:focus { outline: none; border-color: var(--color-primary); }
+  .field input { min-width: 0; width: 100%; }
+  .field .btn { flex: none; }
+  .btn-danger { background: transparent; border-color: var(--color-danger); color: var(--color-danger); }
+  .btn:disabled { opacity: .38; }
+  .mt { margin-top: 12px; }
+  .kv { display: flex; align-items: center; justify-content: space-between; min-height: 44px; margin-bottom: 12px; font-size: var(--text-md); }
+  .tbtn { height: 44px; padding: 0 14px; margin-right: -14px; border: 0; background: none; color: var(--color-primary); font-weight: 600; font-size: var(--text-sm); white-space: nowrap; cursor: pointer; }
+  .tbtn.danger { color: var(--color-danger); }
+  .acts { display: flex; gap: 8px; flex: none; }
+  .acts .btn { padding: 0 16px; }
+  .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .mono { font-variant-numeric: tabular-nums; }
+  .rate { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 60px; padding: 8px 0; border-bottom: 1px solid var(--color-line-subtle); }
+  .rate:last-child { border-bottom: 0; }
+  .rate b { font-weight: 500; }
+  .rate .v { color: var(--color-muted); font-size: var(--text-sm); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .rate .v i { font-style: normal; color: var(--color-danger); }
+  .rate .v i::after { content: " 让位"; font-size: var(--text-xs); }
+  .bullets { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+  .bullets li { min-height: 28px; font-size: var(--text-sm); color: var(--color-text); }
+  .bullets li::before { content: "· "; color: var(--color-primary); }
+  .themes { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; font-size: var(--text-sm); color: var(--color-muted); }
+  .themes span { padding: 6px 12px; border-radius: var(--radius-full); background: var(--color-surface-2); }
+  .themes b { color: var(--color-text); font-weight: 500; }
+</style>
+</head>
+<body>
+<div class="statusbar"><span>23:18</span><span class="icons">
+  <svg viewBox="0 0 24 24"><path d="M3 17h3v4H3zM8 13h3v8H8zM13 9h3v12h-3zM18 5h3v16h-3z"/></svg>
+  <svg viewBox="0 0 24 24"><path d="M2 9a15 15 0 0 1 20 0l-2 2.4A12 12 0 0 0 4 11.4zM6 13.5a9 9 0 0 1 12 0L16 16a6 6 0 0 0-8 0zM9.5 17.2a4 4 0 0 1 5 0L12 20z"/></svg>
+  <svg viewBox="0 0 24 24"><rect x="2" y="7" width="18" height="10" rx="3"/><rect x="20" y="10" width="2" height="4" rx="1"/></svg>
+</span></div>
+<div class="topwrap"><header class="topbar"><a class="back" aria-label="返回"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></a><h1>智能偏好</h1><span class="spacer"></span></header></div>
+<main class="page">
+  <p class="desc">只记录收藏、屏蔽、跳过与最近主题，用于让跳过率高的栏目让位、连续被跳过的素材不再出现；不建立观众画像。</p>
+
+  <section class="section">
+    <div class="label">栏目跳过率（≥60% 让位，样本 ≥3 条才计）</div>
+    <div class="card">
+      <div class="rate"><b>诗词</b><span class="v">跳过 2 / 7&nbsp;&nbsp;&nbsp;29%</span></div>
+      <div class="rate"><b>怀旧故事</b><span class="v">跳过 4 / 6&nbsp;&nbsp;&nbsp;<i>67%</i></span></div>
+      <div class="rate"><b>笑话</b><span class="v">跳过 0 / 5&nbsp;&nbsp;&nbsp;0%</span></div>
+      <div class="rate"><b>葫芦文化</b><span class="v">跳过 1 / 4&nbsp;&nbsp;&nbsp;25%</span></div>
+      <div class="rate"><b>手作知识</b><span class="v">跳过 3 / 5&nbsp;&nbsp;&nbsp;<i>60%</i></span></div>
+      <div class="rate"><b>生活感悟</b><span class="v">跳过 1 / 3&nbsp;&nbsp;&nbsp;33%</span></div>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="label">连续被跳过的素材（已不再出现）</div>
+    <div class="card">
+      <ul class="bullets">
+        <li>苏轼《定风波》全集朗读</li>
+        <li>葫芦烙画入门三步</li>
+        <li>那年冬天的煤炉与烤红薯</li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="label">最近主题</div>
+    <div class="card">
+      <p class="themes"><span><b>秋日手作</b>×4</span><span><b>夜读宋词</b>×3</span><span><b>葫芦烙画</b>×2</span><span><b>温暖寄语</b>×2</span></p>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>重置</h2>
+    <div class="btn-row"><button class="btn btn-ghost">清除跳过记录</button><button class="btn btn-danger">清除全部播放记录</button></div>
+  </section>
+</main>
+</body>
+</html>
