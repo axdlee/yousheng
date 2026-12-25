@@ -98,6 +98,24 @@ object VoiceCatalog {
     /** 预设原名首字母大写（Anna / Alex），给「原名」栏用 */
     fun cloudPresetOriginal(n: String): String = n.replaceFirstChar { it.uppercase() }
 
+    /** 是否是「同步自服务商的克隆本体」：只有它删除时才连服务商账号一起删；用户复制出的副本只删本地 */
+    fun isCloudCloneOriginal(v: VoiceProfile): Boolean =
+        v.id.startsWith(CloudTtsEngine.VOICE_ID_PREFIX) && v.params.startsWith("speech:") && v.id == CloudTtsEngine.voiceIdOf(v.params)
+
+    /** 哪些音色允许「删除」：本地用户克隆、云端克隆本体、云端非内置副本；模型自带示例与内置预设用「禁用」 */
+    fun canDeleteVoice(v: VoiceProfile): Boolean = when {
+        v.id.startsWith(ZipVoiceTtsEngine.VOICE_ID_PREFIX) -> !v.id.startsWith(ZipVoiceTtsEngine.TEST_VOICE_ID_PREFIX)
+        familyOf(v.engineId) == FAMILY_CLOUD || v.id.startsWith(CloudTtsEngine.VOICE_ID_PREFIX) -> !v.builtin || isCloudCloneOriginal(v)
+        else -> false
+    }
+
+    /**
+     * 云端音色同步后要从本地删掉的行 id：只删「原生（builtin=true）且本次列表里已不存在」的云端行。
+     * 用户复制的副本 builtin=false，本来就不在服务器预设列表里，不能被当成孤儿删掉。
+     */
+    fun staleCloudIds(existing: Collection<VoiceProfile>, freshIds: Set<String>): List<String> =
+        existing.filter { it.id.startsWith(CloudTtsEngine.VOICE_ID_PREFIX) && it.builtin && it.id !in freshIds }.map { it.id }
+
     /** 本地音色 id → 文件名 stem；非本地返回 null */
     fun localStem(id: String): String? = if (id.startsWith(ZipVoiceTtsEngine.VOICE_ID_PREFIX)) id.removePrefix(ZipVoiceTtsEngine.VOICE_ID_PREFIX) else null
 
@@ -110,6 +128,11 @@ object VoiceCatalog {
             val preset = v.id.removePrefix(CloudTtsEngine.VOICE_ID_PREFIX)
             CLOUD_PRESETS[preset]?.let { (name, note) ->
                 return Meta(name, cloudPresetOriginal(preset), family, "CosyVoice2 · " + note, sample = false)
+            }
+            // 用户复制的预设副本（builtin=false、params 是「模型:发音人」）：按副本标注，不再误写成「云端克隆」
+            if (!v.builtin && v.params.isNotBlank() && !v.params.startsWith("speech:")) {
+                val sp = v.params.substringAfterLast(':').trim()
+                return Meta(v.displayName.ifBlank { cloudPresetOriginal(sp) }, cloudPresetOriginal(sp), family, cloudModelLabel(v.modelVersion) + " · 预设副本", sample = false)
             }
             // 云端克隆：uri 形如 speech:<名字>:<模型id>:<音色id>，名字是用户在云端起的
             val uriName = v.params.takeIf { it.startsWith("speech:") }?.split(':')?.getOrNull(1)

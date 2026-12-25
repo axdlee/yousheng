@@ -20,6 +20,8 @@ class BackupPrefsTest {
         voiceMode = "random", ttsEngine = "zipvoice", thermalGuard = "standard",
         zipThreads = 6, zipSteps = 4, voiceStrict = true, pauseScale = 170, craftStage = "make",
         aiAutoReview = false, polyphoneFix = false, polyphoneRules = "[{\"from\":\"转\",\"to\":\"赚\"}]",
+        asrModel = "paraformer", duckAttackMs = 180, duckReleaseMs = 900, takeoverRemindSec = 30,
+        audioCacheMaxMb = 4096, mirrorId = "ms", mirrorCustom = "https://mirror.example/",
         onboarded = true,
         profile = BroadcasterProfile(name = "小筑", topics = listOf("葫芦手作"), background = "做了八年。", tone = "像老朋友", stages = listOf(StageRule("open", "开场", listOf("thoughts"), "轻一点"))),
     )
@@ -35,6 +37,13 @@ class BackupPrefsTest {
         assertEquals(true, back.pttKeepAsr)
         assertEquals(4, back.zipSteps ?: -1)
         assertEquals(true, back.voiceStrict)
+        assertEquals("paraformer", back.asrModel)
+        assertEquals(180, back.duckAttackMs ?: -1)
+        assertEquals(900, back.duckReleaseMs ?: -1)
+        assertEquals(30, back.takeoverRemindSec ?: -1)
+        assertEquals(4096, back.audioCacheMaxMb ?: -1)
+        assertEquals("ms", back.mirrorId)
+        assertEquals("https://mirror.example/", back.mirrorCustom)
     }
 
     @Test fun oldBackupWithoutNewFieldsDecodesToNulls() {
@@ -42,6 +51,7 @@ class BackupPrefsTest {
         val p = json.decodeFromString<BackupManager.Prefs>(old)
         assertEquals("p1", p.planId)
         assertNull(p.profile); assertNull(p.zipSteps); assertNull(p.polyphoneRules); assertNull(p.aiAutoReview); assertNull(p.pttEnabled)
+        assertNull(p.asrModel); assertNull(p.duckAttackMs); assertNull(p.duckReleaseMs); assertNull(p.takeoverRemindSec); assertNull(p.audioCacheMaxMb); assertNull(p.mirrorId); assertNull(p.mirrorCustom)
     }
 
     @Test fun exportedJsonNeverCarriesKeysOrTokens() {

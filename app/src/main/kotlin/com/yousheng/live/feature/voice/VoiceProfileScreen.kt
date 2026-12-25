@@ -280,23 +280,28 @@ fun VoiceProfileScreen(onBack: () -> Unit, vm: VoiceProfileViewModel = viewModel
             }
             item { YsSectionLabel("云端 · 预设与克隆" + if (cloudReady) "" else "（未配置）", help = "预设只有 CosyVoice2 有；自己克隆的云端音色（CosyVoice2 / MOSS-TTSD）点「克隆」上传，删除会连服务商账号里的一起删", more = if (cloudReady) null else "填 Key", onMore = { showCloud = true }) }
             items(cloud, key = { it.profile.id }) { e ->
-                VoiceCard(e, onFavorite = { vm.toggleFavorite(e.profile) }, onPreview = { previewing = e.profile }, onEdit = { editing = e.profile }, onDelete = if (e.profile.params.startsWith("speech:")) ({ confirmDelete = e.profile }) else null, onCopy = { vm.copy(e.profile) }, onSetMain = { vm.setFixed(e.profile.id) }, onToggleDisabled = { vm.setDisabled(e.profile, true) })
+                VoiceCard(e, onFavorite = { vm.toggleFavorite(e.profile) }, onPreview = { previewing = e.profile }, onEdit = { editing = e.profile }, onDelete = if (VoiceCatalog.canDeleteVoice(e.profile)) ({ confirmDelete = e.profile }) else null, onCopy = { vm.copy(e.profile) }, onSetMain = { vm.setFixed(e.profile.id) }, onToggleDisabled = { vm.setDisabled(e.profile, true) })
             }
             if (disabledEntries.isNotEmpty()) {
                 item { YsSectionLabel("已禁用 · " + disabledEntries.size + " 个", help = "禁用的音色不参与固定音色、随机池、AI 搭配和遥控选音色；不删除，随时点「启用」恢复") }
                 items(disabledEntries, key = { it.profile.id }) { e ->
-                    VoiceCard(e, onFavorite = { vm.toggleFavorite(e.profile) }, onPreview = { previewing = e.profile }, onEdit = { editing = e.profile }, onDelete = null, onSetMain = { vm.setFixed(e.profile.id) }, onToggleDisabled = { vm.setDisabled(e.profile, false) })
+                    VoiceCard(e, onFavorite = { vm.toggleFavorite(e.profile) }, onPreview = { previewing = e.profile }, onEdit = { editing = e.profile }, onDelete = if (VoiceCatalog.canDeleteVoice(e.profile)) ({ confirmDelete = e.profile }) else null, onSetMain = { vm.setFixed(e.profile.id) }, onToggleDisabled = { vm.setDisabled(e.profile, false) })
                 }
             }
         }
     }
 
     confirmDelete?.let { v ->
-        val cloudClone = v.params.startsWith("speech:")
+        val isCloudRow = v.id.startsWith(com.yousheng.live.engine.tts.CloudTtsEngine.VOICE_ID_PREFIX)
+        val cloneOriginal = VoiceCatalog.isCloudCloneOriginal(v)
         com.yousheng.live.ui.components.YsConfirmDialog(
             title = "删除音色「" + v.displayName + "」？",
-            text = if (cloudClone) "这是你在云端服务商上传的克隆音色，删除会连服务商账号里的一起删，之后云端与本地都用不了；要再用得重新上传参考音频。" else "本地克隆的参考音频与参考文本一起删掉，无法恢复；用它合成过的语音缓存会一并作废。",
-            onConfirm = { confirmDelete = null; if (cloudClone) vm.delete(v) else vm.deleteLocal(v.id) }, onDismiss = { confirmDelete = null },
+            text = when {
+                cloneOriginal -> "这是你在云端服务商上传的克隆音色，删除会连服务商账号里的一起删，之后云端与本地都用不了；要再用得重新上传参考音频。"
+                isCloudRow -> "这是本地保存的一份音色副本，只删本地这一份（含它合成的语音缓存），不会改动服务商账号里的音色或原预设。"
+                else -> "本地克隆的参考音频与参考文本一起删掉，无法恢复；用它合成过的语音缓存会一并作废。"
+            },
+            onConfirm = { confirmDelete = null; if (isCloudRow) vm.delete(v) else vm.deleteLocal(v.id) }, onDismiss = { confirmDelete = null },
         )
     }
     if (pickingFixed) {
@@ -915,19 +920,25 @@ private fun VoiceCard(
         e.fixHint?.let { Text("需修正 · " + it + " — 点「编辑」改成中文参考文本", style = MaterialTheme.typography.labelSmall.copy(lineHeight = 18.sp), color = cs.error) }
             ?: (if (v.disabled) Text("已禁用 · 不参与选声音，点「启用」恢复", style = MaterialTheme.typography.labelSmall.copy(lineHeight = 18.sp), color = cs.onSurfaceVariant)
             else e.reason?.let { Text("不可用：" + it, style = MaterialTheme.typography.labelSmall.copy(lineHeight = 18.sp), color = cs.error) })
-        // 操作行：等宽文字芯片，一行放下，不换行（图标 + 长文案会把「删除」挤到第二行）
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            val actions = listOfNotNull(
-                "试听" to onPreview,
-                "设为主音色" to onSetMain,
-                onCopy?.let { "复制" to it },
-                onEdit?.let { "编辑" to it },
-                onDelete?.let { "删除" to it },
-                onToggleDisabled?.let { (if (v.disabled) "启用" else "禁用") to it },
-            )
-            actions.forEach { (label, onClick) ->
-                // 「启用 / 禁用」在音色不可用时也要能点（禁用的音色本身 usable=false）
-                VoiceActionChip(label, onClick, enabled = e.usable || label == "启用" || label == "禁用" || (label == "编辑" && e.fixHint != null), modifier = Modifier.weight(1f))
+        // 操作行：每行最多 3 颗等宽芯片；不足 3 颗留空位对齐。云端副本有 6 颗（试听/设为主音色/复制/编辑/删除/禁用），
+        // 挤一行时「设为主音色」末字被裁（12-25 实测），改两行后列宽与 3 颗时完全一致
+        val actions = listOfNotNull(
+            "试听" to onPreview,
+            "设为主音色" to onSetMain,
+            onCopy?.let { "复制" to it },
+            onEdit?.let { "编辑" to it },
+            onDelete?.let { "删除" to it },
+            onToggleDisabled?.let { (if (v.disabled) "启用" else "禁用") to it },
+        )
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            actions.chunked(3).forEach { row ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    row.forEach { (label, onClick) ->
+                        // 启用 / 禁用 / 复制 / 编辑 只改本地设置，音色当前不可用（如云端还没填 Key）也能点；试听 / 设为主音色才要求可用
+                        VoiceActionChip(label, onClick, enabled = e.usable || label == "启用" || label == "禁用" || label == "复制" || label == "编辑", modifier = Modifier.weight(1f))
+                    }
+                    repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                }
             }
         }
     }
@@ -953,6 +964,7 @@ private fun VoiceActionChip(text: String, onClick: () -> Unit, enabled: Boolean,
 @Composable
 private fun VoiceEditDialog(v: VoiceProfile, onSaveRef: (String) -> Unit, onRename: (String) -> Unit, onDismiss: () -> Unit, onSave: (VoiceProfile) -> Unit) {
     val isLocalUser = v.id.startsWith(ZipVoiceTtsEngine.VOICE_ID_PREFIX) && !v.id.startsWith(ZipVoiceTtsEngine.TEST_VOICE_ID_PREFIX)
+    val isCloudVoice = VoiceCatalog.familyOf(v.engineId) == VoiceCatalog.FAMILY_CLOUD || v.id.startsWith(com.yousheng.live.engine.tts.CloudTtsEngine.VOICE_ID_PREFIX)
     val context = LocalContext.current
     var name by remember { mutableStateOf(VoiceCatalog.meta(v).name) }
     var ref by remember { mutableStateOf(if (isLocalUser) ZipVoiceTtsEngine.referenceTextOf(context, TtsVoice(v.id, 0, "", "zh")) else "") }
@@ -965,7 +977,7 @@ private fun VoiceEditDialog(v: VoiceProfile, onSaveRef: (String) -> Unit, onRena
     modifier = Modifier.imePadding(), properties = YsDialogProps,
         onDismissRequest = onDismiss,
         title = {
-            val note = when { isLocalUser -> "参考音频本身不能替换；换声音请重新克隆一个。"; v.builtin -> "云端预设的发音人不可改；要换发音人请用「复制」后改副本"; else -> null }
+            val note = when { isLocalUser -> "参考音频本身不能替换；换声音请重新克隆一个。"; isCloudVoice -> "云端的发音人（服务商里的声音）改不了；「复制」可以在本机存一份不同名字 / 语速 / 标签的副本。"; else -> null }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(if (isLocalUser) "编辑本地音色" else "编辑音色预设")
                 if (note != null) YsHelpTip(note)
@@ -982,8 +994,10 @@ private fun VoiceEditDialog(v: VoiceProfile, onSaveRef: (String) -> Unit, onRena
                 InField("语速 " + "%.2f".format(speed)) {
                     YsStyledSlider(value = speed, onValueChange = { speed = (it * 100).toInt() / 100f }, valueRange = 0.7f..1.3f)
                 }
-                InField("情绪预设（如 温暖、欢快；引擎支持时生效）") { YsField(value = emotion, onValueChange = { emotion = it }, placeholder = "") }
-                InField("朗读指令（如 像聊天一样自然）") { YsField(value = instruction, onValueChange = { instruction = it }, placeholder = "") }
+                if (!isCloudVoice) {
+                    InField("情绪预设（如 温暖、欢快；引擎支持时生效）") { YsField(value = emotion, onValueChange = { emotion = it }, placeholder = "") }
+                    InField("朗读指令（如 像聊天一样自然）") { YsField(value = instruction, onValueChange = { instruction = it }, placeholder = "") }
+                }
             }
         },
         confirmButton = {
@@ -995,6 +1009,9 @@ private fun VoiceEditDialog(v: VoiceProfile, onSaveRef: (String) -> Unit, onRena
                     if (n.isNotEmpty() && n != v.displayName) onRename(n)
                     if (ref.trim() != ZipVoiceTtsEngine.referenceTextOf(context, TtsVoice(v.id, 0, "", "zh"))) onSaveRef(ref)
                     onSave(v.copy(tags = tags.trim(), speed = speed, params = paramsOf(emotion, instruction).toString()))
+                } else if (isCloudVoice) {
+                    // 云端 params 存的是 ref，原样保留，只改名字/标签/语速
+                    onSave(v.copy(displayName = name.trim(), tags = tags.trim(), speed = speed, params = v.params))
                 } else {
                     val p = paramsOf(emotion, instruction)
                     onSave(v.copy(displayName = name.trim(), tags = tags.trim(), speed = speed, params = p.toString()))

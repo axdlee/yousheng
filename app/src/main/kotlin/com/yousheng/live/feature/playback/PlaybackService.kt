@@ -1749,7 +1749,9 @@ class PlaybackService : MediaSessionService() {
         val fetched = withContext(Dispatchers.IO) { runCatching { CloudTtsEngine.fetchCustomVoices(cfg) } }
             .onFailure { Log.w(TAG, "拉取云端克隆音色失败: " + it.message) }
             .getOrNull()
-        val custom = fetched ?: cachedCustomVoices(cfg).also { if (it.isNotEmpty()) log("TTS", "云端音色表没拉到，沿用库里的克隆音色", mapOf("count" to it.size)) }
+        // 用户复制的预设副本不在服务器 voice/list 里，拉没拉到克隆列表都要把它们并进引擎音色表，否则只能靠旧 speakerId 下标碰巧命中
+        val presetCopies = cachedPresetCopies(cfg)
+        val custom = if (fetched != null) (fetched + presetCopies).distinctBy { it.id } else cachedCustomVoices(cfg).also { if (it.isNotEmpty()) log("TTS", "云端音色表没拉到，沿用库里的克隆与副本音色", mapOf("count" to it.size)) }
         val eng = CloudTtsEngine(cfg, custom)
         try { eng.prepare() } catch (e: Exception) {
             if (!engineFailLogged) { Log.e(TAG, "云端 TTS 初始化失败", e); engineFailLogged = true }
@@ -1774,12 +1776,13 @@ class PlaybackService : MediaSessionService() {
             VoiceProfile(
                 id = fv.id, engineId = eng.id, modelVersion = fv.model ?: eng.modelVersion, speakerId = fv.speakerId, displayName = fv.displayName,
                 tags = old?.tags?.takeIf { it.isNotBlank() } ?: listOfNotNull(fv.lang, "云端", fv.gender).joinToString(","),
-                speed = old?.speed ?: cfgSpeed(eng), builtin = true, params = fv.ref ?: "", capabilities = "",
+                speed = old?.speed ?: cfgSpeed(eng), builtin = old?.builtin ?: true, params = fv.ref ?: "", capabilities = "",
                 favorite = old?.favorite ?: false,
             )
         }
         fresh.forEach { dao.upsert(it) }
-        val gone = existing.keys.filter { k -> fresh.none { it.id == k } }
+        // 只清原生云端音色；builtin=false 的用户副本不在服务器列表里，绝不能删（此前复制云端音色后一同步就被连带清音频删掉）
+        val gone = com.yousheng.live.engine.tts.VoiceCatalog.staleCloudIds(existing.values, fresh.map { it.id }.toSet())
         gone.forEach { k -> dao.deleteById(k) }
         // 被服务商删掉 / 换模型后不存在的云端音色：连带清掉它们合成的音频行，否则这些行会被算成「已有音频」不预合成，播到才发现音色没了（复审 M13）
         if (gone.isNotEmpty()) com.yousheng.live.engine.tts.ZipVoiceProfiles.purgeAudio(db, gone)
@@ -1792,6 +1795,13 @@ class PlaybackService : MediaSessionService() {
         val presets = CloudTtsEngine.presetVoices(cfg.model).map { it.id }.toSet()
         return db.voiceProfileDao().all().filter { it.id.startsWith(CloudTtsEngine.VOICE_ID_PREFIX) && it.id !in presets && it.params.isNotBlank() }
             .map { TtsVoice(id = it.id, speakerId = 0, displayName = it.displayName, lang = "zh", ref = it.params, model = it.modelVersion.takeIf { mv -> mv != "cloud" }) }
+    }
+
+    /** 用户复制的云端预设副本（params 是「模型:发音人」，非 speech: uri）：服务器 voice/list 不含它们，需本地并进来 */
+    private suspend fun cachedPresetCopies(cfg: CloudTtsConfig): List<TtsVoice> {
+        val presets = CloudTtsEngine.presetVoices(cfg.model).map { it.id }.toSet()
+        return db.voiceProfileDao().all().filter { it.id.startsWith(CloudTtsEngine.VOICE_ID_PREFIX) && it.id !in presets && it.params.isNotBlank() && !it.params.startsWith("speech:") }
+            .map { TtsVoice(id = it.id, speakerId = 0, displayName = it.displayName, lang = "zh", ref = it.params, model = it.modelVersion.takeIf { mv -> mv != "cloud" && mv.isNotBlank() }) }
     }
 
     /**

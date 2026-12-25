@@ -52,6 +52,14 @@ class BackupManager(private val context: Context, private val settings: Settings
         val pttEnabled: Boolean? = null,
         val pttMaxSeconds: Int? = null,
         val pttKeepAsr: Boolean? = null,
+        // 2026-12-25 补齐：离线 ASR 选择、底乐闪避渐变、接管提醒、音频缓存上限、模型下载源（同样可空，旧备份缺省保持本机值）
+        val asrModel: String? = null,
+        val duckAttackMs: Int? = null,
+        val duckReleaseMs: Int? = null,
+        val takeoverRemindSec: Int? = null,
+        val audioCacheMaxMb: Int? = null,
+        val mirrorId: String? = null,
+        val mirrorCustom: String? = null,
     )
 
     companion object {
@@ -66,6 +74,8 @@ class BackupManager(private val context: Context, private val settings: Settings
             thermalGuard = s.thermalGuard, zipThreads = s.zipThreads, zipSteps = s.zipSteps, voiceStrict = s.voiceStrict, pauseScale = s.pauseScale,
             craftStage = s.craftStage, aiAutoReview = s.aiAutoReview, polyphoneFix = s.polyphoneFix, polyphoneRules = s.polyphoneRules,
             pttEnabled = ptt.enabled, pttMaxSeconds = ptt.maxSeconds, pttKeepAsr = ptt.keepAsrLoaded,
+            asrModel = s.asrModel, duckAttackMs = s.duckAttackMs, duckReleaseMs = s.duckReleaseMs, takeoverRemindSec = s.takeoverRemindSec,
+            audioCacheMaxMb = s.audioCacheMaxMb, mirrorId = s.mirrorId, mirrorCustom = s.mirrorCustom,
         )
     }
 
@@ -235,6 +245,13 @@ class BackupManager(private val context: Context, private val settings: Settings
                 p.pttEnabled?.let { settings.setPttEnabled(it) }
                 p.pttMaxSeconds?.let { settings.setPttMaxSeconds(it) }
                 p.pttKeepAsr?.let { settings.setPttKeepAsr(it) }
+                p.asrModel?.let { settings.setAsrModel(it) }
+                p.duckAttackMs?.let { settings.setDuckAttackMs(it) }
+                p.duckReleaseMs?.let { settings.setDuckReleaseMs(it) }
+                p.takeoverRemindSec?.let { settings.setTakeoverRemindSec(it) }
+                p.audioCacheMaxMb?.let { settings.setAudioCacheMaxMb(it) }
+                p.mirrorId?.let { settings.setMirror(it) }
+                p.mirrorCustom?.let { settings.setMirrorCustom(it) }
                 // 备份里已有内容，恢复后不应再回到首次引导
                 settings.setOnboarded(true)
             }

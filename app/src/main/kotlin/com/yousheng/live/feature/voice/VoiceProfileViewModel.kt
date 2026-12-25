@@ -93,6 +93,7 @@ class VoiceProfileViewModel(private val db: YouShengDatabase, private val settin
             else -> { message.emit("这个音色来自已停用的引擎，复制不了"); return@launch }
         }
         db.voiceProfileDao().upsert(n)
+        if (n.id.startsWith("cloud-")) PlaybackLink.invalidateCloudVoices()   // 让播放服务下次取云端引擎时带上新副本的音色行
         message.emit("已复制为「" + n.displayName + "」，可编辑")
     }
 
@@ -100,7 +101,11 @@ class VoiceProfileViewModel(private val db: YouShengDatabase, private val settin
         require(v.displayName.isNotBlank()) { "名称不能为空" }
         val current = db.voiceProfileDao().byId(v.id) ?: return@launch
         // 内置音色只允许改速度与表演参数预设，不改 speakerId / engineId / modelVersion
-        val n = if (current.builtin) current.copy(speed = v.speed.coerceIn(0.7f, 1.3f), params = v.params, tags = v.tags) else v.copy(speed = v.speed.coerceIn(0.7f, 1.3f))
+        // 云端行的 params 存的是合成用的 ref（模型:发音人或 speech: uri），绝不能被编辑页的表演参数 JSON 覆盖
+        val isCloudRow = current.id.startsWith(CloudTtsEngine.VOICE_ID_PREFIX)
+        val n = if (isCloudRow) current.copy(displayName = v.displayName.trim(), speed = v.speed.coerceIn(0.7f, 1.3f), tags = v.tags)
+                else if (current.builtin) current.copy(speed = v.speed.coerceIn(0.7f, 1.3f), params = v.params, tags = v.tags)
+                else v.copy(speed = v.speed.coerceIn(0.7f, 1.3f))
         db.voiceProfileDao().upsert(n)
         // 语速与表演参数参与合成：改了任一项，这个音色已合成的音频全部作废（缓存签名 PlaybackService.cacheSigOf 也会兜住，这里先删文件不留孤儿）
         // 语速变了：先删这个音色的 wav 文件再删表行（只删行会在 files/audio 留孤儿文件）
@@ -114,7 +119,7 @@ class VoiceProfileViewModel(private val db: YouShengDatabase, private val settin
 
     /** 删除音色：云端预设不能删；云端克隆（params 是 speech: uri）先从服务商账号删掉再删本地这一行，账号删不掉就不删（否则下次同步又回来） */
     fun delete(v: VoiceProfile) = viewModelScope.launch {
-        val isSyncedClone = v.id.startsWith(CloudTtsEngine.VOICE_ID_PREFIX) && v.params.startsWith("speech:") && v.id == CloudTtsEngine.voiceIdOf(v.params)
+        val isSyncedClone = VoiceCatalog.isCloudCloneOriginal(v)
         if (v.builtin && !isSyncedClone) { message.emit("云端预设音色不能删除；不想要可以点「禁用」"); return@launch }
         if (isSyncedClone) {
             val cfg = settings.cloudTts.first()
