@@ -191,8 +191,9 @@ fun HomeScreen(
     val cloudTtsCfg by remember { AppGraph.settings.cloudTts }.collectAsState(initial = com.yousheng.live.engine.tts.CloudTtsConfig())
     val dlActive by com.yousheng.live.engine.model.ModelDownloadManager.active.collectAsState()
     val bundleProgress by com.yousheng.live.engine.model.BundledModels.progress.collectAsState()
-    // 初始 null 表示未查完（不闪「未配置」卡）；下载终态或内置释放结束自动重查，下好模型首页引导立即收起
-    val ttsFlags by produceState(initialValue = null as List<Boolean>?, dlActive?.progress?.state, dlActive?.entry?.id, bundleProgress.running) {
+    val dlFinished by com.yousheng.live.engine.model.ModelDownloadManager.finished.collectAsState()
+    // 初始 null 表示未查完（不闪「未配置」卡）；下载任务终态（dlFinished，逐条目 READY 早于文件落位不能用）或内置释放结束自动重查，下好模型首页引导立即收起
+    val ttsFlags by produceState(initialValue = null as List<Boolean>?, dlFinished, bundleProgress.running) {
         value = withContext(Dispatchers.IO) {
             listOf(
                 runCatching { com.yousheng.live.engine.tts.ZipVoiceTtsEngine.isModelReady(context) }.getOrDefault(false),

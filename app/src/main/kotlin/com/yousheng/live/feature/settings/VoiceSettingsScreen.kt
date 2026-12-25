@@ -378,7 +378,8 @@ fun VoiceSettingsScreen(onBack: () -> Unit, onOpenVoices: () -> Unit = {}, focus
                 Hairline()
                 YsRow(title = "音色管理与克隆", icon = Icons.Rounded.RecordVoiceOver, help = "本地音色 = 3–12 秒参考音频 + 一字不差的参考文本；云端预设只能云端用，可借声音到本地", onClick = onOpenVoices)
             }
-            val anyTtsReady by produceState(initialValue = true, modelTick2, bundle2.running, cloud.isConfigured) {
+            val dlFinished2 by ModelDownloadManager.finished.collectAsState()
+            val anyTtsReady by produceState(initialValue = true, modelTick2, bundle2.running, cloud.isConfigured, dlFinished2) {
                 value = withContext(Dispatchers.IO) {
                     cloud.isConfigured || runCatching { ZipVoiceTtsEngine.isModelReady(context) }.getOrDefault(false) ||
                         runCatching { SuxinLightTtsEngine.isModelReady(context) }.getOrDefault(false) ||
@@ -395,7 +396,8 @@ fun VoiceSettingsScreen(onBack: () -> Unit, onOpenVoices: () -> Unit = {}, focus
                 val modelTick by vm.modelTick.collectAsState()
                 val bundle by com.yousheng.live.engine.model.BundledModels.progress.collectAsState()
                 val dlActive by ModelDownloadManager.active.collectAsState()
-                val dlKey = Pair(dlActive?.progress?.state, dlActive?.entry?.id)
+                val dlFinished by ModelDownloadManager.finished.collectAsState()
+                val dlKey = Triple(dlActive?.progress?.state, dlActive?.entry?.id, dlFinished)
                 val zstRaw by produceState(initialValue = null as Pair<File, List<String>>?, modelTick, bundle.running, bundle.finished, dlKey) {
                     value = withContext(Dispatchers.IO) { ZipVoiceTtsEngine.modelStatus(context) }
                 }
@@ -711,15 +713,11 @@ private fun ModelDownloadRows(vm: VoiceSettingsViewModel, modelTick: Int, bundle
     val active by ModelDownloadManager.active.collectAsState()
     val inProgress = active?.progress?.state?.inProgress == true
     val terminal = active?.progress?.state?.takeIf { !it.inProgress }
-    // 下载结束（成功/失败/取消）后让页面上所有就绪状态重算
-    LaunchedEffect(active?.pkg?.id, terminal) {
-        if (terminal != null) {
-            vm.modelTick.value++
-            if (active?.pkg?.id == ModelPackages.ZIPVOICE.id && terminal == ModelDownloadManager.State.READY) {
-                withContext(Dispatchers.IO) { runCatching { LocalTtsBootstrap.syncAfterZipInstall(context.applicationContext) } }
-                PlaybackLink.refreshTtsEngines()
-            }
-        }
+    val finished by ModelDownloadManager.finished.collectAsState()
+    // 下载任务进入终态（成功/失败/取消）后让页面上所有就绪状态重算；不能用逐条目 READY 当终态（它早于文件落位，最后一次落位后没有键变化）
+    LaunchedEffect(finished) {
+        // 下载完成后音色同步与默认音色设置已由 ModelDownloadManager 在发 READY 前统一完成，这里只触发本页状态重查
+        vm.modelTick.value++
     }
     val missing by produceState(initialValue = null as Map<String, List<String>>?, modelTick, bundleKey, terminal) {
         value = withContext(Dispatchers.IO) { ModelDownloadCatalog.packagesWithSource.associate { p -> p.id to p.missingIn(p.targetDir(context)) } }

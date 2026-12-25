@@ -11,7 +11,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -25,13 +24,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yousheng.live.core.data.AppGraph
 import com.yousheng.live.engine.model.BundledModels
-import com.yousheng.live.engine.model.LocalTtsBootstrap
 import com.yousheng.live.engine.model.ModelDownloadCatalog
 import com.yousheng.live.engine.model.ModelDownloadManager
 import com.yousheng.live.engine.model.ModelPackages
 import com.yousheng.live.engine.tts.CloudTtsConfig
 import com.yousheng.live.engine.tts.ZipVoiceTtsEngine
-import com.yousheng.live.feature.playback.PlaybackLink
 import com.yousheng.live.ui.components.LineSubtle
 import com.yousheng.live.ui.components.YsCard
 import com.yousheng.live.ui.components.YsCardTitleStyle
@@ -60,35 +57,17 @@ fun LocalTtsSetupCard(
     val prefs by AppGraph.settings.settings.collectAsState(initial = com.yousheng.live.core.data.Settings())
     val active by ModelDownloadManager.active.collectAsState()
     val bundle by BundledModels.progress.collectAsState()
+    val dlFinished by ModelDownloadManager.finished.collectAsState()
     val mine = active?.takeIf { it.pkg.id == ModelPackages.ZIPVOICE.id }
     val p = mine?.progress
     val dlBusy = active?.progress?.state?.inProgress == true
     val mineBusy = p?.state?.inProgress == true
     val mb = remember { ModelDownloadCatalog.forPackage(ModelPackages.ZIPVOICE.id).sumOf { it.bytes } / 1_048_576 }
     var showCloud by remember { mutableStateOf(false) }
-    var doneMsg by remember { mutableStateOf<String?>(null) }
-    var applyingReady by remember { mutableStateOf(false) }
-
-    // 模型文件是否就绪走 IO 实查磁盘；下载进入终态、内置释放变化、导入完成（refreshKey）后重查
-    val zipReady by produceState(initialValue = false, p?.state, mine?.entry?.id, bundle.running, refreshKey) {
+    // 模型文件是否就绪走 IO 实查磁盘；下载任务进入终态（dlFinished，不能用逐条目的 READY——它早于文件落位）、内置释放变化、导入完成（refreshKey）后重查
+    // 下载完成后的音色同步由 ModelDownloadManager 在应用级协程里、发 READY 之前完成（不绑在本卡片 LaunchedEffect 上，防卡片卸载取消）
+    val zipReady by produceState(initialValue = false, dlFinished, bundle.running, refreshKey) {
         value = withContext(Dispatchers.IO) { runCatching { ZipVoiceTtsEngine.isModelReady(app) }.getOrDefault(false) }
-    }
-
-    // 下载整包 READY：同步 zv: 音色进库、补默认音色并通知播放服务。key 全用值类型（Active 含 lambda 字段，equals 恒 false，绝不能拿 active 当 key）
-    LaunchedEffect(mine?.pkg?.id, p?.state, mine?.entry?.id) {
-        if (mine?.pkg?.id == ModelPackages.ZIPVOICE.id && p?.state == ModelDownloadManager.State.READY) {
-            applyingReady = true
-            val ok = withContext(Dispatchers.IO) {
-                runCatching { LocalTtsBootstrap.syncAfterZipInstall(app); true }.getOrDefault(false)
-            }
-            if (ok) {
-                PlaybackLink.refreshTtsEngines()
-                doneMsg = "本地离线声音已装好并生效（已自动备好可用音色，可在「音色管理」更换），不用重启应用。"
-            } else {
-                doneMsg = "模型已下载，但音色初始化没成功：请到「语音控制 → 音色管理」重新打开一次或重启应用。"
-            }
-            applyingReady = false
-        }
     }
 
     YsCard(modifier = modifier) {
@@ -126,20 +105,18 @@ fun LocalTtsSetupCard(
             } else {
                 val label = when {
                     dlBusy -> "正在下载其它模型（请稍候或先配在线 TTS）"
-                    applyingReady -> "正在准备本地音色…"
                     p?.state == ModelDownloadManager.State.FAILED -> "重试下载本地离线声音（约 " + mb + " MB）"
                     else -> "下载本地离线声音（约 " + mb + " MB）"
                 }
                 YsPrimaryButton(
                     text = label,
                     onClick = {
-                        doneMsg = null
                         ModelDownloadManager.start(
                             AppGraph.scope, app, ModelPackages.ZIPVOICE,
                             plan = ModelDownloadManager.MirrorPlan(prefs.mirrorId, prefs.mirrorRank, prefs.mirrorTestedAt),
                         ) { rank -> AppGraph.scope.launch { AppGraph.settings.saveMirrorRank(rank) } }
                     },
-                    enabled = !dlBusy && !applyingReady,
+                    enabled = !dlBusy,
                     icon = Icons.Rounded.CloudDownload,
                     fill = true,
                 )
@@ -163,11 +140,6 @@ fun LocalTtsSetupCard(
             modifier = Modifier.fillMaxWidth(),
             fill = true,
         )
-
-        doneMsg?.let {
-            Spacer(Modifier.height(8.dp))
-            Text(it, fontSize = 12.sp, lineHeight = 18.sp, color = cs.primary)
-        }
 
         if (onOpenVoiceSettings != null) {
             Spacer(Modifier.height(8.dp))

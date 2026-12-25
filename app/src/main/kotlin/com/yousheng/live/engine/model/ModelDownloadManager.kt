@@ -1,6 +1,9 @@
 package com.yousheng.live.engine.model
 
 import android.content.Context
+import com.yousheng.live.engine.command.CommandResult
+import com.yousheng.live.core.model.CommandStatus
+import com.yousheng.live.feature.playback.PlaybackLink
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -39,6 +42,10 @@ object ModelDownloadManager {
     private val _active = MutableStateFlow<Active?>(null)
     val active: StateFlow<Active?> = _active.asStateFlow()
     private var job: Job? = null
+    private val _finished = MutableStateFlow(0)
+    /** 下载任务进入终态（就绪 / 失败 / 取消）的次数，页面以它为键重查磁盘上的模型状态。
+     *  逐条目上报的 READY 发生在文件真正落位之前，不能当终态用：最后一次落位后 state 与条目都不再变化，页面会一直停在「还没就绪」 */
+    val finished: StateFlow<Int> = _finished.asStateFlow()
 
     fun isBusy(): Boolean = _active.value?.progress?.state?.inProgress == true
 
@@ -73,11 +80,26 @@ object ModelDownloadManager {
             } else DownloadMirrors.order(plan.preferred, plan.rank)
             if (!isActive) {
                 _active.value = Active(pkg, first, Progress(State.CANCELLED, 0, 0, "已取消"), null)
+                _finished.value++
                 return@launch
             }
             val r = installMissing(pkg, entries, File(context.filesDir, "models"), File(context.cacheDir, "model-dl").apply { mkdirs() }, isActive = { isActive }, onProgress = report,
                 fetch = { e, target -> downloadMirrored(e, DownloadMirrors.sourcesFor(e.url, e.altUrls, order), target, { p -> report(e, p) }, { !isActive }, allowInsecureHttp) })
+            if (r.state == State.READY && pkg.id == ModelPackages.ZIPVOICE.id) {
+                // 先发 READY 前把音色同步/默认音色/引擎修正做完：放在应用级协程里，不受引导卡因「已就绪」卸载影响
+                val syncOk = try {
+                    LocalTtsBootstrap.syncAfterZipInstall(context.applicationContext)
+                    true
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    throw ce
+                } catch (_: Throwable) { false }
+                if (syncOk) {
+                    PlaybackLink.refreshTtsEngines()
+                    PlaybackLink.emitResult(CommandResult("zipvoice-dl-ready", CommandStatus.APPLIED, "本地离线声音已下载并生效，已自动备好可用音色"))
+                }
+            }
             _active.value = Active(pkg, r.entry, Progress(r.state, 0, 0, r.message), null)
+            _finished.value++
         }
     }
 
