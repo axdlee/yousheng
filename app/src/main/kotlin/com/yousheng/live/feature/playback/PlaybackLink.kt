@@ -85,9 +85,18 @@ object PlaybackLink {
 
     // 控制动作会直接碰 ExoPlayer（必须在主线程）：副机遥控在 socket 线程、探针在 IO 线程调用，统一切到主线程再分发
     // （真机 12-20：遥控 STOP 报 Player is accessed on the wrong thread）
-    suspend fun dispatch(c: Command): CommandResult? = withContext(Dispatchers.Main) { dispatcher.value?.dispatch(c) }?.also { emitResult(it) }
+    suspend fun dispatch(c: Command, quiet: Boolean = false): CommandResult? {
+        // 服务还没挂上时走 send 拉起服务再投递：浮窗 PTT / 副机遥控在待机冷启动下直接调 dispatch，不能返回 null 后被界面拿解析器的乐观文案冒充「已执行」
+        if (dispatcher.value == null) return send(AppGraph.appCtx, c, quiet)
+        return withContext(Dispatchers.Main) { dispatcher.value?.dispatch(c) }?.also { if (!quiet) emitResult(it) }
+    }
 /** 撤销上一条可撤销命令（回执里的 undoToken）；首页 snackbar「撤销」与遥控网页共用 */
-suspend fun undo(token: String): CommandResult? = withContext(Dispatchers.Main) { dispatcher.value?.undo(token) }?.also { emitResult(it) }
+suspend fun undo(token: String): CommandResult? {
+        val r = withContext(Dispatchers.Main) { dispatcher.value?.undo(token) }
+            ?: CommandResult(token, com.yousheng.live.core.model.CommandStatus.FAILED, "这条操作已不能撤销（可能已撤销过，或播放服务已重启）")
+        emitResult(r)
+        return r
+    }
     /** 云端音色表变了：让播放服务下次用云端引擎时重新拉取克隆音色（服务没在跑就不用管，它启动时本来就会拉） */
     suspend fun invalidateCloudVoices() = withContext(Dispatchers.Main) { dispatcher.value?.invalidateCloudVoices() }
     private val _cloudPreview = MutableStateFlow<CloudPreviewState>(CloudPreviewState.Idle)
@@ -128,7 +137,7 @@ suspend fun undo(token: String): CommandResult? = withContext(Dispatchers.Main) 
      * UI 投递入口：服务没在跑就先把它拉起来（只预加载引擎，不开会话），最多等 4 秒再投递。
      * 永远返回结果而不返回 null——页面不该再出现「播放服务未运行」。
      */
-    suspend fun send(context: Context, c: Command): CommandResult {
+    suspend fun send(context: Context, c: Command, quiet: Boolean = false): CommandResult {
         if (dispatcher.value == null) {
             runCatching { prepare(context) }
             val t0 = android.os.SystemClock.uptimeMillis()
@@ -136,13 +145,13 @@ suspend fun undo(token: String): CommandResult? = withContext(Dispatchers.Main) 
         }
         val r = withContext(Dispatchers.Main) { dispatcher.value?.dispatch(c) }
             ?: CommandResult(c.id, com.yousheng.live.core.model.CommandStatus.FAILED, "播放服务没能启动：请回到首页点一次「开始」，再到「运行诊断」看日志")
-        emitResult(r)
+        if (!quiet) emitResult(r)
         return r
     }
 
     /** 非挂起上下文（浮窗/通知按钮）投递：同样自动拉起服务。 */
-    fun dispatchBlocking(action: com.yousheng.live.core.model.CommandAction, args: Map<String, String> = emptyMap()) {
-        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main.immediate).launch { send(AppGraph.appCtx, Command(action, CommandSource.UI, args = args)) }
+    fun dispatchBlocking(action: com.yousheng.live.core.model.CommandAction, args: Map<String, String> = emptyMap(), quiet: Boolean = false) {
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main.immediate).launch { send(AppGraph.appCtx, Command(action, CommandSource.UI, args = args), quiet = quiet) }
     }
 
     /** 启动播讲：前台服务由 Media3 在播放开始后自动提升。 */

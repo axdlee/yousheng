@@ -142,17 +142,31 @@ class MaterialRepository(private val db: YouShengDatabase) {
     }
 
     /** 屏蔽：软删除 + 屏蔽记录（含原因），调度器不再选到。 */
+    /** 屏蔽：只写屏蔽表，不软删除！卡片留在正常列表里带「已屏蔽」标签与「解除屏蔽」入口；调度、前瞻、补货与插播按屏蔽表排除 */
     suspend fun block(id: String, reason: String?) {
         val now = System.currentTimeMillis()
-        db.materialDao().softDelete(id, now)
         db.blockedMaterialDao().upsert(BlockedMaterial(materialId = id, at = now, reason = reason))
-        db.materialFtsDao().delete(id)
     }
 
     suspend fun unblock(id: String) {
         db.blockedMaterialDao().delete(id)
-        db.materialDao().restoreAll(listOf(id))
-        db.materialDao().byId(id)?.let { db.materialFtsDao().insertAll(listOf(toFts(it))) }
+        // 兼容旧版 block 同时写了 deletedAt 的行：若确实在回收站则一并恢复并补回 FTS
+        val m = db.materialDao().byId(id)
+        if (m != null && m.deletedAt != null) {
+            db.materialDao().restoreAll(listOf(id))
+            db.materialFtsDao().insertAll(listOf(toFts(m.copy(deletedAt = null))))
+        }
+    }
+
+    /** 旧版把屏蔽当软删除存库：启动/换库时把「有屏蔽记录但 deletedAt 非空」的行从回收站捞回正常列表，仍带「已屏蔽」 */
+    suspend fun normalizeLegacyBlocked() {
+        val ids = db.blockedMaterialDao().ids()
+        if (ids.isEmpty()) return
+        val rows = db.materialDao().byIds(ids).filter { it.deletedAt != null }
+        if (rows.isNotEmpty()) {
+            db.materialDao().restoreAll(rows.map { it.id })
+            rows.forEach { db.materialFtsDao().insertAll(listOf(toFts(it.copy(deletedAt = null)))) }
+        }
     }
 
     suspend fun delete(ids: List<String>) {
@@ -164,6 +178,7 @@ class MaterialRepository(private val db: YouShengDatabase) {
 
     suspend fun restore(ids: List<String>) {
         db.materialDao().restoreAll(ids)
+        for (id in ids) db.blockedMaterialDao().delete(id)
         // 栏目被删后再从回收站恢复的素材：原栏目已不存在，categoryId 悬空（列表显示英文 id，调度永远选不到）→ 归到「未分类」栏目，可在素材页批量改栏目
         val liveCats = db.categoryDao().all()
         val liveIds = liveCats.map { it.id }.toSet()
@@ -182,7 +197,7 @@ class MaterialRepository(private val db: YouShengDatabase) {
         db.audioCacheDao().byMaterial(id).forEach { c -> runCatching { java.io.File(c.path).delete() } }
         db.audioCacheDao().deleteByMaterial(id)
         purgeAudio(id)
-        db.materialDao().hardDelete(id); db.materialFtsDao().delete(id)
+        db.materialDao().hardDelete(id); db.materialFtsDao().delete(id); db.blockedMaterialDao().delete(id)
     }
 
     /** 重建 FTS（迁移或导入后调用）。 */

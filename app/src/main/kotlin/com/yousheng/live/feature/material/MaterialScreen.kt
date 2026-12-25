@@ -375,7 +375,7 @@ fun MaterialScreen(vm: MaterialViewModel = viewModel(factory = MaterialViewModel
             title = { Text("屏蔽「" + m.title + "」？") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("调度器不再选用这条素材（可在此页回收站解除）。", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("自动排播不再选用这条素材，卡片仍保留在列表里，可随时点「解除屏蔽」恢复排播。", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     YsField(value = reason, onValueChange = { reason = it }, placeholder = "原因（可选）")
                 }
             },
@@ -587,7 +587,8 @@ private fun MaterialRow(
             // 单条合成：有缓存 = 重新合成（灰），没有 = 合成（金）
             YsIconButton(Icons.Rounded.PlayCircle, contentDescription = "播放", onClick = onPlay, tint = GoldPrimary)
             YsIconButton(Icons.Rounded.GraphicEq, contentDescription = if (audioReady) "重新合成语音" else "合成语音", onClick = onSynth, tint = if (audioReady) muted else GoldPrimary)
-            MoreMenu(m.id, listOf("屏蔽…" to onBlock, "移入回收站" to onDelete), dangerLast = true)
+            if (blocked) TextAction("解除屏蔽", onUnblock)
+            MoreMenu(m.id, if (blocked) listOf("移入回收站" to onDelete) else listOf("屏蔽…" to onBlock, "移入回收站" to onDelete), dangerLast = true)
         } else {
             if (blocked) TextAction("解除屏蔽", onUnblock)
             TextAction("恢复", onRestore)

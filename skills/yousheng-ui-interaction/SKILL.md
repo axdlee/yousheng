@@ -106,7 +106,7 @@ description: 有声小筑（YouSheng）的页面交互规则与走查铁律：�
 2. 胶囊文字可能长的（带括号说明的引擎名）用 `YsPill(fit = YsPillFit.Wrap)`；短但必须完整的（CosyVoice2 / MOSS-TTSD 这类目标芯片）用 `YsPillFit.Keep`，让 FlowRow 整枚换行而不是压扁。
 3. 两列网格（更多页 TileGrid）在等效宽度 = screenWidthDp / fontScale < 380dp 时改单列；每格文字宽度不足 100dp 就会出孤字。
 4. 列表右下有悬浮钮的页面，滚动容器底部留白 ≥ 96dp（YsScrollColumn bottomSpace / LazyColumn contentPadding.bottom）。
-5. 命令回执（PlaybackLink.results）只由 MainActivity 根级 snackbar 提示，页面 VM 不要再把 send 的回执 emit 一次。
+5. 命令回执（PlaybackLink.results）只由 MainActivity 根级 snackbar 提示，页面 VM 不要再把 send 的回执 emit 一次。**铁律：MainActivity 把回执画在 `PlaybackLink.snackbar` 上，页面骨架必须用 `YsScaffold`（或手动 `YsSnackbarStack { SnackbarHost(local) }`）**——首页曾用裸 `androidx.compose.material3.Scaffold` + `snackbarHost = { SnackbarHost(snackbar) }`，导致 `PlaybackLink.snackbar` 从未被组合，首页指令栏、历史胶囊、音量滑杆、焕新/换主题与插播边界的所有执行/失败回执全部静默吞掉（2026-12-25 模拟器实测发现；修复后 uiautomator 必须能搜到结果文案，不能只查 logcat，因为 snackbar 不写 logcat）。
 6. 胶囊容器不要用裸 Row：三枚以上放不下的用 FlowRow（Keep 芯片整枚换行）；弹层 / 卡片里的成对按钮同样用 YsButtonRow。7. YsRow 右侧状态字在等效宽度不足时自动移到副标题下，不要在页面里手改。8. 验收时除 1.0× 外，再跑 `wm density 480`（360dp）× 1.3×：python3 tools/testing/walk.py 同一脚本；首页底栏用 taplast=方案 / taplast=素材。
 
 

@@ -12,6 +12,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.coroutines.sync.withLock
+import kotlin.math.roundToInt
 
 /**
  * 命令分发器（F-20）：校验 → 去重 → 立即执行或排到当前条目结束后 → 返回结构化结果。
@@ -31,7 +32,15 @@ class CommandDispatcher(private val control: PlaybackControl) {
     private val mutex = Mutex()
     private val seen = LinkedHashMap<String, Long>()
     private val afterItem = LinkedHashMap<String, Command>()
-    private val undoable = HashMap<String, Command>()
+    private val undoable = LinkedHashMap<String, Command>()
+    /** 在 undo() / PLAN_PATCH 子命令执行期间置 false：撤销本身不再产生「撤销的撤销」，子命令也不写孤儿撤销键 */
+    private var recordUndo = true
+
+    /** 只允许出现在 PLAN_PATCH 里的子动作 */
+    private val patchAllowed = setOf(
+        CommandAction.INSERT_SEGMENT, CommandAction.ADJUST_PLAN, CommandAction.SET_VOICE,
+        CommandAction.SET_PRESET, CommandAction.SET_VOLUME,
+    )
 
     /** 音色管理页克隆 / 删除云端音色后调用：只置标记，不进命令队列（没有对应的 CommandAction） */
     suspend fun invalidateCloudVoices() = control.invalidateCloudVoices()
@@ -46,10 +55,19 @@ class CommandDispatcher(private val control: PlaybackControl) {
         laterStage[command.action]?.let { stage ->
             return CommandResult(command.id, CommandStatus.FAILED, "「${describe(command)}」将在阶段 $stage 实现")
         }
-        // 同一动作只留最新一条（第十轮审计）：先点了「播完后切方案 A」又排队切方案 B，边界时不该连切两次；
-        // 立即执行的同类命令同样顶掉排队中的（用户从回执点了「立即切换」）
-        afterItem.values.filter { it.action == command.action }.forEach { afterItem.remove(it.id) }
+        // 排队去重：切方案只保留最新目标方案；插播/组合调整内容不同不能互顶，只去掉完全相同的连点重复
+        if (command.action == CommandAction.SET_PRESET) {
+            afterItem.values.filter { it.action == CommandAction.SET_PRESET }.forEach { afterItem.remove(it.id) }
+        } else {
+            afterItem.values.filter { it.action == command.action && it.args == command.args }.forEach { afterItem.remove(it.id) }
+        }
         if (command.applyMode == ApplyMode.AFTER_ITEM && command.action in afterItemAllowed) {
+            if (!control.playbackAdvancing()) {
+                // 未开播、已暂停或人工接管时「当前条结束」都不会到：切方案立即切库生效，其余如实告知，不挂进队列石沉大海
+                if (command.action == CommandAction.SET_PRESET) return runNow(command.copy(applyMode = ApplyMode.NOW))
+                val why = if (!control.hasActiveSession()) "现在还没有开播" else "当前已暂停或人工接管中"
+                return fail(command, why + "，等不到「当前条结束」：请先点「开始/继续」恢复播讲后再说一次")
+            }
             afterItem[command.id] = command
             control.afterItemQueued()
             return CommandResult(command.id, CommandStatus.QUEUED, "将在当前内容播完后执行：${describe(command)}")
@@ -66,15 +84,20 @@ class CommandDispatcher(private val control: PlaybackControl) {
 
     suspend fun undo(token: String): CommandResult? = mutex.withLock {
         val inverse = undoable.remove(token) ?: return@withLock null
-        runNow(inverse)
+        val prev = recordUndo
+        recordUndo = false
+        try { runNow(inverse) } finally { recordUndo = prev }
     }
+
+    /** 会话结束 / 停止时清掉未执行的 AFTER_ITEM 排队，避免下一场莫名生效。 */
+    suspend fun clearQueued() = mutex.withLock { afterItem.clear() }
 
     private suspend fun runNow(c: Command): CommandResult = try {
         when (c.action) {
             CommandAction.PAUSE -> { control.pause(); ok(c, "已暂停", c.inverse(CommandAction.RESUME)) }
             CommandAction.RESUME -> { control.resume(); ok(c, "已继续播放") }
             CommandAction.SKIP_ITEM -> { control.skip(); ok(c, "已跳到下一条") }
-            CommandAction.STOP -> { control.stop(); ok(c, "已停止") }
+            CommandAction.STOP -> { afterItem.clear(); undoable.clear(); control.stop(); ok(c, "已停止") }
             CommandAction.HUMAN_TAKEOVER -> {
                 if (control.takeover()) ok(c, "已进入真人接管，恢复后接着播") else fail(c, "当前没有在播放，无需接管")
             }
@@ -106,17 +129,18 @@ class CommandDispatcher(private val control: PlaybackControl) {
             CommandAction.SET_VOLUME -> {
                 val channel = c.args["channel"]?.let { k -> VolumeChannel.entries.firstOrNull { it.key == k } }
                     ?: return fail(c, "音量通道必须是 voice 或 music")
-                val previous = control.volume(channel)
-                val base = (previous * 100).toInt()
-                val absolute = c.args["value"]?.let { parseVolume(it) }
-                // 相对调节（「小一点」）夹到 0–100：已经 0% 再小一点不该报错，而是告诉用户已经到底
-                val value = absolute ?: c.args["delta"]?.trim()?.removePrefix("+")?.toIntOrNull()?.let { d -> (base + d).coerceIn(0, 100) }
+                val base = (control.volume(channel).coerceIn(0f, 1f) * 100f).roundToInt().coerceIn(0, 100)
+                val rawValue = c.args["value"]
+                val absolute = if (rawValue != null) parseVolume(rawValue) ?: return fail(c, "音量要在 0–100 之间（收到「$rawValue」）") else null
+                // 相对调小夹到最低 10%，防止连说几次「小一点」把直播底乐/人声静默到 0；明确要 0 需说「音量调到 0」
+                val delta = c.args["delta"]?.trim()?.removePrefix("+")?.toIntOrNull()
+                val value = absolute ?: delta?.let { d -> (base + d).coerceIn(if (d < 0) 10 else 0, 100) }
                     ?: return fail(c, "需要 value(0–100) 或 delta(±整数)")
-                control.setVolume(channel, value / 100f)
+                if (!(absolute == null && value == base)) control.setVolume(channel, value / 100f)
                 val reply = when {
-                    absolute != null && value !in 0..100 -> return fail(c, "音量超出范围：$value")
-                    absolute == null && value == base -> channel.label + if (base == 0) "已经是最小了（0%）" else "已经是最大了（100%）"
-                    else -> "${channel.label}音量已设为 $value"
+                    absolute == null && value == base -> channel.label + (if (base <= 10) "已经是最小档位了（10%）；要完全静音可以说「音量调到 0」" else "已经是最大了（100%）")
+                    absolute == null && base > 10 && value == 10 && (delta ?: 0) < 0 -> "${channel.label}音量已设为 10%（再小容易听不见；要静音请说「音量调到 0」）"
+                    else -> "${channel.label}音量已设为 $value%"
                 }
                 ok(c, reply, c.inverse(CommandAction.SET_VOLUME, "channel" to channel.key, "value" to base.toString()))
             }
@@ -131,32 +155,71 @@ class CommandDispatcher(private val control: PlaybackControl) {
                 control.silence(minutes); ok(c, "留白 $minutes 分钟")
             }
             CommandAction.INSERT_SEGMENT -> {
-                val materialIds = c.args["materialIds"]?.takeIf { it.isNotBlank() }?.let { s -> s.split(',').map { it.trim() }.filter { it.isNotEmpty() } }
-                    ?: c.args["materialId"]?.takeIf { it.isNotBlank() }?.let { listOf(it) }
-                    ?: c.args["categoryId"]?.takeIf { it.isNotBlank() }?.let { cat -> control.pickMaterials(cat, c.args["count"]?.toIntOrNull() ?: 1).map { it.id } }
-                    ?: return fail(c, "需要 materialId 或 categoryId")
                 val now = c.args["when"] == "now" || c.args["now"] == "true"
-                if (materialIds.isEmpty()) return fail(c, "栏目「" + (LocalCommandParser.categoryNameOf(c.args["categoryId"] ?: "") ?: c.args["categoryId"]) + "」还没有可用素材，先到素材库或创作室添加")
-                val n = control.insertItems(materialIds, now)
-                if (n <= 0) fail(c, "现在没有在播讲，插播不了：先到首页点「开始」") else ok(c, if (now) "已插播 " + n + " 条" else "已排在当前内容之后：" + n + " 条")
+                val catId = c.args["categoryId"]?.takeIf { it.isNotBlank() }
+                val materialIds: List<String>? = c.args["materialIds"]?.takeIf { it.isNotBlank() }?.let { s -> s.split(',').map { it.trim() }.filter { it.isNotEmpty() } }
+                    ?: c.args["materialId"]?.takeIf { it.isNotBlank() }?.let { listOf(it) }
+                var usedFallback = false
+                var ids: List<String> = if (materialIds != null) materialIds else if (catId == null && c.args["minutes"] == null && c.args["count"] == null) {
+                    // 明确按栏目/分钟/条数之外的调用仍要求有目标
+                    return fail(c, "需要 materialId、categoryId 或 minutes")
+                } else if (c.args["minutes"] != null) {
+                    val m = c.args["minutes"]!!.toIntOrNull()
+                    if (m == null || m !in 1..60) return fail(c, "插播时长需在 1–60 分钟（收到「${c.args["minutes"]}」）")
+                    control.pickMaterialsForMinutes(catId, m).map { it.id }
+                } else {
+                    val cnt = c.args["count"]?.toIntOrNull() ?: 1
+                    if (cnt !in 1..30) return fail(c, "一次插播条数需在 1–30 之间（收到 $cnt）")
+                    if (catId != null) control.pickMaterials(catId, cnt).map { it.id }
+                    else control.pickRescueMaterials(cnt).ifEmpty { control.pickMaterials("", cnt) }.map { it.id }
+                }
+                // 救场类（默认笑话/谜语/寄语 id）在用户库中不存在或空了：退到轻松内容或任意可播内容，不让救场指令失灵
+                if (ids.isEmpty() && materialIds == null && c.args["minutes"] == null && catId in setOf("jokes", "riddles", "warm")) {
+                    val cnt = c.args["count"]?.toIntOrNull()?.coerceIn(1, 20) ?: 1
+                    val alt = control.pickRescueMaterials(cnt).ifEmpty { control.pickMaterials("", cnt) }.map { it.id }
+                    if (alt.isNotEmpty()) { ids = alt; usedFallback = true }
+                }
+                if (ids.isEmpty()) {
+                    val catLabel = catId?.let { categoryLabel(it) }
+                    return fail(c, if (catLabel != null) "栏目「$catLabel」还没有可插播的已审核素材，或都被屏蔽了：先到素材库补充" else "暂时没有可插播的已审核素材，先到素材库补充")
+                }
+                val n = control.insertItems(ids, now)
+                val label = if (usedFallback) "" else catId?.let { categoryLabel(it) }?.let { "「$it」" }.orEmpty()
+                val head = if (now) "已插播" else "已排在当前内容之后："
+                if (n <= 0) fail(c, "现在没有在播讲，插播不了：先到首页点「开始」") else ok(c, if (label.isEmpty()) head + n + " 条" else "$head$label$n 条")
             }
             CommandAction.ADJUST_PLAN -> {
-                val action = c.args["action"]?.trim() ?: return fail(c, "需要 action（skip_segment / add_music / add_silence）")
+                val action = c.args["action"]?.trim() ?: return fail(c, "需要 action（weights / skip_segment / add_music / add_silence）")
+                if (action !in setOf("weights", "skip_segment", "add_music", "add_silence")) return fail(c, "不支持的调整方式：$action")
+                if (!control.hasActiveSession()) return fail(c, "当前没有在播放，临时调整比重或加音乐要先开播；想换方案可以直接说「切到××方案」")
                 val minutes = c.args["minutes"]?.toIntOrNull() ?: 2
                 val categoryId = c.args["categoryId"]?.trim().orEmpty()
                 val delta = c.args["delta"]?.trim()?.removePrefix("+")?.toIntOrNull() ?: 0
+                if (action == "weights") {
+                    if (categoryId.isBlank()) return fail(c, "调整比重需要指定栏目")
+                    if (delta == 0) return fail(c, "调整栏目比重需要非零 delta（多讲 +1 / 少讲 -1）")
+                    if (delta !in -10..10) return fail(c, "单次比重调整幅度需在 -10～10 之间")
+                }
+                if ((action == "add_music" || action == "add_silence") && minutes !in 1..60) {
+                    return fail(c, (if (action == "add_music") "临时音乐" else "临时留白") + "时长需在 1–60 分钟")
+                }
                 val applied = control.adjustPlan(action, minutes, categoryId, delta)
+                val catLabel = if (categoryId.isNotBlank()) categoryLabel(categoryId) ?: "该栏目" else ""
                 if (applied) ok(c, when (action) {
                     "skip_segment" -> "已结束当前栏目"; "add_music" -> "已临时加一段音乐 $minutes 分钟"; "add_silence" -> "已临时加一段留白 $minutes 分钟"
-                    else -> "已调整栏目比重：" + categoryId + " " + (if (delta >= 0) "+" else "") + delta
+                    else -> "已调整「$catLabel」比重 " + (if (delta > 0) "+$delta" else "$delta")
                 })
-                else fail(c, if (action == "weights") "当前方案里没有栏目「" + categoryId + "」，无法调整" else "当前没有在播放，无法调整")
+                else fail(c, if (action == "weights") "当前方案里没有栏目「$catLabel」，无法调整" else "当前栏目段已结束，未能调整")
             }
             CommandAction.PLAN_PATCH -> {
                 // 整组子命令（本地引擎或 LLM 白名单 JSON），到条目边界后依次立即执行
                 val sub = parseSubCommands(c) ?: return fail(c, "commands 需要是 [{action,args}] JSON 数组")
                 if (sub.isEmpty()) return fail(c, "commands 为空")
-                val results = sub.mapIndexed { i, sc -> runNow(sc.copy(id = c.id + ":" + i, source = c.source, applyMode = ApplyMode.NOW)) }
+                val prevRecord = recordUndo
+                recordUndo = false
+                val results = try {
+                    sub.mapIndexed { i, sc -> runNow(sc.copy(id = c.id + ":" + i, source = c.source, applyMode = ApplyMode.NOW)) }
+                } finally { recordUndo = prevRecord }
                 val applied = results.count { it.status == CommandStatus.APPLIED }
                 val detail = results.joinToString("；") { r -> r.message }
                 when {
@@ -232,12 +295,21 @@ class CommandDispatcher(private val control: PlaybackControl) {
                     ok(c, if (want) "已收藏" + scope else "已取消收藏" + scope,
                         c.inverse(CommandAction.SET_FAVORITE, "materialId" to id, "value" to (!want).toString()))
                 } else {
-                    control.blockMaterial(id)
-                    ok(c, "已屏蔽" + scope + "，本场不再出现", c.inverse(CommandAction.UNBLOCK, "materialId" to id))
+                    if (!control.blockMaterial(id)) return fail(c, "找不到这条素材，屏蔽未生效")
+                    ok(c, "已屏蔽" + scope + "，后续不再播放（可在素材库解除屏蔽）", c.inverse(CommandAction.UNBLOCK, "materialId" to id))
                 }
             }
-            CommandAction.SET_FAVORITE -> { val on = c.args["value"] == "true"; control.setFavorite(c.args["materialId"]!!, on); ok(c, if (on) "已收藏" else "已取消收藏") }
-            CommandAction.UNBLOCK -> { control.unblockMaterial(c.args["materialId"]!!); ok(c, "已取消屏蔽") }
+            CommandAction.SET_FAVORITE -> {
+                val id = c.args["materialId"]?.takeIf { it.isNotBlank() } ?: return fail(c, "缺少 materialId")
+                val on = c.args["value"] == "true"
+                if (!control.setFavorite(id, on)) return fail(c, "找不到该素材，操作未生效")
+                ok(c, if (on) "已收藏" else "已取消收藏")
+            }
+            CommandAction.UNBLOCK -> {
+                val id = c.args["materialId"]?.takeIf { it.isNotBlank() } ?: return fail(c, "缺少 materialId")
+                if (!control.unblockMaterial(id)) return fail(c, "解除屏蔽失败")
+                ok(c, "已取消屏蔽")
+            }
             // F-13 焕新：轻量焕新（当前栏目补几条）/ 今日全新（整个方案）/ 换个主题（指定栏目或主题词）
             CommandAction.REFRESH -> {
                 val mode = when (c.args["mode"]?.lowercase()) {
@@ -250,14 +322,20 @@ class CommandDispatcher(private val control: PlaybackControl) {
                 if (mode == GenerationMode.THEME && theme.isNullOrBlank() && c.args["categoryId"] == null) return fail(c, "换个主题需要说明主题，例如「换个主题，讲点选材的经验」")
                 if (control.refresh(mode, c.args["categoryId"], theme, count)) {
                     ok(c, if (mode == GenerationMode.THEME) "正在准备新主题内容…" else if (mode == GenerationMode.FRESH) "正在准备今天的全新内容…" else "正在准备新内容…")
-                } else fail(c, "当前没有在播放，无法焕新；或尚未配置 AI 服务")
+                } else fail(c, control.lastFailureReason ?: "当前没有在播放，无法焕新；或尚未配置 AI 服务")
             }
             CommandAction.SET_AI_RATIO -> {
-                val delta = c.args["delta"]?.toDoubleOrNull()
-                val target = c.args["value"]?.let { parseVolume(it)?.div(100f) }
-                if (delta == null && target == null) return fail(c, "原创比例需要 0–100 或 delta")
-                control.setAiRatio(target ?: (control.aiRatio() + delta!!.toFloat()).coerceIn(0f, 1f))
-                ok(c, "已把原创比例调到 " + "%.0f".format((target ?: (control.aiRatio() + delta!!.toFloat())).coerceIn(0f, 1f) * 100) + "%")
+                val deltaRaw = c.args["delta"]
+                val valueRaw = c.args["value"]
+                val delta = deltaRaw?.toDoubleOrNull()?.takeIf { it.isFinite() }
+                val target = valueRaw?.let { raw -> parseVolume(raw)?.div(100f) }
+                if ((deltaRaw != null && delta == null) || (valueRaw != null && target == null) || (delta == null && target == null)) {
+                    return fail(c, "原创比例需要在 0–100 之间（或给出有效增减幅度）")
+                }
+                val next = (target ?: (control.aiRatio() + delta!!.toFloat())).coerceIn(0f, 1f)
+                if (!next.isFinite()) return fail(c, "原创比例数值无效")
+                control.setAiRatio(next)
+                ok(c, "已把原创比例调到 " + "%.0f".format(next * 100) + "%")
             }
             else -> fail(c, "「${describe(c)}」尚未实现")
         }
@@ -269,10 +347,15 @@ class CommandDispatcher(private val control: PlaybackControl) {
         copy(id = "$id:undo:$action", action = action, args = args.toMap(), applyMode = ApplyMode.NOW)
 
     private fun ok(c: Command, message: String, inverse: Command? = null): CommandResult {
-        if (inverse != null) undoable[c.id] = inverse
-        // 没有逆命令就别给 undoToken，否则首页/遥控会亮出「撤销」，点了却提示「不能撤销了」（闭环审计 B⑨）
-        return CommandResult(c.id, CommandStatus.APPLIED, message, undoToken = if (inverse != null) c.id else null)
+        val canUndo = inverse != null && recordUndo
+        if (canUndo) {
+            undoable[c.id] = inverse!!
+            while (undoable.size > 64) undoable.remove(undoable.keys.first())
+        }
+        // 没有逆命令（或正处于撤销内部）就不给 undoToken，避免亮出点了没反应的「撤销」
+        return CommandResult(c.id, CommandStatus.APPLIED, message, undoToken = if (canUndo) c.id else null)
     }
+    private suspend fun categoryLabel(id: String): String? = LocalCommandParser.categoryNameOf(id) ?: control.categoryName(id)
     private fun fail(c: Command, message: String) = CommandResult(c.id, CommandStatus.FAILED, message)
     /** 给用户看的命令说明（排队 / 去重 / 未实现提示用），不暴露枚举名 */
     private fun describe(c: Command): String {
@@ -280,8 +363,19 @@ class CommandDispatcher(private val control: PlaybackControl) {
         return when (c.action) {
             CommandAction.INSERT_SEGMENT -> "插播 " + (c.args["count"]?.let { "$it 条" } ?: c.args["minutes"]?.let { "$it 分钟" } ?: "1 条") + cat
             CommandAction.ADJUST_PLAN -> (if (c.args["delta"]?.startsWith("-") == true) "少一点" else "多讲一些") + cat
-            CommandAction.SET_VOICE -> "换音色"; CommandAction.SET_PRESET -> "切换方案"; CommandAction.PLAN_PATCH -> "组合调整"
-            else -> when (c.action) { CommandAction.PAUSE -> "暂停"; CommandAction.RESUME -> "继续"; CommandAction.STOP -> "停止陪伴"; CommandAction.SKIP_ITEM -> "下一条"; CommandAction.MUSIC_ONLY -> "只听音乐"; CommandAction.SILENCE -> "留白"; CommandAction.HUMAN_TAKEOVER -> "人工接管"; CommandAction.FAVORITE_CURRENT -> "收藏"; CommandAction.BLOCK_CURRENT -> "不再播放"; CommandAction.SET_VOLUME -> "调音量"; CommandAction.REFRESH -> "换一批内容"; CommandAction.SET_AUTOGEN -> "自动补货开关"; CommandAction.SET_STAGE -> "切换阶段"; else -> "其他调整" }
+            CommandAction.SET_VOICE -> {
+                val tag = c.args["tag"].orEmpty()
+                val g = if (c.args["gender"] == "female") "女声" else if (c.args["gender"] == "male") "男声" else ""
+                val q = c.args["query"] ?: c.args["name"]
+                when {
+                    tag.isNotEmpty() || g.isNotEmpty() -> "换" + tag + g
+                    !q.isNullOrBlank() -> "换音色为「" + q + "」"
+                    else -> "换音色"
+                }
+            }
+            CommandAction.SET_PRESET -> (c.args["name"] ?: c.args["query"] ?: c.args["id"]?.let { LocalCommandParser.planNameOf(it) })?.let { "切到「" + it + "」" } ?: "切换方案"
+            CommandAction.PLAN_PATCH -> parseSubCommands(c)?.take(4)?.joinToString("、") { describe(it) }?.takeIf { it.isNotBlank() } ?: "组合调整"
+            else -> when (c.action) { CommandAction.PAUSE -> "暂停"; CommandAction.RESUME -> "继续"; CommandAction.STOP -> "停止陪伴"; CommandAction.SKIP_ITEM -> "下一条"; CommandAction.MUSIC_ONLY -> "只听音乐"; CommandAction.SILENCE -> "留白"; CommandAction.HUMAN_TAKEOVER -> "人工接管"; CommandAction.FAVORITE_CURRENT -> "收藏"; CommandAction.BLOCK_CURRENT -> "不再播放"; CommandAction.SET_VOLUME -> c.args["value"]?.let { "音量调到 " + it + "%" } ?: (if (c.args["delta"]?.startsWith("-") == true) "音量调小" else "音量调大"); CommandAction.REFRESH -> "换一批内容"; CommandAction.SET_AUTOGEN -> "自动补货开关"; CommandAction.SET_STAGE -> "切换阶段"; else -> "其他调整" }
         }
     }
     private fun label(a: CommandAction) = a.name.lowercase().replace('_', ' ')
@@ -293,14 +387,15 @@ class CommandDispatcher(private val control: PlaybackControl) {
         val array = (element as? JsonArray) ?: ((element as? JsonObject)?.get("commands") as? JsonArray) ?: return null
         return array.mapNotNull { e ->
             val o = e as? JsonObject ?: return@mapNotNull null
-            val action = runCatching { CommandAction.valueOf((o["action"] as? JsonPrimitive)?.content ?: return@mapNotNull null) }.getOrNull() ?: return@mapNotNull null
+            val action = runCatching { CommandAction.valueOf((o["action"] as? JsonPrimitive)?.content ?: return null) }.getOrNull() ?: return null
+            if (action !in patchAllowed) return null
             val args = (o["args"] as? JsonObject)?.mapValues { (_, v) -> (v as? JsonPrimitive)?.contentOrNull ?: v.toString() } ?: emptyMap()
             Command(action, c.source, ApplyMode.NOW, args)
         }
     }
 
     private fun parseVolume(raw: String): Int? = raw.trim().let {
-        it.toIntOrNull()?.takeIf { v -> v in 0..100 } ?: it.toFloatOrNull()?.let { v -> if (v in 0f..1f) (v * 100).toInt() else null }
+        it.toIntOrNull()?.takeIf { v -> v in 0..100 } ?: it.toFloatOrNull()?.takeIf { v -> v.isFinite() && v in 0f..1f }?.let { v -> (v * 100f).roundToInt() }
     }
 
     private fun parseBoolean(raw: String?): Boolean? = when (raw?.trim()?.lowercase()) {

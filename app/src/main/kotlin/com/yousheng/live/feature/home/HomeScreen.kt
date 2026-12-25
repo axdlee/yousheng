@@ -283,6 +283,7 @@ fun HomeScreen(
 
     androidx.compose.material3.Scaffold(
         containerColor = Color.Transparent,
+        // 必须走 YsSnackbarStack：它同时画本页 snackbar 与全局 PlaybackLink.snackbar；裸 SnackbarHost(snackbar) 会把 PlaybackLink.send 的回执全部吞掉
         snackbarHost = { com.yousheng.live.ui.components.YsSnackbarStack { SnackbarHost(snackbar) } },
         bottomBar = { YsNavigationBar(RootTab.Home, ::go) },
     ) { padding ->
@@ -344,7 +345,7 @@ fun HomeScreen(
                 // 只有状态大卡读进度（positionMs 每 1 s 变一次）；其余卡片拿去掉进度的快照，内容不变就跳过重组
                 val still = homeSnap.copy(positionMs = 0)
                 QuickChips(still, onMusic = { send(CommandAction.MUSIC_ONLY, "minutes" to "5") }, onSilence = { send(CommandAction.SILENCE, "minutes" to "5") })
-                CommandCard(onDispatch = { c -> scope.launch { PlaybackLink.send(context, c) } }, onMessage = { msg -> scope.launch { snackbar.showSnackbar(msg, duration = SnackbarDuration.Long) } }, onAskOpenPlans = { msg -> scope.launch { val r = snackbar.showSnackbar(msg, actionLabel = "打开方案列表", duration = SnackbarDuration.Long); if (r == SnackbarResult.ActionPerformed) onPlans() } })
+                CommandCard(onDispatch = { cmds -> scope.launch { for (c in cmds) PlaybackLink.send(context, c) } }, onMessage = { msg -> scope.launch { snackbar.showSnackbar(msg, duration = SnackbarDuration.Long) } }, onAskOpenPlans = { msg -> scope.launch { val r = snackbar.showSnackbar(msg, actionLabel = "打开方案列表", duration = SnackbarDuration.Long); if (r == SnackbarResult.ActionPerformed) onPlans() } })
                 VolumeCard(still)
                 ContentCard(still, ttsReady = ttsReady, voiceName = voiceEntries.firstOrNull { it.profile.id == snap.voiceId.ifBlank { duo.voiceId } }?.meta?.name ?: "", onFixTts = onOpenVoiceSettings) { send(CommandAction.SET_AUTOGEN, "value" to it.toString()) }
                 QueueCard(
@@ -370,17 +371,24 @@ if (stages.isNotEmpty()) {
     }
 }
                 RescueCard(
-                    onRescue = { cat -> scope.launch {
-                        val m = AppGraph.materials.allLive().filter { it.categoryId == cat && !it.title.isNullOrBlank() }.randomOrNull()
-                        if (m == null) snackbar.showSnackbar("「" + cat + "」栏目暂无可用素材") else {
-                            snackbar.showSnackbar("插播：" + m.title, duration = SnackbarDuration.Long)
-                            PlaybackLink.send(context, Command(CommandAction.INSERT_SEGMENT, CommandSource.UI, ApplyMode.NOW, mapOf("materialIds" to m.id, "when" to "now")))
+                    onRescue = { _ ->
+                        scope.launch {
+                            val picked = pickHomeRescueMaterial()
+                            if (picked == null) snackbar.showSnackbar("还没有能用来救场的已审核稿件：先去素材库生成或导入一些内容", duration = SnackbarDuration.Long)
+                            else PlaybackLink.send(context, Command(CommandAction.PLAY_MATERIALS, CommandSource.UI, ApplyMode.NOW, mapOf("ids" to picked.id)))
                         }
-                    } },
-                    onTopic = { cat -> scope.launch {
-                        val t = AppGraph.materials.allLive().filter { it.categoryId == cat && !it.title.isNullOrBlank() }.map { it.title }.randomOrNull()
-                        snackbar.showSnackbar(t?.let { "话题卡：" + it } ?: "「" + cat + "」栏目暂无话题", duration = SnackbarDuration.Long)
-                    } },
+                    },
+                    onTopic = { _ ->
+                        scope.launch {
+                            val topic = pickHomeTopicMaterial()
+                            if (topic == null) snackbar.showSnackbar("还没有可用的话题素材：先去素材库生成或导入一些内容", duration = SnackbarDuration.Long)
+                            else {
+                                val clean = topic.speechText.trim().replace('\n', ' ')
+                                val fullText = if (clean.startsWith(topic.title.trim())) clean else topic.title + "。" + clean
+                                PlaybackLink.info("话题卡：" + fullText.take(120) + (if (fullText.length > 120) "…" else ""))
+                            }
+                        }
+                    },
                 )
                 // 声音：引擎 + 主音色 + 对话音色，选择走底部抽屉（只列当前设置下能用的音色，不能用的写明原因）
                 YsSectionLabel("声音")
@@ -664,23 +672,27 @@ private fun QuickChips(snap: PlaybackSnapshot, onMusic: () -> Unit, onSilence: (
 
 /** F-20 文字指令入口（语音走同一解析器）：解析后逐条分发；需确认或没听懂只提示不执行；下面一排是最近用过的指令，点一下直接再执行。 */
 @Composable
-private fun CommandCard(onDispatch: (Command) -> Unit, onMessage: (String) -> Unit, onAskOpenPlans: (String) -> Unit) {
+private fun CommandCard(onDispatch: (List<Command>) -> Unit, onMessage: (String) -> Unit, onAskOpenPlans: (String) -> Unit) {
     val parser = remember { LocalCommandParser() }   // 解析器带方案/栏目词表，不该每次重组都重建
     val scope = rememberCoroutineScope()
     var text by remember { mutableStateOf("") }
     val historyFlow = remember { AppGraph.settings.settings.map { it.cmdHistory }.distinctUntilChanged() }
     val history by historyFlow.collectAsState(initial = emptyList())
     fun execute(raw: String) {
-        val o = parser.parse(raw, CommandSource.UI)
-        // 需确认 / 没听懂：保留输入让用户改一个字重发；「要打开方案列表吗」直接给跳转动作，不让用户自己找入口
-        if (o.needsConfirm) {
-            if (o.message.contains("方案列表")) onAskOpenPlans(o.message) else onMessage(o.message)
-            return
+        scope.launch {
+            // 每次执行前刷新方案/栏目/音色词表：新建或改名的栏目/方案立刻能按名字点到，不会一直用进页时的旧快照
+            LocalCommandParser.loadLexicon(AppGraph.db)
+            val o = parser.parse(raw, CommandSource.UI)
+            // 需确认 / 没听懂：保留输入让用户改一个字重发；「要打开方案列表吗」直接给跳转动作，不让用户自己找入口
+            if (o.needsConfirm) {
+                if (o.message.contains("方案列表")) onAskOpenPlans(o.message) else onMessage(o.message)
+                return@launch
+            }
+            if (o.commands.isEmpty()) { onMessage(o.message); return@launch }
+            text = ""
+            AppGraph.settings.rememberCommand(raw)
+            onDispatch(o.commands)
         }
-        if (o.commands.isEmpty()) { onMessage(o.message); return }
-        text = ""
-        scope.launch { AppGraph.settings.rememberCommand(raw) }
-        o.commands.forEach(onDispatch)
     }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -732,7 +744,21 @@ private fun ContentCard(snap: PlaybackSnapshot, ttsReady: Boolean, voiceName: St
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("焕新", style = MaterialTheme.typography.titleSmall)
             YsPill(text = "轻焕新", selected = false, soft = true, onClick = { dispatchNow(CommandAction.REFRESH, "mode" to "light") })
-            YsPill(text = "换主题", selected = false, soft = true, onClick = { dispatchNow(CommandAction.REFRESH, "mode" to "theme") })
+            val refreshScope = rememberCoroutineScope()
+            var lastThemeId by remember { mutableStateOf<String?>(null) }
+            YsPill(text = "换主题", selected = false, soft = true, onClick = {
+                refreshScope.launch {
+                    val cats = withContext(Dispatchers.IO) { com.yousheng.live.core.data.AppGraph.db.categoryDao().all() }
+                        .filter { it.name.isNotBlank() }
+                    val chosen = cats.filter { it.id != lastThemeId }.randomOrNull() ?: cats.randomOrNull()
+                    if (chosen != null) {
+                        lastThemeId = chosen.id
+                        dispatchNow(CommandAction.REFRESH, "mode" to "theme", "categoryId" to chosen.id, "theme" to chosen.name)
+                    } else {
+                        dispatchNow(CommandAction.REFRESH, "mode" to "fresh")
+                    }
+                }
+            })
             YsPill(text = "换一批", selected = false, soft = true, onClick = { dispatchNow(CommandAction.REFRESH, "mode" to "fresh") })
         }
         if (snap.status.contains("准备") || snap.status.contains("补充")) {
@@ -822,4 +848,26 @@ private fun fmt(ms: Long): String {
 private fun dispatchNow(action: CommandAction, vararg args: Pair<String, String>) {
     // 无协程上下文的按钮回调：直接投递，不等结果
     PlaybackLink.dispatchBlocking(action, args.toMap())
+}
+
+
+private suspend fun homePlayablePool(): Pair<Map<String, String>, List<com.yousheng.live.core.model.Material>> {
+    val cats = withContext(Dispatchers.IO) { AppGraph.db.categoryDao().all().associate { it.id to it.name } }
+    val blocked = withContext(Dispatchers.IO) { AppGraph.db.blockedMaterialDao().ids().toSet() }
+    val all = AppGraph.materials.allLive().filter {
+        it.id !in blocked && it.deletedAt == null && it.reviewStatus == com.yousheng.live.core.model.ReviewStatus.APPROVED && !com.yousheng.live.engine.ai.ContentSpec.isSketch(it)
+    }
+    return cats to all
+}
+
+private suspend fun pickHomeRescueMaterial(): com.yousheng.live.core.model.Material? {
+    val (cats, all) = homePlayablePool()
+    val rescueIds = cats.filter { (id, name) -> id in setOf("jokes", "riddles", "warm") || Regex("笑话|段子|幽默|趣闻|谜语|轻松").containsMatchIn(name) }.keys
+    return all.filter { it.categoryId in rescueIds }.randomOrNull() ?: all.randomOrNull()
+}
+
+private suspend fun pickHomeTopicMaterial(): com.yousheng.live.core.model.Material? {
+    val (cats, all) = homePlayablePool()
+    val topicIds = cats.filter { (_, name) -> Regex("感悟|话题|故事|知识|历史|美学").containsMatchIn(name) }.keys
+    return all.filter { it.categoryId in topicIds }.randomOrNull() ?: all.randomOrNull()
 }

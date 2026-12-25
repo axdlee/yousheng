@@ -285,7 +285,7 @@ class MaterialViewModel(private val repo: MaterialRepository, private val savedS
     }
 
     fun block(m: Material, reason: String?) = viewModelScope.launch { repo.block(m.id, reason); _message.emit("已屏蔽「" + m.title + "」，调度不再选用") }
-    fun unblock(id: String) = viewModelScope.launch { repo.unblock(id); _message.emit("已解除屏蔽并恢复") }
+    fun unblock(id: String) = viewModelScope.launch { repo.unblock(id); _message.emit("已解除屏蔽，恢复参与排播") }
     fun restore(ids: List<String>) = viewModelScope.launch { repo.restore(ids); selection.value = emptySet(); _message.emit("已恢复 " + ids.size + " 条") }
     fun hardDelete(id: String) = viewModelScope.launch { repo.hardDelete(id); _message.emit("已彻底删除") }
     /** 回收站里「彻底删除所选」：之前误接软删除，在回收站里等于什么都没做 */

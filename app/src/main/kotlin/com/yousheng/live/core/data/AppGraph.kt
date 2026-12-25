@@ -140,6 +140,7 @@ object AppGraph {
                 }
             }.onFailure { android.util.Log.w("YS/DB", "清理旧运行日志失败", it) }
             com.yousheng.live.engine.command.LocalCommandParser.loadLexicon(db)
+            runCatching { materials.normalizeLegacyBlocked() }
             // 本地克隆音色与磁盘对账：重置数据后 DB 清空了、files/voices 里的参考音频还在，立刻同步回来（首页音色列表不会空）
             runCatching {
                 com.yousheng.live.engine.tts.ZipVoiceProfiles.sync(appCtx, db.voiceProfileDao(), com.yousheng.live.engine.tts.ZipVoiceTtsEngine.scanVoices(appCtx)).let { r -> if (r.removed.isNotEmpty()) com.yousheng.live.engine.tts.ZipVoiceProfiles.purgeAudio(db, r.removed.map { it.id }) }

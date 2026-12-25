@@ -153,6 +153,7 @@ class ContentGenerator(
 8. 不要把内容切得过碎，保持情绪连贯与音色一致；停顿用 segments[].pauseAfterMs（毫秒）表示，由音频引擎精确插入。
 9. knowledgeFacts 是主播亲自确认过的事实（手艺经历、工艺、商品参数与价格、观众常问），可以放心引用；不在其中的商品参数、价格、经历一律不得编造。
 ${if (req.persona.isNotBlank()) "10. persona 是主播自己写的人设与语言风格，所有内容都用这个口吻与称呼，不得与之矛盾。" else ""}
+${if (req.theme.isNotBlank()) "本次指定主题方向：「${req.theme}」。所有条目都要围绕这个主题从不同角度展开，不要写成与主题无关的泛泛内容。" else ""}
 ${if (req.interpret) interpretBlock(req) else ""}
 soundScript 结构：{"categoryId":"${req.categoryId}","voiceProfileId":"","delivery":{"emotion":"","intensity":0.6,"style":"","pace":1.0},"segments":[{"type":"speech","text":"","emotion":null,"emphasis":[],"paralinguistic":null},{"type":"pause","durationMs":800},{"type":"expression","expression":"","intensity":0.6}]}；paralinguistic 只能取 laughter / sigh / breath。
 ${if (req.duoHost) "本档节目是双主持（主播 = 主音色，搭档 = 第二音色）：segments 每段必须给 speaker（只能是「主播」或「搭档」），写成两人自然交替的对话式播讲：主播主讲，搭档接话、反问、感叹、补充；讲解类栏目主播为主、搭档只接话 3–6 次；不要写成一个人的独白，也不要出现第三个人。" else "doubleSpeaker 栏目（双人对话）必须在 segments 里给 speaker（如「主播」「搭档」）。"}"""

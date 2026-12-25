@@ -164,6 +164,8 @@ class PlaybackService : MediaSessionService() {
     @Volatile private var stageLoaded = false
     private var tickerJob: Job? = null
     private var phaseTimer: Job? = null
+    @Volatile private var aiRatioPending: Float? = null
+    @Volatile private var lastRefreshError: String? = null
     private var replenishJob: Job? = null
     private var advanceJob: Job? = null
     private val advanceMutex = Mutex()
@@ -337,6 +339,7 @@ class PlaybackService : MediaSessionService() {
                 val prevSig = lastPolySig
                 lastPolySig = polySigOf(s)
                 settings = s
+                aiRatioPending?.let { p -> if (kotlin.math.abs(s.aiRatio - p) < 0.001f) aiRatioPending = null }
                 // 直播阶段：当前 key 不在生效的阶段里（旧版「选材」等手作 key，或阶段被删）就按设置里的上次选择回退
                 val liveStages = com.yousheng.live.core.model.StageRules.of(s.profile)
                 if (!stageLoaded || liveStages.none { it.key == stageNow }) {
@@ -606,10 +609,11 @@ class PlaybackService : MediaSessionService() {
         // 简注（只有原文/一句话的诗词、典故）不进播讲池：用户 2026-12-20「没有讲解的诗词不要播」；人工固定的放行
         var sketches = 0
         var sketchFallback = 0
-        withContext(Dispatchers.IO) { for (c in cats) { val all = db.materialDao().byCategory(c); sketches += all.count { ContentSpec.isSketch(it) && !it.pinned }; by[c] = all.filter { !ContentSpec.isSketch(it) || it.pinned } } }
+        val blockedIds = withContext(Dispatchers.IO) { db.blockedMaterialDao().ids().toSet() }
+        withContext(Dispatchers.IO) { for (c in cats) { val all = db.materialDao().byCategory(c).filter { it.id !in blockedIds }; sketches += all.count { ContentSpec.isSketch(it) && !it.pinned }; by[c] = all.filter { !ContentSpec.isSketch(it) || it.pinned } } }
         // 栏目里只剩简注（刚「放入示例内容」、还没写讲解稿）：一条不播会让点灯直接掉进「只听音乐」，用户以为播放坏了（2026-12-21 模拟器复现）。
         // 这种栏目退一步按原文播，状态行说明是简注；写了讲解稿后正式稿优先、简注自然被挤出去。
-        for (c in cats) { val full = by[c]?.takeIf { it.isNotEmpty() } ?: withContext(Dispatchers.IO) { db.materialDao().byCategory(c) }; if (full.isNotEmpty()) { by[c] = full; sketchFallback += full.size } }
+        for (c in cats) { val full = by[c]?.takeIf { it.isNotEmpty() } ?: withContext(Dispatchers.IO) { db.materialDao().byCategory(c).filter { it.id !in blockedIds } }; if (full.isNotEmpty()) { by[c] = full; sketchFallback += full.size } }
         if (sketches > 0) log("POOL", "简注不播", mapOf("count" to sketches, "放行为空栏目兜底" to sketchFallback))
         categoryNames = categories.associate { it.id to it.name }
         val stats = withContext(Dispatchers.IO) { db.playEventDao().categorySkipStats() }
@@ -974,13 +978,13 @@ class PlaybackService : MediaSessionService() {
         if (!advance) {
             // 调用方自己推进，但这条确实结束了：排队的 AFTER_ITEM 命令不该等到下一个自然边界（第八轮审计，走查 §3 已知问题）；
             // 同样放独立协程——调用方多半经分发器持锁进来，同步执行会死锁
-            scope.launch { dispatcher.onItemBoundary() }
+            scope.launch { dispatcher.onItemBoundary().forEach { PlaybackLink.emitResult(it) } }
             return
         }
         // 边界分发与推进放到独立协程：skip() 经分发器持锁调用本方法，若在此同步执行 onItemBoundary 会与分发器互斥锁死锁，
         // 且同步合成下一条会让后续指令（暂停等）一直等锁。至少等 100ms，保证外层 advance() 已释放推进锁。
         scope.launch {
-            dispatcher.onItemBoundary()
+            dispatcher.onItemBoundary().forEach { PlaybackLink.emitResult(it) }
             val gap = segments.getOrNull(schedule.segmentIndex)?.takeIf { schedule.completedInSegment > 0 }?.gapSeconds ?: 0
             delay(maxOf(gap * 1000L, 100L))
             if (session == null) return@launch
@@ -2075,7 +2079,7 @@ class PlaybackService : MediaSessionService() {
         if (refreshing()) return true
         refreshJob?.cancel()
         refreshJob = scope.launch {
-            statusText = bedPrefix() + if (mode == GenerationMode.REPLENISH) (if (sketches) "正在把简注写成节目稿…" else "正在补充库存…") else "正在准备新内容…"
+            statusText = bedPrefix() + if (mode == GenerationMode.REPLENISH) "正在补货：写稿与合成中…" else if (mode == GenerationMode.THEME && !theme.isNullOrBlank()) "正在准备「" + theme + "」主题内容…" else "正在准备新内容…"
             publish()
             try {
                 val r = if (sketches && categoryId != null) {
@@ -2415,7 +2419,13 @@ class PlaybackService : MediaSessionService() {
 
         override suspend fun findVoice(query: String): VoiceProfile? = withContext(Dispatchers.IO) {
             val all = db.voiceProfileDao().allActive()
-            all.firstOrNull { it.id == query || it.id.endsWith("-" + query) } ?: all.firstOrNull { it.displayName.contains(query, true) }
+            val q = query.trim()
+            if (q.isEmpty()) return@withContext null
+            // 卡片展示的是 VoiceCatalog 雅名（如「远山」「墨川」），用户照卡片名字说「换成××」时按雅名/原名也能找到，与解析器词表同口径
+            fun metas(v: VoiceProfile) = com.yousheng.live.engine.tts.VoiceCatalog.meta(v)
+            all.firstOrNull { it.id == q || it.id.endsWith("-" + q) }
+                ?: all.firstOrNull { val m = metas(it); m.name == q || m.original == q || it.displayName == q }
+                ?: all.firstOrNull { val m = metas(it); it.displayName.contains(q, true) || m.name.contains(q, true) || (m.original?.contains(q, true) == true) }
         }
 
         override suspend fun findVoiceByTags(gender: String?, tag: String?): VoiceProfile? = withContext(Dispatchers.IO) {
@@ -2431,7 +2441,12 @@ class PlaybackService : MediaSessionService() {
             all.firstOrNull { it.tags.contains("精选") } ?: all.firstOrNull()
         }
 
-        override suspend fun listVoiceNames(): List<String> = withContext(Dispatchers.IO) { db.voiceProfileDao().allActive().map { it.displayName } }
+        override suspend fun listVoiceNames(): List<String> = withContext(Dispatchers.IO) {
+            db.voiceProfileDao().allActive().map {
+                val m = com.yousheng.live.engine.tts.VoiceCatalog.meta(it)
+                if (m.name.isNotBlank() && m.name != it.displayName) m.name else it.displayName
+            }
+        }
         override fun currentMaterialId(): String? = currentItem?.materialId
 
         override fun volume(channel: VolumeChannel): Float = when (channel) {
@@ -2648,28 +2663,89 @@ class PlaybackService : MediaSessionService() {
 
         /** 按栏目挑素材：先看本场素材池；池里没有（都在冷却 / 池未含该栏目）就退回素材库全量，插播和试听不该被冷却挡住 */
         override suspend fun pickMaterials(categoryId: String, n: Int): List<Material> = withContext(Dispatchers.IO) {
-            val fromPool = pool.byCategory[categoryId].orEmpty().filter { it.deletedAt == null }
-            val src = if (fromPool.isNotEmpty()) fromPool else db.materialDao().byCategory(categoryId)
-            src.shuffled().take(n)
+            val blockedIds = db.blockedMaterialDao().ids().toSet()
+            fun playable(l: List<Material>, allowSketch: Boolean) = l.filter {
+                it.deletedAt == null && it.id !in blockedIds && (it.reviewStatus == com.yousheng.live.core.model.ReviewStatus.APPROVED || it.pinned) && (allowSketch || !ContentSpec.isSketch(it) || it.pinned)
+            }
+            val allSrc = AppGraph.materials.allLive()
+            val basePool = if (categoryId.isBlank()) pool.byCategory.values.flatten().distinctBy { it.id }.ifEmpty { allSrc } else pool.byCategory[categoryId].orEmpty().ifEmpty { allSrc.filter { it.categoryId == categoryId } }
+            val strict = playable(basePool, false)
+            val candidates = when {
+                strict.isNotEmpty() -> strict
+                playable(basePool, true).isNotEmpty() -> playable(basePool, true)
+                categoryId.isNotBlank() -> playable(allSrc.filter { it.categoryId == categoryId }, true)
+                else -> allSrc.filter { it.deletedAt == null && it.id !in blockedIds }
+            }
+            val fresh = candidates.filter { it.id !in schedule.playedThisSession }
+            (fresh.ifEmpty { candidates }).shuffled().take(n)
         }
 
+        override fun hasActiveSession(): Boolean = session != null && phase != SessionState.IDLE && phase != SessionState.STOPPED
+        override fun playbackAdvancing(): Boolean = session != null && (phase == SessionState.PLAYING || phase == SessionState.MUSIC_ONLY || phase == SessionState.SILENCE)
+
+        override suspend fun categoryName(id: String): String? = withContext(Dispatchers.IO) {
+            db.categoryDao().all().firstOrNull { it.id == id }?.name ?: com.yousheng.live.core.data.SeedData.categories.firstOrNull { it.id == id }?.name
+        }
+
+        override suspend fun pickMaterialsForMinutes(categoryId: String?, minutes: Int): List<Material> = withContext(Dispatchers.IO) {
+            val targetMs = minutes.coerceIn(1, 60) * 60_000L
+            val blockedIds = db.blockedMaterialDao().ids().toSet()
+            val poolItems = if (categoryId.isNullOrBlank()) pool.byCategory.values.flatten().distinctBy { it.id } else pool.byCategory[categoryId].orEmpty()
+            val dbItems = if (poolItems.size < 5) (if (categoryId.isNullOrBlank()) AppGraph.materials.allLive() else db.materialDao().byCategory(categoryId)) else emptyList()
+            val merged = (poolItems + dbItems).distinctBy { it.id }.filter {
+                it.deletedAt == null && it.id !in blockedIds && (it.reviewStatus == com.yousheng.live.core.model.ReviewStatus.APPROVED || it.pinned)
+            }
+            val nonSketch = merged.filter { !ContentSpec.isSketch(it) || it.pinned }.shuffled()
+            val src = nonSketch.ifEmpty { merged.shuffled() }
+            val picked = mutableListOf<Material>()
+            var total = 0L
+            for (m in src) {
+                if (total >= targetMs && picked.isNotEmpty()) break
+                if (picked.size >= 30) break
+                picked.add(m)
+                total += (m.durationMs?.takeIf { it > 0 } ?: com.yousheng.live.core.data.TextNormalizer.estimateSpeechMs(m.speechText))
+            }
+            picked
+        }
+
+        override suspend fun pickRescueMaterials(n: Int): List<Material> = withContext(Dispatchers.IO) {
+            val want = n.coerceIn(1, 30)
+            val blockedIds = db.blockedMaterialDao().ids().toSet()
+            val cats = db.categoryDao().all()
+            val rescueIds = cats.filter { it.id in setOf("jokes", "riddles", "warm") || Regex("笑话|段子|幽默|趣闻|谜语|轻松").containsMatchIn(it.name) }.map { it.id }.toSet()
+            val all = AppGraph.materials.allLive().filter {
+                it.deletedAt == null && it.id !in blockedIds && (it.reviewStatus == com.yousheng.live.core.model.ReviewStatus.APPROVED || it.pinned)
+            }
+            val rescueNonSketch = all.filter { it.categoryId in rescueIds && (!ContentSpec.isSketch(it) || it.pinned) }
+            (rescueNonSketch.ifEmpty { all.filter { !ContentSpec.isSketch(it) || it.pinned } }.ifEmpty { all }).shuffled().take(want)
+        }
         override suspend fun removeQueueItem(itemId: String): Boolean {
             val s = session ?: return false
-            // 先看还没落库的插播队列，再查库里的待播条目；正在播的不动
-            synchronized(pendingInserts) { pendingInserts.removeAll { it.id == itemId } }
-            val row = withContext(Dispatchers.IO) { db.queueDao().bySession(s.id).firstOrNull { it.id == itemId } } ?: return true
+            var removedPending = false
+            synchronized(pendingInserts) {
+                val before = pendingInserts.size
+                pendingInserts.removeAll { it.id == itemId }
+                removedPending = pendingInserts.size != before
+            }
+            val row = withContext(Dispatchers.IO) { db.queueDao().bySession(s.id).firstOrNull { it.id == itemId } }
+            if (row == null) {
+                if (!removedPending) return false
+                log("PLAY", "队列移除（插播）", mapOf("item" to itemId))
+                publish()
+                return true
+            }
             if (row.status != QueueItemStatus.PENDING) return false
             withContext(Dispatchers.IO) { db.queueDao().setStatus(itemId, QueueItemStatus.SKIPPED.name) }
             log("PLAY", "队列移除", mapOf("item" to itemId))
             publish()
             return true
         }
-
         override suspend fun insertItems(materialIds: List<String>, now: Boolean): Int {
             val s = session ?: return 0
             var pos = nextPosition() + pendingInserts.size
             val items = materialIds.mapNotNull { id ->
                 val m = withContext(Dispatchers.IO) { db.materialDao().byId(id) } ?: return@mapNotNull null
+                if (m.deletedAt != null) return@mapNotNull null
                 QueueItem(UUID.randomUUID().toString(), s.id, plan?.revision ?: 1, "insert", schedule.segmentIndex, SegmentKind.SPEECH, materialId = m.id,
                     audioState = AudioState.PENDING, status = QueueItemStatus.PENDING, position = pos++, enqueuedAt = System.currentTimeMillis())
             }
@@ -2723,17 +2799,30 @@ class PlaybackService : MediaSessionService() {
             return true
         }
 
+        override val lastFailureReason: String? get() = lastRefreshError
+
         override suspend fun refresh(mode: GenerationMode, categoryId: String?, theme: String?, count: Int): Boolean {
-            if (session == null) return false
+            lastRefreshError = null
+            if (session == null) {
+                lastRefreshError = "当前还没有开播：先点首页「开始」开播再焕新；也可以到「创作室」直接生成素材"
+                return false
+            }
             val config = AppGraph.settings.llmConfig()
-            if (!config.isConfigured) { statusText = "尚未配置 AI 服务：请在「AI 设置」填写 Base URL、模型和 Key"; publish(); return false }
-            if (AppGraph.director.hasActive()) { statusText = "已有生成任务进行中"; publish(); return true }
+            if (!config.isConfigured) {
+                lastRefreshError = "尚未配置 AI 服务：请到「AI 设置」填写服务地址、模型和 Key"
+                statusText = lastRefreshError!!
+                publish(); return false
+            }
+            if (AppGraph.director.hasActive()) {
+                lastRefreshError = "已有 AI 生成任务正在进行，可到「创作室」查看进度或取消后再试"
+                statusText = bedPrefix() + lastRefreshError!!
+                publish(); return false
+            }
             return refreshContent(mode, categoryId, theme, count, config)
         }
-
         override suspend fun cancelRefresh(): Boolean = cancelRefresh()
 
-        override fun aiRatio(): Float = settings.aiRatio
+        override fun aiRatio(): Float = aiRatioPending ?: settings.aiRatio
 
         override fun stageRule(key: String) = com.yousheng.live.core.model.StageRules.resolve(settings.profile, key)
         override fun currentStageKey(): String = stageNow ?: settings.craftStage
@@ -3109,10 +3198,15 @@ class PlaybackService : MediaSessionService() {
     }
 
         override fun setAiRatio(value: Float): Boolean {
-            scope.launch { AppGraph.settings.setAiRatio(value) }
+            val v = value.coerceIn(0f, 1f)
+            aiRatioPending = v
+            scope.launch {
+                AppGraph.settings.setAiRatio(v)
+                delay(150)
+                aiRatioPending?.takeIf { kotlin.math.abs(it - v) < 0.0001f }?.let { aiRatioPending = null }
+            }
             return true
         }
-
         override suspend fun setFavorite(id: String, fav: Boolean): Boolean {
             withContext(Dispatchers.IO) { db.materialDao().byId(id) } ?: return false
             withContext(Dispatchers.IO) { db.materialDao().setFavorite(id, fav) }

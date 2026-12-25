@@ -51,6 +51,7 @@ enum class QueueItemStatus { PENDING, PLAYING, DONE, SKIPPED }
 enum class PlayEventType { START, COMPLETE, SKIP, FAVORITE, BLOCK, TAKEOVER_BEGIN, TAKEOVER_END, PAUSE, RESUME, PRESET_CHANGE, PLAN_EXHAUSTED, SEGMENT_EXHAUSTED }
 
 /** 跳过原因（PRD F-09/F-20 分析项，第十轮结构化）。只有 USER_NEXT / PREEMPTED 算观众不爱听、进偏好统计；切模式/屏蔽/缺素材/播放错误/停止都是系统或模式原因。 */
+/** 跳过原因：USER_NEXT=用户主动切下一条（计入不爱听偏好）；PREEMPTED=被插播/点播打断（只展示原因，不计入不爱听统计） */
 enum class SkipReason {
     USER_NEXT, PREEMPTED, MODE_SWITCH, BLOCKED, MISSING, PLAY_ERROR, STOP, UNREADABLE;
     fun label(): String = when (this) { USER_NEXT -> "手动换下一条"; PREEMPTED -> "被点播打断"; MODE_SWITCH -> "切到只听音乐/留白"; BLOCKED -> "已屏蔽"; MISSING -> "素材不存在"; PLAY_ERROR -> "播放错误"; STOP -> "停止播讲"; UNREADABLE -> "内容读不出来" }

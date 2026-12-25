@@ -134,6 +134,7 @@ class MainActivity : ComponentActivity() {
         intent.getStringExtra("debugCommand")?.let { text ->
             intent.removeExtra("debugCommand")
             lifecycleScope.launch {
+                com.yousheng.live.engine.command.LocalCommandParser.loadLexicon(AppGraph.db)
                 val o = com.yousheng.live.engine.command.LocalCommandParser().parse(text, com.yousheng.live.core.model.CommandSource.UI)
                 android.util.Log.i("YS/DEBUG", "文字指令「" + text + "」→ " + o.message + " / " + o.commands.size + " 条")
                 if (!o.needsConfirm && o.commands.isNotEmpty()) com.yousheng.live.core.data.AppGraph.settings.rememberCommand(text) // 与首页指令栏一样进「最近」胶囊

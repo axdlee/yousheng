@@ -102,6 +102,20 @@ interface PlaybackControl {
     suspend fun insertItems(materialIds: List<String>, now: Boolean): Int
     /** 临时调整编排（不改方案库）：skip_segment 结束当前栏目；add_music / add_silence 在当前栏目后临时加一段。 */
     suspend fun adjustPlan(action: String, minutes: Int, categoryId: String = "", delta: Int = 0): Boolean
+
+    /** 当前是否有进行中的播讲会话（「等当前条播完」类命令的前提）；默认 true 兼容测试桩 */
+    fun hasActiveSession(): Boolean = true
+    /** 当前条目是否正在向结束推进（播放中/音乐/留白为 true；暂停、待命、人工接管为 false，否则 AFTER_ITEM 命令永远等不到边界） */
+    fun playbackAdvancing(): Boolean = hasActiveSession()
+    /** 栏目显示名（自定义栏目 id 不能裸露给用户）；默认 null 由词表兜底 */
+    suspend fun categoryName(id: String): String? = null
+    /** 按时长插播：按时长估算挑足条数，不能只插 1 条 */
+    suspend fun pickMaterialsForMinutes(categoryId: String?, minutes: Int): List<Material> =
+        pickMaterials(categoryId.orEmpty(), (minutes * 60 / 75).coerceAtLeast(2))
+    /** 通用救场插播（不限栏目）：优先轻松/笑话/谜语类可播素材，空表时由分发器回退全库 */
+    suspend fun pickRescueMaterials(n: Int): List<Material> = emptyList()
+    /** 最近一次控制动作失败的具体原因（如焕新未开播 / 未配 Key / 已有生成任务），供分发器给出可操作文案；null 用通用文案 */
+    val lastFailureReason: String? get() = null
 }
 
 /** 音色当前不可用（云端没配 Key / 参考文本含英文 / 模型缺失 / 已停用引擎）：调度器转成 FAILED 原样展示。 */
