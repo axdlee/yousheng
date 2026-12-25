@@ -247,4 +247,11 @@ description: 有声小筑（YouSheng）的页面交互规则与走查铁律：�
 - **指令自动化三大坑（实测踩过）**：
   1. 测试输入法（context-registered receiver）广播**不能加 `-n` 组件名**（送不到 receiver，`result=0` 静默丢字），用 `am broadcast -a YS_IME_TEXT --es text '...'` 与 `YS_IME_CLEAR`，且**先点击聚焦 EditText** 再发广播。
   2. 测「暂停后发『继续播放』恢复」时，导航辅助函数**绝不能**发现非 PLAYING 就顺手点「继续」（会污染被测状态造成假 PASS），只做 BACK / 切 Tab 回首页。
-  3. `YS/Float: 命令结果` 日志只有浮窗**展开面板**在收集时才打，收起成悬浮球时不打；断言回执优先看 DB、`queue_items`、`PlaybackLink.results` 对应的 snackbar 或 `PlaybackService` 的 `YS/PLAY` 日志。阶段胶囊用精确集合匹配（`{'待命','播讲中','音乐时间','留白','准备中','已暂停','人工接管中','只听音乐','已结束'}`），不要用子串（`statusText` 也含「只听音乐」）。
+  3. `I/YS/Float: 命令结果` 由 `FloatingWindow` 只要浮窗显示着（悬浮球或面板，`show()` 里收集 `PlaybackLink.results`）就打，浮窗隐藏时不打；`I/YS/PLAY`（`条目处理开始`/`开始播讲`/`边界执行指令结果`）与 `I/YS/DEBUG`（`结果 <STATUS> <msg>`）不依赖浮窗，最稳定。阶段胶囊用精确集合匹配（`{'待命','播讲中','音乐时间','留白','准备中','已暂停','人工接管中','只听音乐','已结束'}`），不要用子串（`statusText` 也含「只听音乐」）。
+
+
+## 播放历史「时间轴」与「本场不再播放」口径（2026-12-25）
+- **两级页面结构**：「更多」→ TileGrid「播放历史」进的是**会话卡列表**（`planName · 播放中/暂停/已结束`），**列表页没有时间轴**；点会话卡 `vm.select(s.id)` 才进二级页**「会话复盘」**（顶栏「列表」返回），里面才有 `YsSectionLabel("时间轴")` 和 `EventRow`。脚本查「时间轴」前必须先点会话卡。
+- **时间轴必须最新在前**：`observeBySession` 用 `ORDER BY at DESC, rowid DESC`，`buildHistoryDetail` 内 `sortedByDescending { it.at }`（纯函数便于 JVM 测 `PreferenceStageClosureTest`）。此前升序 + 首屏 `take(40)` 导致长会话刚点收藏/刚跳过要点十几次「显示更多」才看得到。`typeLabel` 含 `UNFAVORITE -> 取消收藏`。
+- **事件行弹层 4 行 `YsRow`**（`materialId != null` 才可点，行内只有时间胶囊+素材名）：重播这条（副标「立即结束当前内容并播这条」，走 `filterPlayableTargets` 只放行 APPROVED 未删；未审核弹「请先在素材页审核通过再排进直播；只想听效果可用「试听」」，不假装开播）/ 收藏或取消收藏（发 `FAVORITE_CURRENT` 带 `materialId`+`value`，写 `FAVORITE`/`UNFAVORITE` 事件关联当前 session，供调度收藏优先与偏好统计）/ 本场不再播放（发 `BLOCK_CURRENT` 带 `sessionOnly='true'`，**只写 `SESSION_SKIP` 事件与本场 `sessionExcludedIds`，不写永久 `blocked_materials`**，回执「已设为「本场不再播放」（下一场自动恢复）」，带撤销逆命令 `RESTORE_SESSION_MATERIAL`）/ 编辑素材。
+- **点 snackbar「撤销」的脚本铁律**：`MainActivity` 串行消费 `PlaybackLink.results` 弹 `SnackbarDuration.Short`（约 4s 即消失，且前一个 snackbar 没关后一个要排队）。点「撤销」前**禁止先跑多次 `L.db`（每次 1–3s）**——发完 `QUEUED` 直接连续 dump uiautomator 找 `text=='撤销'` 立即 tap；键盘弹起时窗口压缩，底栏/弹层 y 坐标会大幅上移，**绝不用 `cy > 2100` 之类硬编码 y 过滤**（历史事件行在 `cy≈2017` 都会被误过滤）。

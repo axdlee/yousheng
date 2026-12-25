@@ -64,7 +64,7 @@ interface PlaybackControl {
     fun setAiRatio(value: Float): Boolean
     /** 直播阶段定义（来自主播档案：自定义阶段优先，默认四阶段兜底）；未知 key 返回 null */
     fun stageRule(key: String): com.yousheng.live.core.model.StageRule?
-    /** 切换直播阶段：持久化并临时调整本场栏目比重；返回是否应用到当前方案 */
+    /** 切换直播阶段：持久化并设置本场栏目偏向（跨段优先）与多留白停顿（幂等，不改方案段长）；返回是否立即应用到当前播讲 */
     suspend fun setStage(key: String): Boolean
     /** F-16 音色试听：按音色所属引擎合成；直播进行中自动暂停播讲、试听完自动继续（force 仅兼容旧调用）；不进入直播队列。 */
     suspend fun previewVoice(voiceId: String, text: String, force: Boolean): Pair<CommandStatus, String>
@@ -95,6 +95,12 @@ interface PlaybackControl {
     fun setPttHold(held: Boolean)
     suspend fun setFavorite(materialId: String, favorite: Boolean): Boolean
     suspend fun blockMaterial(materialId: String): Boolean
+    /** 「本场不再播放」：只在当前这场排除（不写 blocked_materials，下一场自动恢复）；接口带默认实现避免破坏测试桩 */
+    suspend fun excludeForSession(materialId: String): Boolean = blockMaterial(materialId)
+    /** 撤销本场不再播放，恢复本场排播 */
+    suspend fun restoreSessionMaterial(materialId: String): Boolean = true
+    /** 当前方案语音段包含的栏目 id（供切阶段回执判断偏向栏目是否真在方案里） */
+    fun scheduleCategoryIds(): Set<String> = emptySet()
     suspend fun unblockMaterial(materialId: String): Boolean
     /** 临时插播：materialIds 按顺序插入；now=true 打断当前条立即播，否则排在当前条之后。返回入队条数（0=当前没有会话）。 */
     /** 从栏目库存随机挑 n 条（临时插播用）。 */

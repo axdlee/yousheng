@@ -76,6 +76,9 @@ interface MaterialDao {
     @Query("UPDATE materials SET favorite = :favorite WHERE id = :id")
     suspend fun setFavorite(id: String, favorite: Boolean)
 
+    @Query("SELECT id FROM materials WHERE favorite = 1 AND deletedAt IS NULL")
+    suspend fun favoriteIds(): List<String>
+
     @Query("UPDATE materials SET deletedAt = :at WHERE id = :id")
     suspend fun softDelete(id: String, at: Long)
 
@@ -206,7 +209,7 @@ interface QueueDao {
 
 @Dao
 interface PlayEventDao {
-    @Query("SELECT * FROM play_events WHERE sessionId = :sessionId ORDER BY at") fun observeBySession(sessionId: String): Flow<List<PlayEvent>>
+    @Query("SELECT * FROM play_events WHERE sessionId = :sessionId ORDER BY at DESC, rowid DESC") fun observeBySession(sessionId: String): Flow<List<PlayEvent>>
     /** 只数观众不爱听的跳过：手动换下一条 / 被点播打断（第十轮结构化 reason）；旧行按 note 排除系统与模式原因；回收站素材不计。 */
     @Query("SELECT e.materialId FROM play_events e JOIN materials m ON m.id = e.materialId AND m.deletedAt IS NULL WHERE e.type = 'SKIP' AND (e.reason = 'USER_NEXT' OR (e.reason IS NULL AND (e.note IS NULL OR (e.note NOT IN ('合成失败','素材不存在','让排队的命令立即生效','切到只听音乐','切到留白','被插播打断','已屏蔽') AND e.note NOT LIKE '播放错误%')))) GROUP BY e.materialId HAVING COUNT(*) >= :times") suspend fun repeatedlySkipped(times: Int): List<String>
     @Query("SELECT m.categoryId AS categoryId, SUM(CASE WHEN e.type = 'SKIP' AND (e.reason = 'USER_NEXT' OR (e.reason IS NULL AND (e.note IS NULL OR (e.note NOT IN ('合成失败','素材不存在','让排队的命令立即生效','切到只听音乐','切到留白','被插播打断','已屏蔽') AND e.note NOT LIKE '播放错误%')))) THEN 1 ELSE 0 END) AS skips, COUNT(*) AS total FROM play_events e JOIN materials m ON m.id = e.materialId AND m.deletedAt IS NULL WHERE e.type IN ('SKIP','COMPLETE') GROUP BY m.categoryId") suspend fun categorySkipStats(): List<CategorySkipStat>

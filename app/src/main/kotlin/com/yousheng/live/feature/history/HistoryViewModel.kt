@@ -57,7 +57,7 @@ class HistoryViewModel(private val db: YouShengDatabase) : ViewModel() {
     private fun build(ev: List<PlayEvent>, met: List<PlatformMetric>, mats: List<Material>): Detail {
         val titles = mats.associate { it.id to it.title }
         val favorites = mats.filter { it.favorite }.map { it.id }.toSet()
-        return Detail(null, ev, titles, met, summarizePlayEvents(ev), favorites)
+        return buildHistoryDetail(ev, met, mats)
     }
 
     fun select(id: String?) { _selected.value = id }
@@ -73,11 +73,18 @@ class HistoryViewModel(private val db: YouShengDatabase) : ViewModel() {
     }
 }
 
+/** 时间轴详情组装（纯函数）：最新事件排在最前，配合页面 take(40) 让用户一开复盘就看到刚播/刚点的内容，而不是开播最初 40 条 */
+internal fun buildHistoryDetail(ev: List<PlayEvent>, met: List<PlatformMetric>, mats: List<Material>): HistoryViewModel.Detail {
+    val titles = mats.associate { it.id to it.title }
+    val favorites = mats.filter { it.favorite }.map { it.id }.toSet()
+    return HistoryViewModel.Detail(null, ev.sortedByDescending { it.at }, titles, met, summarizePlayEvents(ev), favorites)
+}
+
 /** 一场播放的统计口径（纯函数，便于单测）：重复 = 这场里播完 ≥2 次的素材数 */
 internal fun summarizePlayEvents(ev: List<PlayEvent>): HistoryViewModel.Summary = HistoryViewModel.Summary(
     played = ev.count { it.type == PlayEventType.COMPLETE },
     skipped = ev.count { it.type == PlayEventType.SKIP },
-    favorites = ev.count { it.type == PlayEventType.FAVORITE },
+    favorites = (ev.count { it.type == PlayEventType.FAVORITE } - ev.count { it.type == PlayEventType.UNFAVORITE }).coerceAtLeast(0),
     takeovers = ev.count { it.type == PlayEventType.TAKEOVER_BEGIN },
     durationMs = 0,
     repeated = ev.filter { it.type == PlayEventType.COMPLETE && it.materialId != null }.groupBy { it.materialId }.count { it.value.size >= 2 },

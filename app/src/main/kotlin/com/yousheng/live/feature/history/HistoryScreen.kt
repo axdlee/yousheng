@@ -225,9 +225,9 @@ fun HistoryScreen(onBack: () -> Unit, onOpenHome: () -> Unit = {}, onEditMateria
                                 Text(title, style = MaterialTheme.typography.titleMedium)
                                 Text("这条记录对应的素材可以马上重播、收藏，或让它本场不再出现", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Spacer(Modifier.height(10.dp))
-                                YsRow("重播这条", icon = Icons.Rounded.Replay, subtitle = "插到当前条之后立即播", showChevron = false, onClick = { run(CommandAction.PLAY_MATERIALS, mapOf("ids" to mid)) })
-                                YsRow(if (fav) "取消收藏" else "收藏", icon = if (fav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, subtitle = if (fav) "收藏的素材优先排进节目" else null, showChevron = false, onClick = { run(CommandAction.FAVORITE_CURRENT, mapOf("materialId" to mid, "value" to (!fav).toString())) })
-                                YsRow("本场不再播放", icon = Icons.Rounded.Block, subtitle = "跳过它，下一场恢复", showChevron = false, onClick = { run(CommandAction.BLOCK_CURRENT, mapOf("materialId" to mid)) })
+                                YsRow("重播这条", icon = Icons.Rounded.Replay, subtitle = "立即结束当前内容并播这条", showChevron = false, onClick = { run(CommandAction.PLAY_MATERIALS, mapOf("ids" to mid)) })
+                                YsRow(if (fav) "取消收藏" else "收藏", icon = if (fav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, subtitle = if (fav) "取消后不再优先排进节目" else "收藏的素材优先排进节目", showChevron = false, onClick = { run(CommandAction.FAVORITE_CURRENT, mapOf("materialId" to mid, "value" to (!fav).toString())) })
+                                YsRow("本场不再播放", icon = Icons.Rounded.Block, subtitle = "跳过它，下一场恢复", showChevron = false, onClick = { run(CommandAction.BLOCK_CURRENT, mapOf("materialId" to mid, "sessionOnly" to "true")) })
                                 YsRow("编辑素材", icon = Icons.Rounded.Edit, showChevron = false, onClick = { eventTarget = null; onEditMaterial(mid) })
                             }
                         }
@@ -292,7 +292,7 @@ private fun Hairline() = HorizontalDivider(color = LineSubtle, thickness = 1.dp)
 private fun skipLabel(ev: PlayEvent): String = ev.reason?.let { r -> runCatching { SkipReason.valueOf(r).label() }.getOrNull() } ?: ev.note ?: "手动换下一条"
 
 private fun typeLabel(t: PlayEventType) = when (t) {
-    PlayEventType.START -> "开始"; PlayEventType.COMPLETE -> "播完"; PlayEventType.SKIP -> "跳过"; PlayEventType.FAVORITE -> "收藏"; PlayEventType.BLOCK -> "屏蔽"
+    PlayEventType.START -> "开始"; PlayEventType.COMPLETE -> "播完"; PlayEventType.SKIP -> "跳过"; PlayEventType.FAVORITE -> "收藏"; PlayEventType.UNFAVORITE -> "取消收藏"; PlayEventType.BLOCK -> "屏蔽"
     PlayEventType.TAKEOVER_BEGIN -> "真人接管"; PlayEventType.TAKEOVER_END -> "接管结束"; PlayEventType.PAUSE -> "暂停"; PlayEventType.RESUME -> "继续"
     PlayEventType.PRESET_CHANGE -> "换方案"; PlayEventType.PLAN_EXHAUSTED -> "方案播尽"; PlayEventType.SEGMENT_EXHAUSTED -> "栏目播尽"
 }

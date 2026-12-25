@@ -232,6 +232,14 @@ class LocalCommandParser private constructor(val lexicon: Lexicon, private val d
             return ok(CommandAction.SET_AI_RATIO, if (delta.startsWith("-")) "好的，原创少一点" else "好的，原创多一点", "delta" to delta, conf = 0.9f)
         }
 
+        // —— 直播阶段（「切到制作阶段」「进入展示」）：标签来自主播档案；先于栏目插播判断，避免自定义阶段名含「笑话/读诗」时被当成插播栏目 ——
+        if (lx.stages.isNotEmpty()) {
+            val labels = lx.stages.map { it.label }.sortedByDescending { it.length }.map { Regex.escape(it) }.joinToString("|")
+            Regex("^(现在|这会儿|接下来|等下|待会儿|马上|先)?(进入|切到|切换到|切换成|换成|转到|回到|返回|开始)($labels)(阶段|环节|模式)?").find(s)?.let { m ->
+                val stage = lx.stages.firstOrNull { st -> st.label == m.groupValues[3] } ?: return@let
+                return ok(CommandAction.SET_STAGE, "好的，进入" + stage.label + "阶段", "stage" to stage.id)
+            }
+        }
         // —— 插播 / 调整比例（先于方案，避免「冷笑话」被当成方案别名）——
         insertOrAdjust(s, source, mode)?.let { return it }
 
@@ -239,17 +247,9 @@ class LocalCommandParser private constructor(val lexicon: Lexicon, private val d
         // 去掉口语填充词后剩下的正好是栏目名或别名才算，避免把整句话误判成栏目。
         val core = s.replace(Regex("^(今天|现在|等下|待会儿|接下来)?(想|要|来|给我|帮我|请)?(听|讲|说|播|放|插播|加)?(1个|一个|个|条|点|些|一段|几条|1首|首|篇|1篇|段)?(的)?"), "").replace(Regex("(吧|呢|啊|呀|一下|好了)$"), "")
         // 「换成/切换」开头的留给方案规则（「换成葫芦知识」是方案别名，「今天的葫芦知识」是栏目插播）。
-        if (!Regex("(换成|换个|切换|方案)").containsMatchIn(s)) matchTerm(core, lx.categories)?.let { t -> return ok(CommandAction.INSERT_SEGMENT, "好的，等这条讲完来一条" + t.label, "categoryId" to t.id, "count" to "1", conf = 0.7f, apply = ApplyMode.AFTER_ITEM) }
+        if (!Regex("(换成|换个|切换|切到|进入|转到|回到|阶段|环节|方案)").containsMatchIn(s)) matchTerm(core, lx.categories)?.let { t -> return ok(CommandAction.INSERT_SEGMENT, "好的，等这条讲完来一条" + t.label, "categoryId" to t.id, "count" to "1", conf = 0.7f, apply = ApplyMode.AFTER_ITEM) }
         // 方案名单独出现（「人间烟火」）→ 切方案；含「换成/切换」的交给下方方案规则给出更明确的反馈
         if (!Regex("(换成|换个|切换|方案)").containsMatchIn(s)) matchTerm(core, lx.presets)?.let { t -> return ok(CommandAction.SET_PRESET, "好的，换成「" + t.label + "」", "id" to t.id, conf = 0.7f) }
-        // —— 直播阶段（「切到制作阶段」「进入展示」）：标签来自主播档案，默认 选材/制作/展示/包装 ——
-        if (lx.stages.isNotEmpty()) {
-            val labels = lx.stages.map { Regex.escape(it.label) }.joinToString("|")
-            Regex("(进入|切到|切换到|切换成|换成|转到|回到|返回|开始)($labels)(阶段|环节|模式)?").find(s)?.let { m ->
-                val stage = lx.stages.firstOrNull { st -> st.label == m.groupValues[2] } ?: return@let
-                return ok(CommandAction.SET_STAGE, "好的，进入" + stage.label + "阶段", "stage" to stage.id)
-            }
-        }
         // —— 救场（「救场一下」「说个笑话」「来句救场的」）：插一条笑话/谜语/寄语 ——
         if (Regex("(救场|救急|接不住|冷场|缓和)").containsMatchIn(s) || Regex("^(说|来|讲|插播)(1个|一个|个|条)?(笑话|段子|谜语)").containsMatchIn(s)) {
             val cat = when { s.contains("谜语") -> "riddles"; s.contains("寄语") || s.contains("暖心") -> "warm"; else -> "jokes" }

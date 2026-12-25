@@ -23,7 +23,7 @@ class CommandDispatcher(private val control: PlaybackControl) {
     /** 尚未实现的动作（按 PRD 属于后续阶段）返回 FAILED 并说明，而不是假装成功。 */
     private val laterStage: Map<CommandAction, String> = mapOf(
     )
-    private val internal = setOf(CommandAction.CANCEL_INSERT, CommandAction.SET_FAVORITE, CommandAction.UNBLOCK, CommandAction.PREVIEW, CommandAction.PRE_SYNTH, CommandAction.PLAY_MATERIALS, CommandAction.REMOVE_QUEUE)
+    private val internal = setOf(CommandAction.CANCEL_INSERT, CommandAction.RESTORE_SESSION_MATERIAL, CommandAction.SET_FAVORITE, CommandAction.UNBLOCK, CommandAction.PREVIEW, CommandAction.PRE_SYNTH, CommandAction.PLAY_MATERIALS, CommandAction.REMOVE_QUEUE)
     val supported: Set<CommandAction> = CommandAction.entries.toSet() - laterStage.keys - internal
     private val afterItemAllowed = setOf(
         CommandAction.SET_PRESET, CommandAction.INSERT_SEGMENT, CommandAction.ADJUST_PLAN, CommandAction.PLAN_PATCH,
@@ -271,7 +271,19 @@ class CommandDispatcher(private val control: PlaybackControl) {
                 val prev = control.currentStageKey()
                 val applied = control.setStage(key)
                 val back = if (prev != null && prev != key) c.inverse(CommandAction.SET_STAGE, "stage" to prev) else null
-                if (applied) ok(c, "已切到「" + rule.label + "」阶段：" + rule.note, back) else ok(c, "已记住「" + rule.label + "」阶段，开始播放后生效：" + rule.note, back)
+                val extra = mutableListOf<String>()
+                if (rule.categories.isNotEmpty()) {
+                    val catIds = control.scheduleCategoryIds()
+                    val matched = rule.categories.filter { it in catIds }
+                    if (applied && matched.isNotEmpty()) extra += "本场优先播：" + matched.mapNotNull { categoryLabel(it) }.joinToString("、")
+                    else if (applied) extra += "当前方案没有偏向栏目的段落，选条顺序不变"
+                    else if (matched.isNotEmpty()) extra += "开播后优先播：" + matched.mapNotNull { categoryLabel(it) }.joinToString("、")
+                    else extra += "当前方案没有偏向栏目的段落"
+                }
+                if (com.yousheng.live.core.model.StageRules.isMaking(rule)) extra += "段间留白延长"
+                val extraTxt = if (extra.isEmpty()) "" else "（" + extra.joinToString("，") + "）"
+                val noteTxt = if (rule.note.isBlank()) "" else "：" + rule.note
+                if (applied) ok(c, "已切到「" + rule.label + "」阶段" + extraTxt + noteTxt, back) else ok(c, "已记住「" + rule.label + "」阶段，开始播放后生效" + extraTxt + noteTxt, back)
             }
         }
         CommandAction.PRE_SYNTH -> {
@@ -285,6 +297,11 @@ class CommandDispatcher(private val control: PlaybackControl) {
             if (ids.isEmpty()) return fail(c, "点播需要素材 ids")
             val (status, msg) = control.playMaterials(ids)
             CommandResult(c.id, status, msg)
+        }
+        CommandAction.RESTORE_SESSION_MATERIAL -> {
+            val id = c.args["materialId"]?.takeIf { it.isNotBlank() } ?: return fail(c, "缺少 materialId")
+            if (!control.restoreSessionMaterial(id)) return fail(c, "恢复本场排播失败")
+            ok(c, "已恢复这条内容在本场的排播")
         }
         CommandAction.CANCEL_INSERT -> {
             val qids = c.args["queueIds"].orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
@@ -332,6 +349,9 @@ class CommandDispatcher(private val control: PlaybackControl) {
                     control.setFavorite(id, want)
                     ok(c, if (want) "已收藏" + scope else "已取消收藏" + scope,
                         c.inverse(CommandAction.SET_FAVORITE, "materialId" to id, "value" to (!want).toString()))
+                } else if (c.args["sessionOnly"] == "true") {
+                    if (!control.excludeForSession(id)) return fail(c, "找不到这条素材，未能设置本场不播")
+                    ok(c, "已设为「本场不再播放」" + (if (explicitId == null) "" else scope) + "（下一场自动恢复）", c.inverse(CommandAction.RESTORE_SESSION_MATERIAL, "materialId" to id))
                 } else {
                     if (!control.blockMaterial(id)) return fail(c, "找不到这条素材，屏蔽未生效")
                     ok(c, "已屏蔽" + scope + "，后续不再播放（可在素材库解除屏蔽）", c.inverse(CommandAction.UNBLOCK, "materialId" to id))

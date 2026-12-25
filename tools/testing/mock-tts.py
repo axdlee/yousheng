@@ -11,6 +11,7 @@
   YS_TTS_VOICE=<name>       macOS say 的声音（默认 Tingting）
   YS_TTS_RATE=<wpm>         语速词/分（默认 170；可设大值加快出音）
   YS_TTS_FAIL_MODE=always   设置后恒返回 HTTP 500，用于验证云端 TTS 故障降级到本地引擎
+  YS_TTS_CTRL_FILE=<path> 运行时慢响应控文件（默认 /tmp/ys-mock-tts-ctrl.json）：{"slowMatch":"子串","slowSec":秒} 命中文本在抢锁前 sleep（不占 _LOCK，不阻塞其它请求），用于验证慢合成期间跳过/插播不卡死
 """
 import hashlib
 import json
@@ -81,6 +82,19 @@ class H(BaseHTTPRequestHandler):
         if not text:
             self._send(400, b'{"error":"empty input"}', "application/json")
             return
+        # 请求到达先落一条 start 日志（在慢响应 sleep 之前），供测试观察「在途合成」
+        log_req({"event": "start", "chars": len(text), "preview": text[:24]})
+        ctrl_file = os.environ.get("YS_TTS_CTRL_FILE") or "/tmp/ys-mock-tts-ctrl.json"
+        try:
+            if os.path.exists(ctrl_file):
+                with open(ctrl_file, "r", encoding="utf-8") as cf:
+                    ctrl = json.loads(cf.read() or "{}")
+                sm = str(ctrl.get("slowMatch") or "")
+                ss = float(ctrl.get("slowSec") or 0)
+                if sm and ss > 0 and sm in text:
+                    time.sleep(min(ss, 60.0))
+        except Exception as e:
+            self.log_message("slow ctrl read failed: %s", e)
         voice_name = os.environ.get("YS_TTS_VOICE") or "Tingting"
         base_rate = float(os.environ.get("YS_TTS_RATE") or 170)
         rate = int(max(80, min(320, base_rate * max(0.5, min(2.0, speed)))))

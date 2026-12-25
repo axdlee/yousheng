@@ -1,6 +1,7 @@
 package com.yousheng.live.feature.playback
 
 import com.yousheng.live.engine.playback.QueueProjection
+import com.yousheng.live.engine.playback.filterPlayableTargets
 
 import android.app.PendingIntent
 import android.content.Intent
@@ -175,6 +176,9 @@ class PlaybackService : MediaSessionService() {
     private var replenishJob: Job? = null
     private var advanceJob: Job? = null
     private val advanceMutex = Mutex()
+    /** 当前条目播放/按需合成的协程：跳过或切条目时立即取消，绝不让它跨条目占着模型；advanceMutex 不跨 playItem 持有 */
+    private var playJob: Job? = null
+    private val playAdvanceGuard = com.yousheng.live.engine.playback.PlayAdvanceGuard()
 
     private var engine: TtsEngine? = null
     /** 本地与云端引擎各自一个实例：补货与按需合成可能同时用不同引擎，不能互相释放 */
@@ -468,6 +472,7 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         phaseTimer?.cancel(); tickerJob?.cancel(); replenishJob?.cancel(); refreshJob?.cancel(); prefetchJob?.cancel()
+        stopPlayJob()
         mediaSession?.release()
         speech.release(); music.release()
         previewPlayer?.release(); previewPlayer = null
@@ -546,6 +551,9 @@ class PlaybackService : MediaSessionService() {
         val sess = Session(UUID.randomUUID().toString(), p.id, p.revision, now, state = SessionState.PLAYING)
         resetPositionSeq(0)
         materialCache.clear()
+        synchronized(sessionExcludedIds) { sessionExcludedIds.clear() }
+        currentItem = null
+        cancelOngoingPlay()
         session = sess
         withContext(Dispatchers.IO) { db.sessionDao().insert(sess) }
         schedule = ScheduleState.of(p, segs)
@@ -596,6 +604,8 @@ class PlaybackService : MediaSessionService() {
         log("SESSION", "恢复会话", mapOf("session" to latest.id, "played" to played.size))
     }
 
+    private val sessionExcludedIds = mutableSetOf<String>()
+
     private suspend fun endSession(state: SessionState = SessionState.STOPPED) {
         val sess = session ?: return
         phaseTimer?.cancel()
@@ -605,7 +615,10 @@ class PlaybackService : MediaSessionService() {
         }
         session = null
         currentItem = null
+        cancelOngoingPlay()
+        scope.launch { dispatcher.clearQueued() }   // 独立协程清边界队列：调用方可能正持 dispatcher.mutex，同步调用会自死锁
         synchronized(pendingInserts) { pendingInserts.clear() }   // 插播属于这一场：不清的话下一场会先播上一场的点播（第五轮审计 L6）
+        synchronized(sessionExcludedIds) { sessionExcludedIds.clear() }   // 本场不再播放只限本场
         resetPositionSeq(0)
         materialCache.clear()
         schedule = ScheduleState.of(schedule.plan, segments)
@@ -667,92 +680,159 @@ class PlaybackService : MediaSessionService() {
 
     // ------------------------------------------------------------------ 队列推进
 
-    /** 向调度器要下一条并播出；tryLock 串行化，避免「播完」与「跳过」同时触发双推进。 */
+    /**
+     * 向调度器要下一条并播出。
+     * advanceMutex 只锁「检查可推进 → 原子消费 AFTER_ITEM → 选条 → 占位 currentItem」，锁外才启动 playItem/playJob：
+     * 锁绝不跨 TTS 按需合成持有（旧写法持锁跑 playItem，本地慢合成几分钟内所有跳过推进都被 tryLock 吞掉，播讲卡死在底乐空档）。
+     */
     private fun advance() {
-        if (!advanceMutex.tryLock()) { Log.w(TAG, "advance 忙，忽略重复推进"); return }
         scope.launch {
-            try {
-                if (session == null || phase != SessionState.PLAYING) { publish(); return@launch }
-                // 焕新/补货产物已就绪：条目边界原子换池，旧队列不丢
-                if (poolDirty) {
-                    pool = loadPool(segments)
-                    poolDirty = false
-                    log("REFRESH", "切换到新内容", mapOf("categories" to pool.byCategory.size))
-                }
-                // 方案在编辑页被保存：在条目边界原子切换到新 revision（本场去重保留）
-                plan?.let { cur ->
-                    val fresh = withContext(Dispatchers.IO) { db.planDao().byId(cur.id) }
-                    if (fresh != null && fresh.revision != cur.revision) {
-                        val segs = PlanCodec.decodeSegments(fresh.segmentsJson)
-                        plan = fresh; segments = segs
-                        pool = loadPool(segs)
-                        schedule = scheduler.applyPlan(schedule, fresh, segs)
-                        log("PLAN", "方案已更新，热切换", mapOf("plan" to fresh.id, "revision" to fresh.revision))
-                    }
-                }
-                // 临时插播优先于调度
-                val nextInsert = synchronized(pendingInserts) { pendingInserts.removeFirstOrNull() }
-                nextInsert?.let { ins ->
-                    log("PLAY", "临时插播", mapOf("material" to ins.materialId))
-                    playItem(ins)
-                    return@launch
-                }
-                val cal = Calendar.getInstance()
-                val minuteOfDay = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
-                // 现成音频按磁盘实况刷新：「清理缓存」/ 外部删文件后 readyAudio 还是旧集合的话，调度会一直优先挑放不出来的条目、到边界才现合成
-                refreshReadyAudio()
-                val step = scheduler.next(schedule, pool, System.currentTimeMillis(), session!!.id, nextPosition(), minuteOfDay)
-                when (step) {
-                    is Step.Next -> {
-                        schedule = step.state
-                        exhaustedWaits = 0
-                        step.events.forEach { ev ->
-                            when (ev) {
-                                is ScheduleEvent.SegmentChanged -> {
-                                    log("PLAN", "进入栏目", mapOf("from" to ev.from, "to" to ev.to, "category" to segments.getOrNull(ev.to)?.categoryId, "musicHint" to segments.getOrNull(ev.to)?.musicHint))
-                                    prefetchBedMusic()   // 新栏目的音乐提示不同才换底乐
-                                }
-                                is ScheduleEvent.SegmentExhausted -> log("PLAN", "栏目无可用素材，跳过", mapOf("index" to ev.segmentIndex, "category" to ev.categoryId))
-                                is ScheduleEvent.CooldownRelaxed -> log("PLAN", "库存不足，放宽冷却", mapOf("category" to ev.categoryId))
-                                is ScheduleEvent.RoundRestarted -> { log("PLAN", "本轮素材已全部播过，开始新一轮", mapOf("category" to ev.categoryId)); statusText = "素材已播完一轮，按最久未播继续" }
-                                is ScheduleEvent.QuotaRelaxed -> { log("PLAN", "配额放宽", mapOf("category" to ev.categoryId, "reason" to ev.reason)); statusText = ev.reason }
-                                is ScheduleEvent.SegmentNotInWindow -> log("PLAN", "不在可用时间段，跳过栏目", mapOf("index" to ev.segmentIndex))
-                                is ScheduleEvent.SegmentDeprioritized -> log("PREF", "栏目近期跳过率高，先让位", mapOf("category" to ev.categoryId, "skipRate" to "%.2f".format(ev.skipRate)))
-                            }
+            val picked = try {
+                playAdvanceGuard.selectAndClaim(
+                    mutex = advanceMutex,
+                    sessionActive = { session != null },
+                    phaseIsPlaying = { phase == SessionState.PLAYING },
+                    currentItemId = { currentItem?.id },
+                    drainBoundary = {
+                        val results = runCatching { dispatcher.onItemBoundary() }.getOrElse {
+                            Log.w(TAG, "边界消费指令异常：" + it.message)
+                            emptyList()
                         }
-                        // 顶替：现在播的是现成的，被顶替的那条马上在后台合成（循环可能正在睡），下一条调度就能补播
-                        step.state.wanted?.let { w ->
-                            if (w != step.item.materialId && w !in synthesizing) {
-                                val m = pool.find(w)
-                                if (m != null && onDemand.get() == 0) {
-                                    // 走后台计数与串行入口（此前冒充按需合成：试听的抢占会跳过它，本地也不与补货互斥，复审 L4）；登记 synthesizing，补货 / 前瞻不会重排一遍
-                                    synthesizing += w; bgDemand.incrementAndGet()
-                                    scope.launch { try { log("TTS", "顶替期间后台合成", mapOf("material" to m.title)); synthSerialized(m) } finally { synthesizing -= w; bgDemand.decrementAndGet() } }
-                                }
-                            }
+                        results.forEach {
+                            log("PLAY", "边界执行指令结果", mapOf("status" to it.status.name, "message" to it.message))
+                            PlaybackLink.emitResult(it)
                         }
-                        playItem(step.item)
-                    }
-                    is Step.Done -> {
-                        schedule = step.state
-                        // 不直接停播（真机 2026-12-20：几条播完就「方案无可播内容」结束，用户以为应用坏了）：底乐垫场等补货/合成，连续几轮仍没有才结束
-                        exhaustedWaits++
-                        log("PLAN", "方案无可播内容", mapOf("reason" to step.reason, "wait" to exhaustedWaits))
-                        // 还有在途合成 / 预合成 / 补货作业时再等一轮：本地一条长稿要合成 4–8 分钟，刚好赶在垫场结束后就绪却被停播（第十一轮）
-                        val workInFlight = synthesizing.isNotEmpty() || preSynthing.get() || refreshing()
-                        if (exhaustedWaits > MAX_EXHAUSTED_WAITS && !workInFlight) {
-                            statusText = "方案可播内容已播完，垫场 " + MAX_EXHAUSTED_WAITS * EXHAUSTED_WAIT_MIN + " 分钟仍没有新内容，播讲结束"
-                            endSession(SessionState.STOPPED)
-                        } else {
-                            bedOnly(EXHAUSTED_WAIT_MIN, "方案可播内容已播完：底乐垫场 " + EXHAUSTED_WAIT_MIN + " 分钟，补货或合成好后自动继续（第 " + exhaustedWaits + "/" + MAX_EXHAUSTED_WAITS + " 次）")
-                        }
-                    }
-                }
-            } finally {
-                advanceMutex.unlock()
+                    },
+                    choose = { chooseNextItemLocked() },
+                    claimItem = { item, _ -> currentItem = item.copy(status = QueueItemStatus.PLAYING) },
+                )
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Log.e(TAG, "推进选条异常", e)
+                null
+            }
+            if (picked != null) {
+                val (chosen, pg) = picked
+                // 锁外切换 playJob：以下全是非挂起调用且在主线程执行，与并发推进之间没有交错窗口
+                val oldJob = playJob
+                playJob = null
+                oldJob?.cancel()
+                synthGen.incrementAndGet()
+                cancelLocalEngines()
+                if (!playAdvanceGuard.canPlay(chosen.id, currentItem?.id, pg, kotlinx.coroutines.currentCoroutineContext().isActive)) return@launch
+                playJob = scope.launch { playItem(chosen, pg) }
             }
         }
     }
+
+    /** 只能在 advanceMutex 内、且 selectAndClaim 已确认可推进时调用：返回要播的条目（currentItem 由外层占位），底乐垫场/结束会话自行处理并返回 null。 */
+    private suspend fun chooseNextItemLocked(): QueueItem? {
+        if (session == null || phase != SessionState.PLAYING || currentItem != null) return null
+        // 焕新/补货产物已就绪：条目边界原子换池，旧队列不丢
+        if (poolDirty) {
+            pool = loadPool(segments)
+            poolDirty = false
+            log("REFRESH", "切换到新内容", mapOf("categories" to pool.byCategory.size))
+        }
+        // 方案在编辑页被保存：在条目边界原子切换到新 revision（本场去重保留）
+        plan?.let { cur ->
+            val fresh = withContext(Dispatchers.IO) { db.planDao().byId(cur.id) }
+            if (fresh != null && fresh.revision != cur.revision) {
+                val segs = PlanCodec.decodeSegments(fresh.segmentsJson)
+                plan = fresh; segments = segs
+                pool = loadPool(segs)
+                schedule = scheduler.applyPlan(schedule, fresh, segs)
+                log("PLAN", "方案已更新，热切换", mapOf("plan" to fresh.id, "revision" to fresh.revision))
+            }
+        }
+        // 临时插播优先于调度：此分支弹出后到 selectAndClaim 占位 currentItem 之间没有任何挂起点，插播不会丢
+        val nextInsert = synchronized(pendingInserts) { pendingInserts.removeFirstOrNull() }
+        if (nextInsert != null) {
+            log("PLAY", "临时插播", mapOf("material" to nextInsert.materialId))
+            return nextInsert
+        }
+        val cal = Calendar.getInstance()
+        val minuteOfDay = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+        // 现成音频按磁盘实况刷新：「清理缓存」/ 外部删文件后 readyAudio 还是旧集合的话，调度会一直优先挑放不出来的条目、到边界才现合成
+        refreshReadyAudio()
+        val exclNow = synchronized(sessionExcludedIds) { sessionExcludedIds.toSet() }
+        val favIdsNow = withContext(Dispatchers.IO) { db.materialDao().favoriteIds().toSet() }
+        val activeSession = session ?: return null
+        pool = pool.excludingSession(exclNow).copy(favoriteIds = favIdsNow, preferredCategories = control.stageRule(control.currentStageKey())?.categories?.toSet() ?: emptySet())
+        val step = scheduler.next(schedule, pool, System.currentTimeMillis(), activeSession.id, nextPosition(), minuteOfDay)
+        return when (step) {
+            is Step.Next -> {
+                schedule = step.state
+                exhaustedWaits = 0
+                step.events.forEach { ev ->
+                    when (ev) {
+                        is ScheduleEvent.SegmentChanged -> {
+                            log("PLAN", "进入栏目", mapOf("from" to ev.from, "to" to ev.to, "category" to segments.getOrNull(ev.to)?.categoryId, "musicHint" to segments.getOrNull(ev.to)?.musicHint))
+                            prefetchBedMusic()   // 新栏目的音乐提示不同才换底乐
+                        }
+                        is ScheduleEvent.SegmentExhausted -> log("PLAN", "栏目无可用素材，跳过", mapOf("index" to ev.segmentIndex, "category" to ev.categoryId))
+                        is ScheduleEvent.CooldownRelaxed -> log("PLAN", "库存不足，放宽冷却", mapOf("category" to ev.categoryId))
+                        is ScheduleEvent.RoundRestarted -> { log("PLAN", "本轮素材已全部播过，开始新一轮", mapOf("category" to ev.categoryId)); statusText = "素材已播完一轮，按最久未播继续" }
+                        is ScheduleEvent.QuotaRelaxed -> { log("PLAN", "配额放宽", mapOf("category" to ev.categoryId, "reason" to ev.reason)); statusText = ev.reason }
+                        is ScheduleEvent.SegmentNotInWindow -> log("PLAN", "不在可用时间段，跳过栏目", mapOf("index" to ev.segmentIndex))
+                        is ScheduleEvent.SegmentDeprioritized -> log("PREF", "栏目近期跳过率高，先让位", mapOf("category" to ev.categoryId, "skipRate" to "%.2f".format(ev.skipRate)))
+                        is ScheduleEvent.StagePreferred -> log("PREF", "阶段偏向栏目，优先排入", mapOf("from" to ev.from, "to" to ev.to, "category" to ev.categoryId))
+                    }
+                }
+                // 顶替：现在播的是现成的，被顶替的那条马上在后台合成（循环可能正在睡），下一条调度就能补播
+                step.state.wanted?.let { w ->
+                    if (w != step.item.materialId && w !in synthesizing) {
+                        val m = pool.find(w)
+                        if (m != null && onDemand.get() == 0) {
+                            // 走后台计数与串行入口（此前冒充按需合成：试听的抢占会跳过它，本地也不与补货互斥，复审 L4）；登记 synthesizing，补货 / 前瞻不会重排一遍
+                            synthesizing += w; bgDemand.incrementAndGet()
+                            scope.launch { try { log("TTS", "顶替期间后台合成", mapOf("material" to m.title)); synthSerialized(m) } finally { synthesizing -= w; bgDemand.decrementAndGet() } }
+                        }
+                    }
+                }
+                step.item
+            }
+            is Step.Done -> {
+                schedule = step.state
+                // 不直接停播：底乐垫场等补货/合成，连续几轮仍没有才结束
+                exhaustedWaits++
+                log("PLAN", "方案无可播内容", mapOf("reason" to step.reason, "wait" to exhaustedWaits))
+                val workInFlight = synthesizing.isNotEmpty() || preSynthing.get() || refreshing()
+                if (exhaustedWaits > MAX_EXHAUSTED_WAITS && !workInFlight) {
+                    statusText = "方案可播内容已播完，垫场 " + MAX_EXHAUSTED_WAITS * EXHAUSTED_WAIT_MIN + " 分钟仍没有新内容，播讲结束"
+                    endSession(SessionState.STOPPED)
+                } else {
+                    bedOnly(EXHAUSTED_WAIT_MIN, "方案可播内容已播完：底乐垫场 " + EXHAUSTED_WAIT_MIN + " 分钟，补货或合成好后自动继续（第 " + exhaustedWaits + "/" + MAX_EXHAUSTED_WAITS + " 次）")
+                }
+                null
+            }
+        }
+    }
+
+    /** 非推进型边界（只听音乐/留白铺好后）：在独立协程消费 AFTER_ITEM，避免与调用方持有的 dispatcher.mutex 死锁。 */
+    private fun drainAfterItemAsync() {
+        scope.launch {
+            runCatching { dispatcher.onItemBoundary() }.getOrDefault(emptyList()).forEach {
+                log("PLAY", "边界执行指令结果", mapOf("status" to it.status.name, "message" to it.message))
+                PlaybackLink.emitResult(it)
+            }
+        }
+    }
+
+    /** 非挂起版：取消 playJob（可传 excludeJob 排除调用者自身）并作废代次。 */
+    private fun stopPlayJob(excludeJob: kotlinx.coroutines.Job? = null) {
+        playAdvanceGuard.invalidate()
+        val old = playJob
+        playJob = null
+        if (old != null && old !== excludeJob) old.cancel()
+        synthGen.incrementAndGet()
+        cancelLocalEngines()
+    }
+
+    /** 取消当前条目在途的播放/按需合成协程并作废其代次。可从 playJob 自己内部调用（如条目读不出来自跳），绝不取消调用者自己。 */
+    private suspend fun cancelOngoingPlay() = stopPlayJob(kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job])
+
 
     @Synchronized private fun nextPosition(): Int {
         positionSeq = QueueProjection.nextPosition(positionSeq, currentItem?.position)
@@ -785,10 +865,13 @@ class PlaybackService : MediaSessionService() {
 
     private fun thermalPauseStatus() = pauseStatus(settings.thermalGuard)
 
-    private suspend fun playItem(item: QueueItem) {
+    private suspend fun playItem(item: QueueItem, playGenToken: Int) {
+        log("PLAY", "条目处理开始", mapOf("material" to item.materialId, "kind" to item.kind.name))
+        if (!playAdvanceGuard.canPlay(item.id, currentItem?.id, playGenToken, kotlinx.coroutines.currentCoroutineContext().isActive)) return
         val playingItem = item.copy(status = QueueItemStatus.PLAYING)
         currentItem = playingItem
         withContext(Dispatchers.IO) { db.queueDao().upsertAll(listOf(playingItem)) }
+        if (!playAdvanceGuard.canPlay(item.id, currentItem?.id, playGenToken, kotlinx.coroutines.currentCoroutineContext().isActive)) return
         itemStartedAt = nowMs()
         startTicker()
         placeholder = false
@@ -825,7 +908,7 @@ class PlaybackService : MediaSessionService() {
                 }
                 val cached = findCached(mat)
                 if (cached != null) {
-                    startSpeech(item, mat, cached)
+                    startSpeech(item, mat, cached, playGenToken)
                 } else if (mat.id in contentFailed) {
                     // 这一场里所有引擎都读不出它（纯英文、空文本…）：再试只是白烧 CPU，直接跳过（复审 H8）
                     log("PLAY", "内容读不出来，跳过", mapOf("material" to mat.title))
@@ -840,8 +923,8 @@ class PlaybackService : MediaSessionService() {
                     if (mat.id in synthesizing) {
                         val waitUntil = nowMs() + WAIT_INFLIGHT_MS
                         while (mat.id in synthesizing && session != null && currentItem?.id == item.id && nowMs() < waitUntil) delay(250)
-                        if (session == null || currentItem?.id != item.id) return
-                        findCached(mat)?.let { startSpeech(item, mat, it); return }
+                        if (!playAdvanceGuard.canPlay(item.id, currentItem?.id, playGenToken, kotlinx.coroutines.currentCoroutineContext().isActive)) return
+                        findCached(mat)?.let { startSpeech(item, mat, it, playGenToken); return }
                     }
                     onDemand.incrementAndGet()
                     val gen = synthGen.incrementAndGet()
@@ -856,9 +939,12 @@ class PlaybackService : MediaSessionService() {
                         null
                     } finally { onDemand.decrementAndGet() }
                     // 被下一条/停止/插播抢占：这条已不属于当前，什么都不报，由新条目的流程接管
-                    if (session == null || currentItem?.id != item.id) return
+                    if (!playAdvanceGuard.canPlay(item.id, currentItem?.id, playGenToken, kotlinx.coroutines.currentCoroutineContext().isActive)) return
                     // 只有真的被抢占（换音色/取消让 synthGen 变了）才重来；同一代合成返回 null 而没有原因也不再递归（第六轮审计：无限重试）
-                    if (result == null && lastSynthError == PREEMPTED && synthGen.get() != gen) return playItem(item)
+                    if (result == null && lastSynthError == PREEMPTED && synthGen.get() != gen) {
+                        if (kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive == false) throw kotlinx.coroutines.CancellationException()
+                        return playItem(item, playGenToken)
+                    }
                     val voiceErr = lastSynthError?.takeIf { it.startsWith("音色「") }
                     if (result == null && voiceErr != null) {
                         // 音色本身坏了（参考文本为空/含英文）：等一分钟再试还是它，垫场只会无限循环——直接停下并把原因说清楚
@@ -883,18 +969,24 @@ class PlaybackService : MediaSessionService() {
                         publish()
                         return
                     }
-                    if (session == null || currentItem?.id != item.id) return
+                    if (!playAdvanceGuard.canPlay(item.id, currentItem?.id, playGenToken, kotlinx.coroutines.currentCoroutineContext().isActive)) return
                     cloudBridgeCount = 0
                     withContext(Dispatchers.IO) { db.queueDao().setAudio(item.id, result.path, result.durationMs, AudioState.READY) }
-                    startSpeech(item.copy(audioPath = result.path, durationMs = result.durationMs), mat, result)
+                    if (!playAdvanceGuard.canPlay(item.id, currentItem?.id, playGenToken, kotlinx.coroutines.currentCoroutineContext().isActive)) return
+                    startSpeech(item.copy(audioPath = result.path, durationMs = result.durationMs), mat, result, playGenToken)
                 }
             }
         }
     }
 
-    private fun startSpeech(item: QueueItem, mat: Material, audio: AudioCache) {
+    private fun startSpeech(item: QueueItem, mat: Material, audio: AudioCache, playGenToken: Int) {
+        // 双保险：代次已变或 currentItem 已换/被清空时绝不复活已跳过条目（即便云端非可取消 HTTP 晚返回也不出声）
+        if (!playAdvanceGuard.canStartSpeech(item.id, currentItem?.id, playGenToken, true) || session == null) {
+            Log.i(TAG, "忽略过期起播请求 " + item.id + "（已被跳过或替换）")
+            return
+        }
         // 命中即 touch：trimAudioCache 按 lastUsedAt 淘汰，不 touch 的话常听的条目也会被当成最久未用（第十一轮审计）
-        val readyItem = (currentItem ?: item).copy(status = QueueItemStatus.PLAYING, audioPath = audio.path, durationMs = audio.durationMs, audioState = AudioState.READY)
+        val readyItem = item.copy(status = QueueItemStatus.PLAYING, audioPath = audio.path, durationMs = audio.durationMs, audioState = AudioState.READY)
         currentItem = readyItem
         materialCache[mat.id] = mat
         scope.launch(Dispatchers.IO) {
@@ -982,6 +1074,7 @@ class PlaybackService : MediaSessionService() {
         val item = currentItem ?: return
         // 进入即同步置空：播完 / 出错 / 跳过同时触发时第二次调用直接返回，不会双写 PlayEvent、两次 onItemFinished（第五轮审计 L5）
         currentItem = null
+        cancelOngoingPlay()   // 立即取消本条在途的按需合成协程，不让被跳过的慢合成继续占模型/事后复活
         phaseTimer?.cancel()
         if (item.kind == SegmentKind.SPEECH) releaseBed(if (skipped) "跳过" else "播完")
         val durationMs = if (item.kind == SegmentKind.SPEECH) {
@@ -1003,16 +1096,17 @@ class PlaybackService : MediaSessionService() {
         if (session == null) return
         stopSpeechOnly()
         if (!advance) {
-            // 调用方自己推进，但这条确实结束了：排队的 AFTER_ITEM 命令不该等到下一个自然边界（第八轮审计，走查 §3 已知问题）；
-            // 同样放独立协程——调用方多半经分发器持锁进来，同步执行会死锁
-            scope.launch { dispatcher.onItemBoundary().forEach { PlaybackLink.emitResult(it) } }
+            // 调用方自行铺段（musicOnly/silence 铺好后各自 drain）或紧接着调 advance()（点播立即插播/结束栏目，由 advance() 锁内原子消费）
             return
         }
-        // 边界分发与推进放到独立协程：skip() 经分发器持锁调用本方法，若在此同步执行 onItemBoundary 会与分发器互斥锁死锁，
-        // 且同步合成下一条会让后续指令（暂停等）一直等锁。至少等 100ms，保证外层 advance() 已释放推进锁。
+        // 先留段间间隔再推进：留白期间 afterItem 仍在队列里、用户还能撤销；advance() 在 advanceMutex 内原子消费 afterItem 并紧接选条，
+        // 杜绝「异步先选好了普通下一条、插播随后才进 pendingInserts 被压到更后面」的错序。放独立协程避免与 dispatcher.mutex 死锁。
         scope.launch {
-            dispatcher.onItemBoundary().forEach { PlaybackLink.emitResult(it) }
-            val gap = segments.getOrNull(schedule.segmentIndex)?.takeIf { schedule.completedInSegment > 0 }?.gapSeconds ?: 0
+            val segNow = schedule.segments.getOrNull(schedule.segmentIndex)
+            var gap = segNow?.takeIf { schedule.completedInSegment > 0 }?.gapSeconds ?: 0
+            if (segNow?.kind == SegmentKind.SPEECH && schedule.completedInSegment > 0 && control.stageRule(control.currentStageKey())?.let { com.yousheng.live.core.model.StageRules.isMaking(it) } == true) {
+                if (gap < 20) gap = 20
+            }
             delay(maxOf(gap * 1000L, 100L))
             if (session == null) return@launch
             // 间隙里若已被跳过 / 点播推进到新条目，这次延迟推进作废，否则连跳两条（第十轮审计）
@@ -2633,7 +2727,9 @@ class PlaybackService : MediaSessionService() {
 
         override fun afterItemQueued() {
             // 音乐/留白只是填充：有命令在等边界就立刻结束它；播讲条目照常等播完
-            if (session == null || phase == SessionState.IDLE || phase == SessionState.STOPPED) return
+            if (session == null || phase == SessionState.IDLE || phase == SessionState.STOPPED || phase == SessionState.PAUSED || phase == SessionState.TAKEOVER) return
+            // 段间间隙（currentItem 为空）没有任何条目可等：立即触发推进，由 advance() 在锁内消费 afterItem，避免空档里排队石沉大海
+            if (phase == SessionState.PLAYING && currentItem == null) { advance(); return }
             if (phase == SessionState.MUSIC_ONLY || phase == SessionState.SILENCE || currentItem?.kind?.let { it != SegmentKind.SPEECH } == true) {
                 scope.launch { finishItem(skipped = true, note = "让排队的命令立即生效", reason = SkipReason.STOP) }
             }
@@ -2654,6 +2750,7 @@ class PlaybackService : MediaSessionService() {
             if (currentItem != null) finishItem(skipped = true, note = "切到只听音乐", reason = SkipReason.MODE_SWITCH, advance = false)
             if (session == null) return false
             bedOnly(minutes, "只听音乐 · " + minutes + " 分钟" + (if (bedFull() <= 0.02f) "（底乐音量是 0%，本段临时 60%）" else ""))
+            drainAfterItemAsync()
             return true
         }
 
@@ -2679,6 +2776,7 @@ class PlaybackService : MediaSessionService() {
             publish()
             startPhaseTimer(minutes * 60_000L)
             log("PLAY", "留白", mapOf("minutes" to minutes))
+            drainAfterItemAsync()
             return true
         }
 
@@ -2741,7 +2839,7 @@ class PlaybackService : MediaSessionService() {
                 strict.isNotEmpty() -> strict
                 playable(basePool, true).isNotEmpty() -> playable(basePool, true)
                 categoryId.isNotBlank() -> playable(allSrc.filter { it.categoryId == categoryId }, true)
-                else -> allSrc.filter { it.deletedAt == null && it.id !in blockedIds }
+                else -> playable(allSrc, true)   // 兜底也守住已审核 + 未软删 + 未屏蔽底线，不把未审核草稿插进直播
             }
             val fresh = candidates.filter { it.id !in schedule.playedThisSession }
             (fresh.ifEmpty { candidates }).shuffled().take(n)
@@ -2914,12 +3012,10 @@ class PlaybackService : MediaSessionService() {
             val rule = stageRule(key) ?: return false
             AppGraph.settings.setCraftStage(rule.key)
             stageNow = rule.key
-            // 会话进行中切阶段立即生效（权重 / 留白按规则尝试）；没在播时只记住，开播后生效
+            // 幂等：只改阶段键、栏目偏向集合与段间停顿，绝不累加方案段长或重复插入静音段
             val applied = session != null
+            pool = pool.copy(preferredCategories = rule.categories.toSet())
             if (session != null) {
-                for (c in rule.categories) adjustPlan("weights", 0, c, 1)
-                // 多留白阶段（StageRule.moreSilence）：补一段 2 分钟静音
-                if (com.yousheng.live.core.model.StageRules.isMaking(rule)) adjustPlan("add_silence", 2, "", 0)
                 statusText = "直播阶段：" + rule.label + (if (rule.note.isNotBlank()) "（" + rule.note + "）" else "")
             }
             log("STAGE", "切换直播阶段", mapOf("stage" to rule.key, "applied" to applied))
@@ -3201,20 +3297,30 @@ class PlaybackService : MediaSessionService() {
         /** 点播：没有会话先按当前方案开场（开场会把正常队列排好），再把所选素材插到最前面立即播；有会话直接打断当前条插播 */
         override suspend fun playMaterials(materialIds: List<String>): Pair<CommandStatus, String> {
             val want = materialIds.distinct().take(60)
-            val targets = want.mapNotNull { withContext(Dispatchers.IO) { db.materialDao().byId(it) } }.filter { it.deletedAt == null }
-            if (targets.isEmpty()) return CommandStatus.FAILED to "素材不存在或已删除"
+            val fetched = want.map { id -> withContext(Dispatchers.IO) { db.materialDao().byId(id) } }.filterNotNull()
+            val sel = filterPlayableTargets(want, fetched)
+            val targets = sel.items
+            if (targets.isEmpty()) {
+                return CommandStatus.FAILED to if (sel.reviewRejected > 0) "选中的素材还未审核通过（或已驳回）：请先在素材页审核通过再排进直播；只想听效果可用「试听」" else "素材不存在或已删除"
+            }
+            val notes = mutableListOf<String>()
+            if (sel.reviewRejected > 0) notes += "${sel.reviewRejected} 条未审核/已驳回未播（可在素材页审核）"
+            if (sel.missingOrDeleted > 0) notes += "${sel.missingOrDeleted} 条已删除或不存在"
+            val tail = if (notes.isEmpty()) "" else "（" + notes.joinToString("；") + "）"
             promoteForeground()
             if (session == null || phase == SessionState.STOPPED) {
                 restored.await()
-                // 待命时点播：插播随会话一起登记，开场第一条就是点播的素材
+                // 待命时点播：插播随会话一起登记（insertItemsWithIds 对 targets 中非删条目全量入队），开场第一条就是点播的素材
                 startSession(null, playFirst = targets.map { it.id })
                 if (session == null) return CommandStatus.FAILED to "还没有节目方案：先放一个示例方案或到 AI 创作室建一个"
-                log("PLAY", "点播", mapOf("count" to targets.size, "ids" to targets.take(5).joinToString(",") { it.title }))
-                return CommandStatus.APPLIED to "正在播放：" + targets.size + " 条"
+                val n = targets.size
+                log("PLAY", "点播", mapOf("count" to n, "ids" to targets.take(5).joinToString(",") { it.title }))
+                return CommandStatus.APPLIED to "正在播放：$n 条$tail"
             }
             val n = insertItems(targets.map { it.id }, now = true)
+            if (n <= 0) return CommandStatus.FAILED to "现在无法插入队列：会话未在播讲"
             log("PLAY", "点播", mapOf("count" to n, "ids" to targets.take(5).joinToString(",") { it.title }))
-            return CommandStatus.APPLIED to "正在播放：" + targets.size + " 条"
+            return CommandStatus.APPLIED to "正在播放：$n 条$tail"
         }
 
         /** 素材试听：合成（走缓存）后用试听播放器放，不进直播队列、不计播放次数；合成好了才暂停播讲、试完自动继续（期间用户自己暂停 / 接管 / 停止的不恢复） */
@@ -3290,12 +3396,37 @@ class PlaybackService : MediaSessionService() {
         }
         override suspend fun setFavorite(id: String, fav: Boolean): Boolean {
             withContext(Dispatchers.IO) { db.materialDao().byId(id) } ?: return false
-            withContext(Dispatchers.IO) { db.materialDao().setFavorite(id, fav) }
-            pool = pool.copy(byCategory = pool.byCategory.mapValues { (_, l) -> l.map { if (it.id == id) it.copy(favorite = fav) else it } })
-            logEvent(if (fav) PlayEventType.FAVORITE else PlayEventType.BLOCK, id, note = if (fav) "收藏" else "取消收藏")
+            withContext(Dispatchers.IO) { AppGraph.materials.setFavorite(id, fav, session?.id) }
+            val favIds = withContext(Dispatchers.IO) { db.materialDao().favoriteIds().toSet() }
+            pool = pool.copy(byCategory = pool.byCategory.mapValues { (_, l) -> l.map { if (it.id == id) it.copy(favorite = fav) else it } }, favoriteIds = favIds)
             publish()
             return true
         }
+
+        override suspend fun excludeForSession(materialId: String): Boolean {
+            withContext(Dispatchers.IO) { db.materialDao().byId(materialId) } ?: return false
+            synchronized(sessionExcludedIds) { sessionExcludedIds += materialId }
+            schedule = schedule.copy(playedThisSession = schedule.playedThisSession + materialId)
+            val qids: List<String>
+            synchronized(pendingInserts) {
+                qids = pendingInserts.filter { it.materialId == materialId }.map { it.id }
+                pendingInserts.removeAll { it.materialId == materialId }
+            }
+            if (qids.isNotEmpty()) withContext(Dispatchers.IO) { qids.forEach { db.queueDao().skipIfPending(it) } }
+            pool = pool.excludingSession(setOf(materialId))
+            if (currentItem?.materialId == materialId) finishItem(skipped = true, note = "本场不再播放", reason = SkipReason.SESSION_SKIP)
+            publish()
+            return true
+        }
+
+        override suspend fun restoreSessionMaterial(materialId: String): Boolean {
+            val excl = synchronized(sessionExcludedIds) { sessionExcludedIds -= materialId; sessionExcludedIds.toSet() }
+            pool = loadPool(segments).excludingSession(excl)
+            publish()
+            return true
+        }
+
+        override fun scheduleCategoryIds(): Set<String> = segments.filter { it.kind == SegmentKind.SPEECH }.map { it.categoryId }.toSet()
 
         override suspend fun blockMaterial(id: String): Boolean {
             val mat = withContext(Dispatchers.IO) { db.materialDao().byId(id) } ?: return false

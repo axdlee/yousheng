@@ -115,7 +115,13 @@ class MaterialRepository(private val db: YouShengDatabase) {
         return ready
     }
 
-    suspend fun setFavorite(id: String, fav: Boolean) = db.materialDao().setFavorite(id, fav)
+    /** 收藏/取消收藏：有活跃会话时统一写 FAVORITE / UNFAVORITE 事件（取消不再冒充 BLOCK 屏蔽） */
+    suspend fun setFavorite(id: String, fav: Boolean, sessionId: String? = null) {
+        db.materialDao().setFavorite(id, fav)
+        if (sessionId != null) {
+            db.playEventDao().insert(com.yousheng.live.core.model.PlayEvent(0, sessionId, id, if (fav) com.yousheng.live.core.model.PlayEventType.FAVORITE else com.yousheng.live.core.model.PlayEventType.UNFAVORITE, System.currentTimeMillis(), note = if (fav) "收藏" else "取消收藏"))
+        }
+    }
 
     fun observeUnreviewed(): Flow<List<Material>> = db.materialDao().observeUnreviewed()
     suspend fun unreviewed(): List<Material> = db.materialDao().unreviewed()

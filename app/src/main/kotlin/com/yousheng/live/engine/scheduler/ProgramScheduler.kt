@@ -33,10 +33,17 @@ data class MaterialPool(
     val dislikedIds: Set<String> = emptySet(),
     /** 本场音色已有合成音频的素材 id：调度时优先播它们（本地 ZipVoice 比实时慢，播没音频的素材必然冷场，用户 2026-12-20 反馈「中间长时间只有背景音乐」） */
     val readyAudio: Set<String> = emptySet(),
+    /** 已收藏素材 id：可播候选（必播、现成音频、冷却内优先）里优先排收藏的（PRD/历史页「收藏的素材优先排进节目」）。 */
+    val favoriteIds: Set<String> = emptySet(),
+    /** 当前直播阶段偏向的栏目 id：同方案跨段优先挑含这些栏目的未完成段，不改方案段表。 */
+    val preferredCategories: Set<String> = emptySet(),
 ) {
     fun cooldownMsFor(categoryId: String): Long = (cooldownDays[categoryId] ?: 7) * 86_400_000L
 
     fun find(materialId: String): Material? = byCategory.values.firstNotNullOfOrNull { list -> list.firstOrNull { it.id == materialId } }
+
+    /** 本场不再播放：从素材池物理剔除（防新一轮 playedThisSession 清空后复活），下一场重建池即恢复。 */
+    fun excludingSession(excluded: Set<String>): MaterialPool = if (excluded.isEmpty()) this else copy(byCategory = byCategory.mapValues { (_, l) -> l.filter { it.id !in excluded } })
 }
 
 /** 调度状态：服务在每条播放结束后把计数回写，再向调度器要下一条。 */
@@ -85,7 +92,8 @@ sealed class ScheduleEvent {
     data class SegmentNotInWindow(val segmentIndex: Int) : ScheduleEvent()
 
     /** 偏好记忆：该栏目近期跳过率过高，让位给其他未完成栏目（本轮稍后再回来）。 */
-    data class SegmentDeprioritized(val segmentIndex: Int, val categoryId: String, val skipRate: Float) : ScheduleEvent()
+    data class SegmentDeprioritized(val segmentIndex: Int, val categoryId: String, val skipRate: Float) : ScheduleEvent()    data class StagePreferred(val from: Int, val to: Int, val categoryId: String) : ScheduleEvent()
+
 }
 
 sealed class Step {
@@ -120,9 +128,23 @@ class ProgramScheduler(
         if (n == 0) return Step.Done("方案没有栏目", st, events)
         // 最多检查 n 段：每段都"已结束或无库存"即整轮无可播
         val deprioritized = mutableSetOf<Int>()
+        val stageTried = mutableSetOf<Int>()
         repeat(n) {
-            val seg = st.segments[st.segmentIndex]
+            var seg = st.segments[st.segmentIndex]
             if (!segmentFinished(st, seg)) {
+                // 直播阶段栏目偏向：跨段优先挑含偏向栏目的未完成段（不增删方案段）；本轮已耗尽跳过的偏向段不再跳回
+                if (pool.preferredCategories.isNotEmpty() && seg.categoryId !in pool.preferredCategories && st.segmentIndex !in stageTried) {
+                    val from = st.segmentIndex
+                    val target = (1 until n).asSequence().map { (from + it) % n }.firstOrNull { i ->
+                        i !in stageTried && st.segments[i].kind == SegmentKind.SPEECH && !segmentFinished(st, st.segments[i]) && st.segments[i].categoryId in pool.preferredCategories
+                    }
+                    if (target != null) {
+                        events += ScheduleEvent.StagePreferred(from, target, st.segments[target].categoryId)
+                        events += ScheduleEvent.SegmentChanged(from, target)
+                        st = st.copy(segmentIndex = target)
+                        seg = st.segments[target]
+                    }
+                }
                 // 偏好记忆：跳过率高的栏目先让位一轮；所有未完成栏目都高跳过率时照常播放
                 val rate = pool.skipRate[seg.categoryId] ?: 0f
                 val target = if (rate >= DEPRIORITIZE_SKIP_RATE && st.segmentIndex !in deprioritized) betterSegment(st, pool, deprioritized) else null
@@ -202,6 +224,7 @@ class ProgramScheduler(
                 }
             }
             val from = st.segmentIndex
+            stageTried += from
             st = st.copy(segmentIndex = (from + 1) % n, completedInSegment = 0, elapsedInSegmentMs = 0)
             events += ScheduleEvent.SegmentChanged(from, st.segmentIndex)
         }
@@ -326,6 +349,8 @@ class ProgramScheduler(
         }
         // 5.5 时段相符的稿子优先（写了「下午三点多」的稿子晚上别先挑）；全都不符就照常播，不会因此停播，缓存也不动
         candidates.filter { !TimeMention.mismatches(it.speechText, hourOfDay) }.takeIf { it.isNotEmpty() }?.let { candidates = it }
+        // 5.6 收藏优先：在现成音频候选内优先挑收藏的（必播 pinned 仍优先；压不过现成音频防冷场）
+        candidates.filter { it.id in pool.favoriteIds }.takeIf { it.isNotEmpty() }?.let { candidates = it }
         // 5.8 池子耗尽（新一轮）时也别连着播同一条：尽量避开最近播过的几条，只剩它们才重复（第八轮审计，走查 §3 已知问题）
         candidates.filter { it.id !in recent }.takeIf { it.isNotEmpty() }?.let { candidates = it }
         // 6. 顺序

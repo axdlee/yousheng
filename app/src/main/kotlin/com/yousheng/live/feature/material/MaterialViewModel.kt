@@ -251,7 +251,11 @@ class MaterialViewModel(private val repo: MaterialRepository, private val savedS
     fun selectAllVisible() { selection.value = list.value.items.map { it.id }.toSet() }
     fun clearSelection() { selection.value = emptySet() }
 
-    fun toggleFavorite(m: Material) = viewModelScope.launch { repo.setFavorite(m.id, !m.favorite) }
+    fun toggleFavorite(m: Material) = viewModelScope.launch {
+        // 以播放服务实时快照的 sessionId 为准：进程被杀留下的历史未闭合 session 行不该挂上新星标事件
+        val sid = com.yousheng.live.feature.playback.PlaybackLink.state.value.sessionId
+        withContext(Dispatchers.IO) { repo.setFavorite(m.id, !m.favorite, sid) }
+    }
     fun togglePinned(m: Material) = viewModelScope.launch { repo.setPinned(m.id, !m.pinned) }
 
     fun batchTags(add: List<String>, remove: List<String>) = viewModelScope.launch {
