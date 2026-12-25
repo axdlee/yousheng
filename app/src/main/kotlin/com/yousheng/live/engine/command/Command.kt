@@ -78,6 +78,8 @@ interface PlaybackControl {
     suspend fun removeQueueItem(itemId: String): Boolean = false
     /** 云端音色表变了（音色管理页克隆 / 删除）：播放服务下次用云端引擎时重新拉 voice/list */
     suspend fun invalidateCloudVoices() {}
+    /** 本地模型下好 / zip 导入完成 / 云端 Key 保存后调用：立即清引擎冷却、重算主音色并尝试结束无 TTS 故障垫场 */
+    suspend fun refreshTtsEngines() {}
     suspend fun previewCloudVoice(cfg: com.yousheng.live.engine.tts.CloudTtsConfig, voiceRef: String, voiceModel: String?, label: String, text: String) {}
     fun stopCloudPreview() {}
     /** 有 AFTER_ITEM 命令在排队：若当前只是音乐/留白填充段，立刻结束它让命令生效（播讲条目照常等边界）。 */

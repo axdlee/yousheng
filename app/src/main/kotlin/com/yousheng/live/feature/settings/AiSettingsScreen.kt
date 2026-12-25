@@ -305,7 +305,7 @@ fun AiSettingsScreen(onBack: () -> Unit, vm: AiSettingsViewModel = viewModel(fac
                 }
             }
             YsCard { YsSwitchRow("AI 生成后自动入库", help = "默认开：生成好的内容直接入库可播；关闭则进「AI 创作室」待审列表，确认后才播", checked = autoReview, onChange = { vm.setAutoReview(it) }) }
-            YsSectionLabel("播讲声音", help = "云端 TTS 是默认播讲引擎（CosyVoice2，音质好、延迟低）；没填 Key 时自动用随安装包内置的本地 ZipVoice。Key 只存在这台手机上")
+            YsSectionLabel("播讲声音", help = "云端 TTS 音质好、延迟低；没填 Key 时可改用本地离线声音（本地 ZipVoice 模型可在「语音控制」页下载，装好后自动生效）。Key 只存在这台手机上")
         YsCard {
             YsRow(
                 title = if (cloudReady) "云端好声音 · 已配置" else "云端好声音 · 还没填 Key",

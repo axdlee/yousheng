@@ -44,6 +44,7 @@ class CommandDispatcher(private val control: PlaybackControl) {
 
     /** 音色管理页克隆 / 删除云端音色后调用：只置标记，不进命令队列（没有对应的 CommandAction） */
     suspend fun invalidateCloudVoices() = control.invalidateCloudVoices()
+    suspend fun refreshTtsEngines() = control.refreshTtsEngines()
     suspend fun previewCloudVoice(cfg: com.yousheng.live.engine.tts.CloudTtsConfig, voiceRef: String, voiceModel: String?, label: String, text: String) = control.previewCloudVoice(cfg, voiceRef, voiceModel, label, text)
     fun stopCloudPreview() = control.stopCloudPreview()
 

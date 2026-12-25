@@ -20,8 +20,8 @@ android {
     applicationId = "com.yousheng.live"
     minSdk = 31
     targetSdk = 36
-    versionCode = 13
-    versionName = "0.4.5"
+    versionCode = 14
+    versionName = "0.4.6"
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     ndk {
       // 只保留目标手机 ABI（一加 Ace 3 / Ace 3 Pro 均为 arm64）；AGP 9 已移除 packaging.jniLibs.includes
@@ -44,14 +44,14 @@ android {
       signingConfig = signingConfigs.getByName("debug")
       isMinifyEnabled = false
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-      // 正式包默认带本地模型：装上就能用，不再单独导入（用户 12-20）
-      buildConfigField("boolean", "BUNDLE_MODELS", "true")
+      // 正式包默认瘦身（不带内置模型，首启引导下载本地 TTS 或配在线 TTS，ADR 0030）；-PysBundleModels=true 可出全量包
+      buildConfigField("boolean", "BUNDLE_MODELS", ((findProperty("ysBundleModels") as String?)?.toBoolean() ?: false).toString())
     }
   }
 
-  // 本地模型直接打进 APK（ADR 0016）：app/bundled-models/ 作为 assets 根，文件由 scripts/bundle-models.sh 从 models/ 克隆。
-  // release 默认带（约 +276 MB），debug 默认不带；-PysBundleModels=true|false 对两种构建类型都强制生效。
-  val bundleModelsProp = (findProperty("ysBundleModels") as String?)?.toBoolean()
+  // 本地模型打进 APK（ADR 0016，默认瘦身见 ADR 0030）：仅 -PysBundleModels=true 时打包，默认 debug / release 都不带。
+  // app/bundled-models/ 作为 assets 根，文件由 scripts/bundle-models.sh 从 models/ 克隆。
+  val bundleModelsProp = (findProperty("ysBundleModels") as String?)?.toBoolean() ?: false
   val bundleDir = File(projectDir, "bundled-models")
   fun requireBundleDir() {
     if (!listOf("model.int8.onnx", "tokens.txt", "lexicon.txt").all { File(bundleDir, "models/suxin-light/$it").isFile } ||
@@ -60,12 +60,11 @@ android {
       !File(bundleDir, "models/dpdfnet2-48k/dpdfnet2_48khz_hr.onnx").isFile
     ) throw GradleException("app/bundled-models 缺少模型文件：先运行 scripts/bundle-models.sh（见 ADR 0016）")
   }
-  if (bundleModelsProp == true) { requireBundleDir(); sourceSets.getByName("debug").assets.srcDir(bundleDir) }
-  if (bundleModelsProp != false) {
+  if (bundleModelsProp) {
+    sourceSets.getByName("debug").assets.srcDir(bundleDir)
     sourceSets.getByName("release").assets.srcDir(bundleDir)
-    // 检查放在合并 release assets 之前，而不是配置阶段：新克隆没有 app/bundled-models 也能直接跑单测、debug 构建和 lint；
-    // 真要出 release 包时仍会报同一句错（lintRelease 不依赖 assets，不会被它挡住）。
-    tasks.matching { it.name == "mergeReleaseAssets" }.configureEach { doFirst { requireBundleDir() } }
+    // 检查放在合并 assets 之前，而不是配置阶段：新克隆没有 app/bundled-models 也能直接跑单测、默认瘦身构建和 lint。
+    tasks.matching { it.name == "mergeReleaseAssets" || it.name == "mergeDebugAssets" }.configureEach { doFirst { requireBundleDir() } }
   }
 
   compileOptions {

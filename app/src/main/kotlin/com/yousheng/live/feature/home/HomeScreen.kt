@@ -1,5 +1,7 @@
 package com.yousheng.live.feature.home
 
+import com.yousheng.live.feature.settings.LocalTtsSetupCard
+import androidx.compose.runtime.produceState
 import android.Manifest
 import android.content.Intent
 import android.net.Uri
@@ -187,16 +189,23 @@ fun HomeScreen(
     val profileUnset = profile.name.isBlank() || profile.topics.isEmpty()
     // 播讲声音是否可用：按 ttsEngine 设置看云端 TTS 或本地模型包（与 PlaybackService 的 engineReady 同口径）
     val cloudTtsCfg by remember { AppGraph.settings.cloudTts }.collectAsState(initial = com.yousheng.live.engine.tts.CloudTtsConfig())
-    var localTtsReady by remember { mutableStateOf(false) }
-    var suxinTtsReady by remember { mutableStateOf(false) }
-    var matchaTtsReady by remember { mutableStateOf(false) }
-    var mossTtsReady by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        localTtsReady = withContext(Dispatchers.IO) { com.yousheng.live.engine.tts.ZipVoiceTtsEngine.isModelReady(context) }
-        suxinTtsReady = withContext(Dispatchers.IO) { com.yousheng.live.engine.tts.SuxinLightTtsEngine.isModelReady(context) }
-        matchaTtsReady = withContext(Dispatchers.IO) { com.yousheng.live.engine.tts.MatchaTtsEngine.isModelReady(context) }
-        mossTtsReady = withContext(Dispatchers.IO) { com.yousheng.live.engine.tts.moss.MossTtsEngine.isModelReady(context) }
+    val dlActive by com.yousheng.live.engine.model.ModelDownloadManager.active.collectAsState()
+    val bundleProgress by com.yousheng.live.engine.model.BundledModels.progress.collectAsState()
+    // 初始 null 表示未查完（不闪「未配置」卡）；下载终态或内置释放结束自动重查，下好模型首页引导立即收起
+    val ttsFlags by produceState(initialValue = null as List<Boolean>?, dlActive?.progress?.state, dlActive?.entry?.id, bundleProgress.running) {
+        value = withContext(Dispatchers.IO) {
+            listOf(
+                runCatching { com.yousheng.live.engine.tts.ZipVoiceTtsEngine.isModelReady(context) }.getOrDefault(false),
+                runCatching { com.yousheng.live.engine.tts.SuxinLightTtsEngine.isModelReady(context) }.getOrDefault(false),
+                runCatching { com.yousheng.live.engine.tts.MatchaTtsEngine.isModelReady(context) }.getOrDefault(false),
+                runCatching { com.yousheng.live.engine.tts.moss.MossTtsEngine.isModelReady(context) }.getOrDefault(false),
+            )
+        }
     }
+    val localTtsReady = ttsFlags?.get(0) == true
+    val suxinTtsReady = ttsFlags?.get(1) == true
+    val matchaTtsReady = ttsFlags?.get(2) == true
+    val mossTtsReady = ttsFlags?.get(3) == true
     val ttsReady = when (duo.ttsEngine) { "cloud" -> cloudTtsCfg.isConfigured; "zipvoice" -> localTtsReady; "suxin-light" -> suxinTtsReady; com.yousheng.live.engine.tts.MatchaTtsEngine.ID -> matchaTtsReady; com.yousheng.live.engine.tts.moss.MossTtsEngine.ID -> mossTtsReady; else -> cloudTtsCfg.isConfigured || localTtsReady || suxinTtsReady || matchaTtsReady || mossTtsReady }
     val ttsLabel = when { cloudTtsCfg.isConfigured && localTtsReady -> "云端 CosyVoice2 + 本地 ZipVoice"; cloudTtsCfg.isConfigured && suxinTtsReady -> "云端 CosyVoice2 + 本地 Suxin-Light"; cloudTtsCfg.isConfigured -> "云端 CosyVoice2"; localTtsReady -> "本地 ZipVoice"; suxinTtsReady -> "本地 Suxin-Light"; matchaTtsReady -> "本地 Matcha-Baker"; else -> "" }
     val needsSetup = !llmCfg.isConfigured || profileUnset || !ttsReady
@@ -338,6 +347,7 @@ fun HomeScreen(
                     },
                 )
                 // 开播前准备：待命展开、开播后默认收成一行，不再把首屏挤满
+                if (ttsFlags != null && !ttsReady) LocalTtsSetupCard(onOpenVoiceSettings = onOpenVoiceSettings, modifier = Modifier.padding(bottom = 12.dp))
                 if (needsSetup) SetupCard(llmCfg.isConfigured, profile, ttsReady, ttsLabel, bgOk = bgReady, initiallyExpanded = !live, onAi = onOpenAiSettings, onProfile = onOpenProfile, onVoice = onOpenVoiceSettings, onBg = onOpenDiagnostics, onGuide = { onOpenOnboarding(null) })
                 // 只有状态大卡读进度（positionMs 每 1 s 变一次）；其余卡片拿去掉进度的快照，内容不变就跳过重组
                 val still = homeSnap.copy(positionMs = 0)

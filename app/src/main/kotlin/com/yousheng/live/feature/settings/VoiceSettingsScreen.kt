@@ -1,5 +1,8 @@
 package com.yousheng.live.feature.settings
 
+import com.yousheng.live.engine.model.ModelPackages
+import androidx.compose.ui.unit.sp
+import com.yousheng.live.engine.model.LocalTtsBootstrap
 import android.Manifest
 import android.content.Context
 import android.content.Intent
@@ -206,6 +209,19 @@ class VoiceSettingsViewModel(private val settings: SettingsRepository) : ViewMod
             val r = withContext(Dispatchers.IO) { ModelImporter.import(context, uri, pkg) }
             importMsg.value = if (r.ok) "已导入「" + r.pkg.title + "」：" + r.fileCount + " 个文件，" + (r.bytes / 1_048_576) + " MB，校验通过"
             else "已写入 " + r.fileCount + " 个文件，但「" + r.pkg.title + "」还缺：" + r.missing.joinToString("、")
+            if (r.ok) {
+                // 导入成功立即同步音色表、补默认主音色并通知运行中的服务重查引擎，不用重启（ADR 0030）
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        if (ZipVoiceTtsEngine.isModelReady(context)) LocalTtsBootstrap.syncAfterZipInstall(context)
+                        else {
+                            com.yousheng.live.engine.tts.FixedLocalEngines.syncAll(context, AppGraph.db.voiceProfileDao())
+                            AppGraph.ensureDefaultVoice()
+                        }
+                    }
+                }
+                PlaybackLink.refreshTtsEngines()
+            }
         } catch (e: Exception) {
             importMsg.value = "导入失败：" + (e.message ?: e.javaClass.simpleName)
         } finally { importing.value = false; modelTick.value++ }
@@ -362,31 +378,54 @@ fun VoiceSettingsScreen(onBack: () -> Unit, onOpenVoices: () -> Unit = {}, focus
                 Hairline()
                 YsRow(title = "音色管理与克隆", icon = Icons.Rounded.RecordVoiceOver, help = "本地音色 = 3–12 秒参考音频 + 一字不差的参考文本；云端预设只能云端用，可借声音到本地", onClick = onOpenVoices)
             }
-            YsSectionLabel("本地模型", help = "ZipVoice 随安装包内置；Suxin / Matcha / MOSS 是可选备用引擎，缺了不影响播讲，想用再去下载源下载。导入 zip 给从电脑拷模型包用。")
+            val anyTtsReady by produceState(initialValue = true, modelTick2, bundle2.running, cloud.isConfigured) {
+                value = withContext(Dispatchers.IO) {
+                    cloud.isConfigured || runCatching { ZipVoiceTtsEngine.isModelReady(context) }.getOrDefault(false) ||
+                        runCatching { SuxinLightTtsEngine.isModelReady(context) }.getOrDefault(false) ||
+                        runCatching { com.yousheng.live.engine.tts.MatchaTtsEngine.isModelReady(context) }.getOrDefault(false) ||
+                        runCatching { com.yousheng.live.engine.tts.moss.MossTtsEngine.isModelReady(context) }.getOrDefault(false)
+                }
+            }
+            if (!anyTtsReady) {
+                LocalTtsSetupCard(onOpenVoiceSettings = null, refreshKey = modelTick2, modifier = Modifier.padding(bottom = 14.dp))
+            }
+            YsSectionLabel("本地模型", help = "默认安装包不带模型（瘦身包）：点下方「下载」在线装 ZipVoice 本地主引擎，或导入模型 zip；在线 TTS 在上方「云端 TTS 设置」配置。Suxin / Matcha / MOSS 是可选备用引擎，缺了不影响播讲。")
             YsCard {
                 // 本地模型状态：导入 zip / 内置模型释放完成后重算（modelTick 与 bundle 进度任一变化都触发）
                 val modelTick by vm.modelTick.collectAsState()
                 val bundle by com.yousheng.live.engine.model.BundledModels.progress.collectAsState()
-                // 模型目录要读盘（StrictMode 抓到主线程 DiskRead）：放 IO 线程算，首帧按「就绪」显示不闪红
-                val zstRaw by produceState(initialValue = null as Pair<File, List<String>>?, modelTick, bundle.running, bundle.finished) {
+                val dlActive by ModelDownloadManager.active.collectAsState()
+                val dlKey = Pair(dlActive?.progress?.state, dlActive?.entry?.id)
+                val zstRaw by produceState(initialValue = null as Pair<File, List<String>>?, modelTick, bundle.running, bundle.finished, dlKey) {
                     value = withContext(Dispatchers.IO) { ZipVoiceTtsEngine.modelStatus(context) }
                 }
-                val sReady by produceState(initialValue = true, modelTick, bundle.running, bundle.finished) {
+                val sReady by produceState(initialValue = null as Boolean?, modelTick, bundle.running, bundle.finished, dlKey) {
                     value = withContext(Dispatchers.IO) { SuxinLightTtsEngine.isModelReady(context) }
                 }
-                val mReady by produceState(initialValue = true, modelTick, bundle.running, bundle.finished) {
+                val mReady by produceState(initialValue = null as Boolean?, modelTick, bundle.running, bundle.finished, dlKey) {
                     value = withContext(Dispatchers.IO) { com.yousheng.live.engine.tts.MatchaTtsEngine.isModelReady(context) }
                 }
-                val moReady by produceState(initialValue = true, modelTick, bundle.running, bundle.finished) {
+                val moReady by produceState(initialValue = null as Boolean?, modelTick, bundle.running, bundle.finished, dlKey) {
                     value = withContext(Dispatchers.IO) { com.yousheng.live.engine.tts.moss.MossTtsEngine.isModelReady(context) }
                 }
-                val zst = zstRaw ?: (File("") to emptyList())
                 if (bundle.running) StatusRow("内置模型释放中 " + bundle.percent + "% · " + bundle.current.substringAfterLast('/'), true)
-                else StatusRow(if (zst.second.isEmpty()) "ZipVoice 本地模型就绪 · " + zst.first.name + (if (bundle.finished) "（安装包内置）" else "") else "ZipVoice 模型缺失 · " + zst.second.joinToString("、"), zst.second.isEmpty())
-                // 可选引擎缺失不是故障：中性色 + 「可选」，只有主引擎缺失才红
-                StatusRow(if (sReady) "Suxin-Light 就绪 · 中文优先，英文较弱" else "Suxin-Light 未安装 · 可选备用", sReady, neutral = true)
-                StatusRow(if (mReady) "Matcha-Baker 就绪 · 固定中文女声，合成快" else "Matcha-Baker 未安装 · 可选备用", mReady, neutral = true)
-                StatusRow(if (moReady) "MOSS-TTS-Nano 就绪 · 18 个内置音色，48 kHz" else "MOSS-TTS-Nano 未安装 · 可选备用", moReady, neutral = true)
+                else if (zstRaw == null) StatusRow("正在检查 ZipVoice 模型…", true, neutral = true)
+                else {
+                    val zst = zstRaw!!
+                    // 瘦身包下 ZipVoice 未安装用中性提示引导下载/配在线 TTS，不画大红故障；缺失文件明细放副文案供排查
+                    StatusRow(
+                        if (zst.second.isEmpty()) "ZipVoice 本地模型就绪 · " + zst.first.name + (if (bundle.finished) "（安装包内置）" else "")
+                        else "ZipVoice 未安装 · 可点下方下载，或在上方配在线 TTS",
+                        zst.second.isEmpty(), neutral = zst.second.isNotEmpty(),
+                    )
+                    if (zst.second.isNotEmpty() && zst.second.size <= 4) {
+                        Text("缺文件：" + zst.second.joinToString("、"), fontSize = 11.sp, color = cs.onSurfaceVariant)
+                    }
+                }
+                // 可选引擎缺失不是故障：中性色 + 「可选」；首次未查完不画假「就绪」
+                StatusRow(if (sReady == null) "正在检查 Suxin-Light…" else if (sReady == true) "Suxin-Light 就绪 · 中文优先，英文较弱" else "Suxin-Light 未安装 · 可选备用", sReady != false, neutral = true)
+                StatusRow(if (mReady == null) "正在检查 Matcha-Baker…" else if (mReady == true) "Matcha-Baker 就绪 · 固定中文女声，合成快" else "Matcha-Baker 未安装 · 可选备用", mReady != false, neutral = true)
+                StatusRow(if (moReady == null) "正在检查 MOSS…" else if (moReady == true) "MOSS-TTS-Nano 就绪 · 18 个内置音色，48 kHz" else "MOSS-TTS-Nano 未安装 · 可选备用", moReady != false, neutral = true)
                 Hairline()
                 ImportModelRow(vm, importing, importMsg) { importLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")) }
                 Hairline()
@@ -673,7 +712,15 @@ private fun ModelDownloadRows(vm: VoiceSettingsViewModel, modelTick: Int, bundle
     val inProgress = active?.progress?.state?.inProgress == true
     val terminal = active?.progress?.state?.takeIf { !it.inProgress }
     // 下载结束（成功/失败/取消）后让页面上所有就绪状态重算
-    LaunchedEffect(active?.pkg?.id, terminal) { if (terminal != null) vm.modelTick.value++ }
+    LaunchedEffect(active?.pkg?.id, terminal) {
+        if (terminal != null) {
+            vm.modelTick.value++
+            if (active?.pkg?.id == ModelPackages.ZIPVOICE.id && terminal == ModelDownloadManager.State.READY) {
+                withContext(Dispatchers.IO) { runCatching { LocalTtsBootstrap.syncAfterZipInstall(context.applicationContext) } }
+                PlaybackLink.refreshTtsEngines()
+            }
+        }
+    }
     val missing by produceState(initialValue = null as Map<String, List<String>>?, modelTick, bundleKey, terminal) {
         value = withContext(Dispatchers.IO) { ModelDownloadCatalog.packagesWithSource.associate { p -> p.id to p.missingIn(p.targetDir(context)) } }
     }

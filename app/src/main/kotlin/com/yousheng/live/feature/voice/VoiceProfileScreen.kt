@@ -189,7 +189,7 @@ fun VoiceProfileScreen(onBack: () -> Unit, vm: VoiceProfileViewModel = viewModel
                         subtitle = when {
                             bundle.running -> "正在释放内置模型 " + bundle.percent + "%（" + bundle.filesDone + "/" + bundle.filesTotal + "）…"
                             localReady -> null
-                            else -> "模型文件缺失，本地音色暂时用不了（models/zipvoice-distill-int8）"
+                            else -> "未安装本地模型：到「语音控制」下载 ZipVoice（约 155 MB）即可离线克隆，或配在线 TTS"
                         },
                         help = "音色 = 参考音频 + 参考文本，可无限克隆",
                         value = if (localReady) "就绪" else "缺失",
@@ -197,7 +197,7 @@ fun VoiceProfileScreen(onBack: () -> Unit, vm: VoiceProfileViewModel = viewModel
                     HorizontalDivider(color = LineSubtle)
                     YsRow(
                         title = "本地 Suxin-Light", icon = Icons.Rounded.RecordVoiceOver,
-                        subtitle = if (suxinReady) "固定轻量音色，可离线备用；中文优先，英文支持较弱" else "模型文件缺失（models/suxin-light）",
+                        subtitle = if (suxinReady) "固定轻量音色，可离线备用；中文优先，英文支持较弱" else "未安装 Suxin-Light 备用模型（可在「语音控制」页按需下载）",
                         help = "固定音色 sx:light；不提供 ZipVoice 的零样本克隆，英文仅适合短句试听",
                         value = if (suxinReady) "就绪" else "缺失",
                     )

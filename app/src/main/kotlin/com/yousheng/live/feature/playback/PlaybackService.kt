@@ -1,5 +1,7 @@
 package com.yousheng.live.feature.playback
 
+import com.yousheng.live.engine.model.LocalTtsBootstrap
+import kotlinx.coroutines.flow.distinctUntilChanged
 import com.yousheng.live.engine.playback.QueueProjection
 import com.yousheng.live.engine.playback.filterPlayableTargets
 
@@ -346,6 +348,8 @@ class PlaybackService : MediaSessionService() {
             AppGraph.settings.settings.collectLatest { s ->
                 val prevThreads = settings.zipThreads
                 val prevSteps = settings.zipSteps
+                val prevVoiceId = settings.voiceId
+                val prevTtsEngine = settings.ttsEngine
                 val prevSig = lastPolySig
                 lastPolySig = polySigOf(s)
                 settings = s
@@ -361,7 +365,8 @@ class PlaybackService : MediaSessionService() {
                 // 线程数或步数改了都要重载引擎（构造时固定）。有合成在飞时不能 free 原生模型（use-after-free）：只记脏，等空闲再换（第五轮审计 L1）
                 if (s.zipThreads != prevThreads || s.zipSteps != prevSteps) { zipParamsDirty = true; scope.launch { reloadZipIfIdle() } }
                 val nextCloud = AppGraph.settings.cloudTts.first()
-                if (nextCloud != cloudCfg) {
+                val cloudChangedInSettings = nextCloud != cloudCfg
+                if (cloudChangedInSettings) {
                     // Key / 模型 / 音色 / 语速变了：作废缓存的 CloudTtsEngine 并清掉失败冷却，否则保存后开播仍在用旧引擎
                     cloudVoicesStale = true
                     cloudCooldownUntil = 0L
@@ -370,6 +375,18 @@ class PlaybackService : MediaSessionService() {
                 publish()   // 云端 TTS 配置变化要立刻反映到首页「云端 TTS 已配置/未配置」
                 com.yousheng.live.core.model.BroadcasterProfileRuntime.current = s.profile
                 applyVolumes()
+                maybeLeaveTtsFallback(relevantChange = prevVoiceId != s.voiceId || prevTtsEngine != s.ttsEngine || cloudChangedInSettings)
+            }
+        }
+        // 云端 TTS 配置独立订阅（ADR 0030）：只保存 cloudTts（填 Key / 换云端音色）时 settings 主表不变，若只挂在 settings.collectLatest 里，
+        // 正在运行的服务 cloudCfg 永远不刷新 → 配了 Key 仍报未配置、卡底乐垫场。这里单独收 distinctUntilChanged 保证保存即生效。
+        scope.launch {
+            AppGraph.settings.cloudTts.distinctUntilChanged().collect { c ->
+                val changed = cloudCfg != c
+                cloudCfg = c
+                if (changed) { cloudVoicesStale = true; cloudCooldownUntil = 0L }
+                publish()
+                maybeLeaveTtsFallback(relevantChange = changed)
             }
         }
         // 一次性初始化独立于设置流：collectLatest 会在新值到来时取消上一个块，放在里面的话用户启动期间改任何设置
@@ -841,6 +858,41 @@ class PlaybackService : MediaSessionService() {
     @Synchronized private fun resetPositionSeq(v: Int) { positionSeq = v }
 
     /** 底乐整段播出（只听音乐 / 素材耗尽垫场共用），计时结束后走正常调度；不含上一条的收尾逻辑 */
+    @Volatile private var leavingTtsFallback = false
+
+    /**
+     * 无 TTS 时底乐垫场（statusText 以「播讲引擎暂不可用」开头，区别于用户手动点的「只听音乐」）在模型下好 / 在线 TTS 配好后自动结束恢复人声。
+     * 只在相关配置变化（relevantChange=true）且当前仍处故障垫场时触发；重算 voice、清故障冷却并走标准 finishItem(advance=true) 推进。
+     */
+    private fun maybeLeaveTtsFallback(relevantChange: Boolean) {
+        if (leavingTtsFallback) return
+        if (!LocalTtsBootstrap.shouldRecheckAfterFallback(phase == SessionState.MUSIC_ONLY, statusText, relevantChange)) return
+        leavingTtsFallback = true
+        scope.launch {
+            try {
+                val ctx = applicationContext
+                val ready = withContext(Dispatchers.IO) {
+                    cloudCfg?.isConfigured == true ||
+                        runCatching { ZipVoiceTtsEngine.isModelReady(ctx) }.getOrDefault(false) ||
+                        runCatching { SuxinLightTtsEngine.isModelReady(ctx) }.getOrDefault(false) ||
+                        runCatching { MatchaTtsEngine.isModelReady(ctx) }.getOrDefault(false) ||
+                        runCatching { MossTtsEngine.isModelReady(ctx) }.getOrDefault(false)
+                }
+                if (!ready || session == null) return@launch
+                // IO 查盘回来再复核一次：用户在等查盘期间手动点了「只听音乐」或切了阶段就不能打断
+                if (!LocalTtsBootstrap.shouldRecheckAfterFallback(phase == SessionState.MUSIC_ONLY, statusText, true)) return@launch
+                zipCooldownUntil = 0L; cloudCooldownUntil = 0L
+                voice = resolveVoice(settings.voiceId.ifBlank { null }) ?: voice
+                cloudBridgeCount = 0
+                log("TTS", "播讲声音已就绪，结束底乐垫场恢复播讲", mapOf("engine" to settings.ttsEngine, "voice" to (voice?.id ?: "")))
+                publish()
+                if (currentItem != null) finishItem(skipped = true, note = "播讲声音已就绪", advance = true, reason = SkipReason.MODE_SWITCH)
+            } finally {
+                leavingTtsFallback = false
+            }
+        }
+    }
+
     private suspend fun bedOnly(minutes: Int, status: String) {
         phaseBeforePause = SessionState.PLAYING
         phase = SessionState.MUSIC_ONLY
@@ -1523,7 +1575,7 @@ class PlaybackService : MediaSessionService() {
             FixedLocalEngines.spec(settings.ttsEngine)?.let { s -> !s.isVoice(v.id) } == true -> "当前只用「" + FixedLocalEngines.spec(settings.ttsEngine)!!.label + "」，用不了「" + v.displayName + "」：到「语音控制」把播讲引擎改回「自动」后再选它（现在继续用「" + cur + "」）"
             cloud && cloudCfg?.isConfigured != true -> "「" + v.displayName + "」是云端音色：先到「AI 设置」或「音色管理」填好硅基流动 API Key 再选它（现在继续用「" + cur + "」）"
             !cloud && fixedReady == false -> FixedLocalEngines.spec(v.engineId)!!.label + " 模型缺失，本地音色暂时用不了（现在继续用「" + cur + "」）"
-            !cloud && !FixedLocalEngines.isFixed(v.engineId) && !zipReady -> "本地模型缺失，本地音色暂时用不了：把 zipvoice-distill-int8 放进 models 目录（现在继续用「" + cur + "」）"
+            !cloud && !FixedLocalEngines.isFixed(v.engineId) && !zipReady -> "本地模型缺失，本地音色暂时用不了：到「语音控制」下载本地离线模型或配置在线 TTS（现在继续用「" + cur + "」）"
             !cloud && !FixedLocalEngines.isFixed(v.engineId) && !zipUsable -> "「" + v.displayName + "」的参考文本为空或含英文，本地引擎用不了：到「音色管理」改成中文参考文本，或先选别的音色（现在继续用「" + cur + "」）"
             else -> null
         }
@@ -3025,6 +3077,14 @@ class PlaybackService : MediaSessionService() {
 
     /** F-16 试听：独立 MediaPlayer 播放，不进入直播队列；按音色所属引擎合成，播讲中自动暂停/继续。 */
     override suspend fun invalidateCloudVoices() { cloudVoicesStale = true; cloudCooldownUntil = 0L }
+
+    override suspend fun refreshTtsEngines() {
+        zipCooldownUntil = 0L; suxinCooldownUntil = 0L; matchaCooldownUntil = 0L; mossCooldownUntil = 0L; cloudCooldownUntil = 0L
+        cloudVoicesStale = true
+        voice = resolveVoice(settings.voiceId.ifBlank { null }) ?: voice
+        publish()
+        maybeLeaveTtsFallback(relevantChange = true)
+    }
 
     /** 上一代试听按下的暂停还在（它被本次顶掉了）：由本次接手。没得接手返回 false */
     private fun inheritPreviewPause(my: Long): Boolean {

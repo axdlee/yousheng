@@ -91,8 +91,14 @@ class CloudTtsViewModel : ViewModel() {
     fun save(baseUrl: String, key: String, model: String, voice: String, speed: Float) = viewModelScope.launch {
         val cleanKey = key.trim()
         val cleanUrl = baseUrl.trim().ifBlank { CloudTtsConfig.SILICONFLOW_URL }.trimEnd('/')
-        settings.saveCloudTts(CloudTtsConfig(cleanUrl, cleanKey, model.trim(), voice.trim(), speed))
+        val cfg = CloudTtsConfig(cleanUrl, cleanKey, model.trim(), voice.trim(), speed)
+        settings.saveCloudTts(cfg)
+        // 补云端音色行进 voice_profiles；未选主音色或原音色失效时切到该云端音色（已有有效音色不覆盖）；所选固定引擎不可用则切回 auto（ADR 0030）
+        if (cfg.isConfigured) {
+            runCatching { com.yousheng.live.engine.model.LocalTtsBootstrap.applyCloudSaveBootstrap(cfg.model, cfg.voice, cfg.speed) }
+        }
         PlaybackLink.invalidateCloudVoices()
+        PlaybackLink.refreshTtsEngines()
     }
 
     fun clearKey() = viewModelScope.launch {
@@ -102,6 +108,7 @@ class CloudTtsViewModel : ViewModel() {
         fetchError.value = null
         autoFetchedForKey = ""
         PlaybackLink.invalidateCloudVoices()
+        PlaybackLink.refreshTtsEngines()
     }
 
     /** 拉取账号下的云端克隆音色；cfg 可以是弹层里还没保存的新 Key，先拉来验证与挑选 */
@@ -257,7 +264,7 @@ fun CloudTtsSheet(onDismiss: () -> Unit, vm: CloudTtsViewModel = viewModel(facto
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("云端好声音", style = YsCardTitleStyle(), modifier = Modifier.weight(1f))
-                YsHelpTip("云端好声音（硅基流动 CosyVoice2 / MOSS-TTSD）音质自然、延迟低。Key 只加密存在这台手机上；不配 Key 时 App 会自动用内置本地声音播讲。直播开着时试听会先出声、再自动暂停播讲，停后自动继续。")
+                YsHelpTip("云端好声音（硅基流动 CosyVoice2 / MOSS-TTSD）音质自然、延迟低。Key 只加密存在这台手机上；不配 Key 时可改用本地离线声音（未安装本地模型时可去「语音控制」下载 ZipVoice）。直播开着时试听会先出声、再自动暂停播讲，停后自动继续。")
                 Spacer(Modifier.width(4.dp))
                 YsIconButton(Icons.Rounded.Close, "关闭", { hideIme(); closeAll() })
             }
@@ -464,7 +471,7 @@ fun CloudTtsSheet(onDismiss: () -> Unit, vm: CloudTtsViewModel = viewModel(facto
     if (confirmClearKey) {
         YsConfirmDialog(
             title = "清除云端 API Key？",
-            text = "清除后这台手机上的云端好声音会停用，播讲改用本地内置声音（本地声音无需联网）。Key 只存在本机，不影响你在硅基流动账号后台的 Key。",
+            text = "清除后这台手机上的云端好声音会停用：若已安装本地离线模型会自动改用本地声音（无需联网）；若本机还没有可用声音，会先底乐垫场并引导你下载本地声音或重新配置。Key 只存在本机，不影响你在硅基流动账号后台的 Key。",
             confirmLabel = "清除 Key", danger = true,
             onConfirm = {
                 confirmClearKey = false

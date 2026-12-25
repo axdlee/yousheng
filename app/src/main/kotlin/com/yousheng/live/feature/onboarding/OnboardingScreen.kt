@@ -1,5 +1,6 @@
 package com.yousheng.live.feature.onboarding
 
+import com.yousheng.live.feature.settings.LocalTtsSetupCard
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -463,7 +464,9 @@ private fun DoneStep(vm: OnboardingViewModel, onOpenVoices: (() -> Unit)?) {
                 .sortedWith(compareBy({ !it.id.startsWith(ZipVoiceTtsEngine.TEST_VOICE_ID_PREFIX) }, { it.speakerId }))
         }
     }
-    val curVoice = s?.voiceId?.takeIf { it.isNotBlank() } ?: (ZipVoiceTtsEngine.TEST_VOICE_ID_PREFIX + "leijun-1")
+    // 未选音色时不再伪造「远山已选」：瘦身包没下模型前远山并不存在（ADR 0030）
+    val curVoice = s?.voiceId.orEmpty()
+    val bundle by com.yousheng.live.engine.model.BundledModels.progress.collectAsState()
 
     StepHeader(
         "第 4 步 · 共 4 步", "选一个声音",
@@ -471,8 +474,17 @@ private fun DoneStep(vm: OnboardingViewModel, onOpenVoices: (() -> Unit)?) {
     )
     YsCard {
         if (voices.isEmpty()) {
-            Text("正在准备本地声音…", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface)
-            Text("首次启动内置模型释放需要几秒，也可以先点底部完成，稍后在「音色管理」里试听挑选。", fontSize = 12.sp, lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
+            if (bundle.running) {
+                Text("正在释放安装包内置声音（" + bundle.percent + "%）…", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface)
+                Text("释放完本地声音会自动出现在这里。", fontSize = 12.sp, lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
+            } else {
+                Text("当前安装包未附带本地声音模型（瘦身包）", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface)
+                Text(
+                    if (cloudReady) "你已配置好云端好声音，可直接点下方「完成」用在线声音开播；也可以在这里下载本地离线声音，不用联网也能播。"
+                    else "在下方下载本地离线声音（约 155 MB，一次下载永久离线用），或点下方云端好声音填 Key 用在线声音。配好后会自动生效，也可先点底部「完成」稍后再配。",
+                    fontSize = 12.sp, lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp),
+                )
+            }
         }
         voices.forEachIndexed { idx, v ->
             val meta = VoiceCatalog.meta(v)
@@ -514,10 +526,10 @@ private fun DoneStep(vm: OnboardingViewModel, onOpenVoices: (() -> Unit)?) {
     Spacer(Modifier.height(14.dp))
     YsCard {
         YsRow(
-            title = "云端好声音（可选）",
-            subtitle = if (cloudReady) "已填 Key · 点这里修改" else "填云端 Key 后声音更干净细腻，点这里填",
+            title = "云端好声音（在线 TTS）",
+            subtitle = if (cloudReady && curVoice.startsWith("cloud-")) "当前主音色正在使用云端好声音 · 点这里更换" else if (cloudReady) "已填 Key · 点这里修改或换音色" else "填云端 Key 后声音更干净细腻，点这里填（保存即用）",
             icon = Icons.Rounded.Cloud,
-            value = if (cloudReady) "已配置" else "未配置",
+            value = if (cloudReady && curVoice.startsWith("cloud-")) "使用中" else if (cloudReady) "已配置" else "未配置",
             onClick = { showCloud = true },
             showChevron = true,
         )
@@ -531,6 +543,10 @@ private fun DoneStep(vm: OnboardingViewModel, onOpenVoices: (() -> Unit)?) {
                 showChevron = true,
             )
         }
+    }
+    if (voices.isEmpty() && !bundle.running) {
+        Spacer(Modifier.height(14.dp))
+        LocalTtsSetupCard(onOpenVoiceSettings = null, title = "下载本地离线声音（或配置在线 TTS）")
     }
     if (showCloud) CloudTtsSheet(onDismiss = { showCloud = false })
 }

@@ -105,6 +105,8 @@ suspend fun undo(token: String): CommandResult? {
     }
     /** 云端音色表变了：让播放服务下次用云端引擎时重新拉取克隆音色（服务没在跑就不用管，它启动时本来就会拉） */
     suspend fun invalidateCloudVoices() = withContext(Dispatchers.Main) { dispatcher.value?.invalidateCloudVoices() }
+    /** 仅通知已运行的播放服务（dispatcher 为 null 说明服务没起，下次开播自然读到新模型/新配置，不为了通知把服务拉起来） */
+    suspend fun refreshTtsEngines() = withContext(Dispatchers.Main) { dispatcher.value?.refreshTtsEngines() }
     private val _cloudPreview = MutableStateFlow<CloudPreviewState>(CloudPreviewState.Idle)
     val cloudPreview: StateFlow<CloudPreviewState> get() = _cloudPreview
     internal fun publishCloudPreview(s: CloudPreviewState) { _cloudPreview.value = s }
