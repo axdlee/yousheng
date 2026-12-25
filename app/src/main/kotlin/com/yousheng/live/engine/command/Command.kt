@@ -100,6 +100,10 @@ interface PlaybackControl {
     /** 从栏目库存随机挑 n 条（临时插播用）。 */
     suspend fun pickMaterials(categoryId: String, n: Int): List<Material>
     suspend fun insertItems(materialIds: List<String>, now: Boolean): Int
+    /** 临时插播并返回（实际入队条数, 入队的 QueueItem.id 列表），供「撤销插播」按 id 撤回尚未开播的条目 */
+    suspend fun insertItemsWithIds(materialIds: List<String>, now: Boolean): Pair<Int, List<String>> = insertItems(materialIds, now) to emptyList()
+    /** 指定笑话/谜语/寄语类别的同名或近义栏目补缺：绝不跨到无关主题（如点名冷笑话时拿读诗冒充） */
+    suspend fun pickTypedRescue(categoryId: String, n: Int): List<Material> = emptyList()
     /** 临时调整编排（不改方案库）：skip_segment 结束当前栏目；add_music / add_silence 在当前栏目后临时加一段。 */
     suspend fun adjustPlan(action: String, minutes: Int, categoryId: String = "", delta: Int = 0): Boolean
 

@@ -82,7 +82,8 @@ class ContentGenerator(
 ) {
     data class Result(val items: List<Material>, val rejected: List<Pair<String, String>>, val usage: AiCallLog? = null)
 
-    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    // encodeDefaults = true：请求 JSON 显式带上 count / interpret / duoHost 等默认值字段，弱模型不依赖 system 提示词里的条数数字也不会把默认 count=3 漏掉（默认省略导致 mock/弱模型按 1 条产出）
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true; encodeDefaults = true }
 
     suspend fun generate(
         req: GenerationRequest,

@@ -141,3 +141,13 @@ description: 有声小筑的 Android 音频实现事实：Media3 MediaSessionSer
 - 根因两条：① `finishItem` 里调了 `tickerJob?.cancel()` 杀掉常驻进度 ticker，而 `playItem` 的 MUSIC/SILENCE 分支与 `bedOnly` 只起 `startPhaseTimer` 不重启 `startTicker()`（只有起播/播讲分支重启了 ticker）；② `startPhaseTimer(ms)` 旧写法是一次性 `delay(ms)`——暂停期间照计时，到点时若状态是 PAUSED 会跳过推进且协程退出，恢复后再也没人结束这一段。
 - 修法（`PlaybackService.kt`）：① 常驻 `tickerJob` 只在服务 `onDestroy` 取消（`startTicker()` 本身幂等会取消旧 job 重启），`bedOnly` / `playItem` 确保已启动；② `startPhaseTimer` 改成 `while (isActive)` 每 500 ms 检查当前项与播放态（PLAYING / MUSIC_ONLY / SILENCE 且未暂停），用常驻 ticker 累计的「实际播放时长」`nonSpeechAccumMs >= (plannedMs ?: ms)` 判定结束 → `finishItem(skipped = false)`，暂停不累计、恢复接着算。
 - 克隆/音色试听验证口径（防假通过）：试听成功本地会立刻显示「已请求用「X」念试听句」，这**不代表合成完成**。必须查 `files/cache/preview`（实际目录 `cacheDir/preview/voice_<voiceId>.wav`，mtime 为本次点击后且 size > 50 KB）与 logcat `YS/PREVIEW` 的 `音色试听 voice=... engine=zipvoice chars=... rtf=... pausedPlayback=...`（`PlaybackService.log("PREVIEW", ...)`）。模拟器首次加载 ZipVoice 模型后合成 24 字约需 8–12 s（rtf≈0.56），自动化测试点完试听立刻退出 Activity 会让空闲服务 `retireIfIdle()` 销毁并取消合成，导致 preview 目录为空；测试必须轮询等产物（上限 90 s）。
+
+## queue_items 状态机与「接下来」投影（2026-12-25 实测修复）
+
+- **`queue_items` 行的 status 必须反映真实播放状态**：`playItem` 统一 upsert `status=PLAYING` 的行（不再只写 PENDING 等 finishItem 才改）；缓存命中直接 `startSpeech` 时调 `QueueDao.markPlayingAudio` 回填 audioPath/durationMs/audioState=READY，SQL 限定 `WHERE status IN ('PENDING','PLAYING')`，防止异步落库把刚被跳过的行改回 PLAYING。
+- **会话结束/崩溃收口**：`markInterrupted` 必须同时收口 `'PENDING'` 和 `'PLAYING'`（旧版只改 PLAYING，留下一堆 PENDING 僵尸行）。
+- **只听音乐 / 留白也要落库**：`bedOnly()`（`musicOnly` 与耗尽垫场共用）和 `silence()` 构造好 `QueueItem(kind=MUSIC/SILENCE, status=PLAYING)` 后必须 `queueDao().upsertAll`，否则 DB 查当前 PLAYING 为空、结束时 setStatus 更新 0 行（已在 D3/D5 实测验证）。
+- **待播插播（`pendingInserts`）是内存队列**：入队时不落 `queue_items`，`advance()` 弹出时才落库并立即 `playItem`；所以验证「待播插播撤回没有」不能查 `queue_items` 计数，要看 `pendingInserts` 移除与 logcat `PLAY 临时插播` 有没有出现。
+- **`removeQueueItem` 必须原子**：走 `QueueDao.skipIfPending(id)`（`UPDATE ... SET status='SKIPPED' WHERE id=:id AND status='PENDING'` 看影响行数）+ 移除 `pendingInserts` + IO 后复查 `currentItem?.id == itemId`，绝不「先读 status 再无条件 setStatus」（TOCTOU 会把刚开播的 PLAYING 覆盖成 SKIPPED）。
+- **首页「接下来」唯一数据源是 `PlaybackSnapshot.upcoming`**（`QueueProjection.buildUpcoming`：`pendingInserts` 快照在前 `removable=true`，不足 5 条用 `scheduler.lookahead` 模拟推进补预告 `removable=false`）。UI 不许再直接订阅 `queue_items` 过滤 PENDING；「从队列移除」按钮只在 `u.removable && u.queueItemId != null` 时画。
+- **`position` 单调递增**：用服务侧 `positionSeq`（`QueueProjection.nextPosition`），新会话/结束归零、恢复会话用 `maxPosition` 初始化；不要用 `currentItem?.position + 1`（`finishItem` 置空 currentItem 后全变 0）。`materialById` 先查 `materialCache`（含 pool 外插播素材），避免插播标题回退显示成方案名。

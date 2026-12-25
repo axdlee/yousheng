@@ -47,10 +47,16 @@ data class PlaybackSnapshot(
     val materialId: String? = null,
     val favorite: Boolean = false,
     val status: String = "",
+    /** 焕新卡专用状态行（进行中 / 完成结果含条数与主题 / 失败原因）；与 HeroCard 播讲状态 status 分开，避免点焕新看不到结果 */
+    val refreshStatus: String = "",
+    /** 是否正在焕新 / 写稿预合成：用于「取消」按钮显隐，不再靠 status 文案里有没有「准备」二字猜 */
+    val refreshBusy: Boolean = false,
     /** 当前直播阶段 key（StageRules.DEFAULT_KEY 或档案自定义阶段） */
     val stage: String = "",
     /** 当前条目类型：SPEECH / MUSIC / SILENCE，首页据此显示人声进度还是音乐/留白进度 */
     val itemKind: SegmentKind? = null,
+    /** 真实「接下来」列表：待播插播（可移除）在前 + 调度器内存预告在后，不含当前正在播的条目与历史僵尸行 */
+    val upcoming: List<com.yousheng.live.engine.playback.UpcomingItem> = emptyList(),
 )
 
 /** UI / 通知 / 语音只通过这里读状态、投递命令；PlaybackService 是唯一写入者（真相源）。 */

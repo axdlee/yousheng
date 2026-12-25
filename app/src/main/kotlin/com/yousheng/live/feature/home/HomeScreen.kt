@@ -200,10 +200,7 @@ fun HomeScreen(
     val ttsReady = when (duo.ttsEngine) { "cloud" -> cloudTtsCfg.isConfigured; "zipvoice" -> localTtsReady; "suxin-light" -> suxinTtsReady; com.yousheng.live.engine.tts.MatchaTtsEngine.ID -> matchaTtsReady; com.yousheng.live.engine.tts.moss.MossTtsEngine.ID -> mossTtsReady; else -> cloudTtsCfg.isConfigured || localTtsReady || suxinTtsReady || matchaTtsReady || mossTtsReady }
     val ttsLabel = when { cloudTtsCfg.isConfigured && localTtsReady -> "云端 CosyVoice2 + 本地 ZipVoice"; cloudTtsCfg.isConfigured && suxinTtsReady -> "云端 CosyVoice2 + 本地 Suxin-Light"; cloudTtsCfg.isConfigured -> "云端 CosyVoice2"; localTtsReady -> "本地 ZipVoice"; suxinTtsReady -> "本地 Suxin-Light"; matchaTtsReady -> "本地 Matcha-Baker"; else -> "" }
     val needsSetup = !llmCfg.isConfigured || profileUnset || !ttsReady
-    // 接下来（PRD 首页「队列」）：当前会话已排队的待播条目；待命/停止时不显示
-    val queueSession = snap.sessionId?.takeIf { snap.phase != SessionState.IDLE && snap.phase != SessionState.STOPPED }
-    val queueFlow = remember(queueSession) { queueSession?.let { AppGraph.db.queueDao().observeBySession(it) } ?: kotlinx.coroutines.flow.flowOf(emptyList<QueueItem>()) }
-    val queue by queueFlow.collectAsState(initial = emptyList())
+    // 接下来（PRD 首页「队列」）：直接读服务发布的真实待播插播 + 调度预告（snap.upcoming），不读混有当前播放/僵尸行的 queue_items PENDING 集合
     // 库里没有可播内容（素材空 / 没有方案）：给「AI 一键建节目」与「放入示例内容」两条路（引导完成后不再自动放示例包）
     val liveMaterialCount by remember { AppGraph.materials.observeLiveCount() }.collectAsState(initial = -1)
     val libraryEmpty = liveMaterialCount == 0 || plans.isEmpty()
@@ -349,18 +346,24 @@ fun HomeScreen(
                 VolumeCard(still)
                 ContentCard(still, ttsReady = ttsReady, voiceName = voiceEntries.firstOrNull { it.profile.id == snap.voiceId.ifBlank { duo.voiceId } }?.meta?.name ?: "", onFixTts = onOpenVoiceSettings) { send(CommandAction.SET_AUTOGEN, "value" to it.toString()) }
                 QueueCard(
-            queue.filter { it.status == QueueItemStatus.PENDING }.sortedBy { it.position },
-            onPlay = { q -> q.materialId?.let { dispatchNow(CommandAction.PLAY_MATERIALS, "ids" to it) } },
-            onRemove = { q -> dispatchNow(CommandAction.REMOVE_QUEUE, "itemId" to q.id) },
+            homeSnap.upcoming,
+            onPlay = { u -> u.materialId?.let { dispatchNow(CommandAction.PLAY_MATERIALS, "ids" to it) } },
+            onRemove = { u -> u.queueItemId?.let { id -> dispatchNow(CommandAction.REMOVE_QUEUE, "itemId" to id) } },
         )
                 YsSectionLabel("方案", help = "选好以后，当前这条播完就切到新方案")
                 PillRow(plans.map { it.id to it.name }, homeSnap.planId) { id ->
-                    send(CommandAction.SET_PRESET, "id" to id, apply = ApplyMode.AFTER_ITEM)
-                    // 默认等当前这条播完再切；想马上切的人从回执里一键改成立即（PRD：切方案两种时机都要有）
-                    val name = plans.firstOrNull { it.id == id }?.name ?: ""
-                    scope.launch {
-                        val r = snackbar.showSnackbar("当前这条播完后切到「" + name + "」", actionLabel = "立即切换", duration = SnackbarDuration.Short)
-                        if (r == SnackbarResult.ActionPerformed) send(CommandAction.SET_PRESET, "id" to id, apply = ApplyMode.NOW)
+                    if (id != homeSnap.planId) {
+                        // 一次动作只给一条真实回执：排队等当前条播完时给「立即切换」动作（quiet 抑制重复全局条）；未开播立即生效的走全局回执，点已选方案不重复切
+                        scope.launch {
+                            val name = plans.firstOrNull { it.id == id }?.name ?: ""
+                            val res = PlaybackLink.send(context, Command(CommandAction.SET_PRESET, CommandSource.UI, ApplyMode.AFTER_ITEM, mapOf("id" to id)), quiet = true)
+                            if (res.status == com.yousheng.live.core.model.CommandStatus.QUEUED) {
+                                val r = snackbar.showSnackbar("当前这条播完后切到「" + name + "」", actionLabel = "立即切换", duration = SnackbarDuration.Short)
+                                if (r == SnackbarResult.ActionPerformed) PlaybackLink.send(context, Command(CommandAction.SET_PRESET, CommandSource.UI, ApplyMode.NOW, mapOf("id" to id)))
+                            } else {
+                                PlaybackLink.emitResult(res)
+                            }
+                        }
                     }
                 }
 val stages = com.yousheng.live.core.model.StageRules.of(duo.profile)
@@ -761,7 +764,16 @@ private fun ContentCard(snap: PlaybackSnapshot, ttsReady: Boolean, voiceName: St
             })
             YsPill(text = "换一批", selected = false, soft = true, onClick = { dispatchNow(CommandAction.REFRESH, "mode" to "fresh") })
         }
-        if (snap.status.contains("准备") || snap.status.contains("补充")) {
+        if (snap.refreshStatus.isNotBlank()) {
+            val failed = snap.refreshStatus.contains("失败") || snap.refreshStatus.contains("未产出")
+            Text(
+                snap.refreshStatus,
+                style = MaterialTheme.typography.bodySmall,
+                color = when { failed -> MaterialTheme.colorScheme.error; snap.refreshBusy -> MaterialTheme.colorScheme.onSurfaceVariant; else -> GoldPrimary },
+                maxLines = 3, overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (snap.refreshBusy) {
             YsSecondaryButton("取消准备新内容", { dispatchNow(CommandAction.CANCEL_REFRESH) })
         }
     }
@@ -778,41 +790,31 @@ private fun RescueCard(onRescue: (String) -> Unit, onTopic: (String) -> Unit) {
     }
 }
 
-/** 「接下来」卡（PRD 首页「队列」）：当前会话已排队、还没播的条目，最多 5 条；标题与栏目名从库里查，音乐/留白段用固定文案 */
+/** 「接下来」卡（PRD 首页「队列」）：待播插播（可移除）在前，调度预告在后（只展示真实推演，不给预告行放假移除按钮） */
 @Composable
-private fun QueueCard(items: List<QueueItem>, onPlay: (QueueItem) -> Unit, onRemove: (QueueItem) -> Unit) {
+private fun QueueCard(items: List<com.yousheng.live.engine.playback.UpcomingItem>, onPlay: (com.yousheng.live.engine.playback.UpcomingItem) -> Unit, onRemove: (com.yousheng.live.engine.playback.UpcomingItem) -> Unit) {
     if (items.isEmpty()) return
-    // materialId → (标题, 栏目名)
-    var meta by remember { mutableStateOf<Map<String, Pair<String, String>>>(emptyMap()) }
-    // 以素材 id 列表为 key：队列条目的 position/状态字段每轮刷新都变，按整个 items 做 key 会反复回库重查（第六轮审计）
-    LaunchedEffect(items.mapNotNull { it.materialId }.distinct()) {
-        val ids = items.mapNotNull { it.materialId }.distinct()
-        meta = withContext(kotlinx.coroutines.Dispatchers.IO) {
-            val cats = AppGraph.db.categoryDao().all().associate { it.id to it.name }
-            AppGraph.db.materialDao().byIds(ids).associate { it.id to (it.title to (cats[it.categoryId] ?: it.categoryId)) }
-        }
-    }
     YsCard {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text("接下来", style = YsCardTitleStyle(), modifier = Modifier.weight(1f))
-            Text("队列 " + items.size + " 条 · 按方案自动排", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("即将播放 · " + items.size + " 条", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        items.take(5).forEachIndexed { i, q ->
-            val m = q.materialId?.let { meta[it] }
-            val title = m?.first ?: when (q.kind) { SegmentKind.MUSIC -> "只听音乐"; SegmentKind.SILENCE -> "留白"; else -> "待排内容" }
-            val state = when (q.audioState) { AudioState.READY -> "已就绪"; AudioState.SYNTHESIZING -> "合成中"; AudioState.FAILED -> "合成失败"; AudioState.NOT_REQUIRED -> ""; else -> "待合成" }
-            val sub = listOfNotNull(m?.second, state.takeIf { it.isNotEmpty() }).joinToString(" · ")
-            val minutes = q.plannedMs?.takeIf { it > 0 }?.let { (it + 59_999) / 60_000 }
+        items.take(5).forEachIndexed { i, u ->
+            val sub = listOfNotNull(
+                u.categoryName.takeIf { it.isNotBlank() },
+                if (u.kind == SegmentKind.SPEECH) (if (u.audioReady) "已就绪" else "待合成") else null,
+                if (u.removable) "插播" else null,
+            ).joinToString(" · ")
+            val minutes = u.plannedMs?.takeIf { it > 0 }?.let { (it + 59_999) / 60_000 }
             Row(Modifier.fillMaxWidth().heightIn(min = 36.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text((i + 1).toString(), style = MaterialTheme.typography.labelMedium, color = GoldPrimary, modifier = Modifier.width(20.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(title, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(u.title, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (sub.isNotEmpty()) Text(sub, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                 }
                 if (minutes != null) Text(minutes.toString() + " 分钟", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                // 行尾：立刻播这条 / 从队列移除（闭环审计：队列卡原来只读）
-                if (q.materialId != null) YsIconButton(Icons.Rounded.PlayCircle, "立即播放", { onPlay(q) }, tint = GoldPrimary)
-                YsIconButton(Icons.Rounded.Close, "从队列移除", { onRemove(q) }, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (u.materialId != null) YsIconButton(Icons.Rounded.PlayCircle, "立即播放", { onPlay(u) }, tint = GoldPrimary)
+                if (u.removable && u.queueItemId != null) YsIconButton(Icons.Rounded.Close, "从队列移除", { onRemove(u) }, tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }

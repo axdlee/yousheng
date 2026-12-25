@@ -180,15 +180,23 @@ interface QueueDao {
     @Query("UPDATE queue_items SET status = :status WHERE id = :id")
     suspend fun setStatus(id: String, status: String)
 
+    /** 原子 PENDING → SKIPPED：只允许未播行变跳过，绝不覆盖已开播 PLAYING / 已结束行；返回影响行数（0 = 已非未播）。 */
+    @Query("UPDATE queue_items SET status = 'SKIPPED' WHERE id = :id AND status = 'PENDING'")
+    suspend fun skipIfPending(id: String): Int
+
     @Query("UPDATE queue_items SET audioPath = :path, durationMs = :durationMs, audioState = :state WHERE id = :id")
     suspend fun setAudio(id: String, path: String?, durationMs: Long?, state: AudioState)
 
     @Query("DELETE FROM queue_items WHERE sessionId = :sessionId AND status = 'PENDING'")
     suspend fun clearPending(sessionId: String)
 
-    /** 崩溃恢复：强停后服务重新启动时，把上次未完成的队列收口为跳过，由用户选择是否恢复。 */
-    @Query("UPDATE queue_items SET status = 'SKIPPED' WHERE sessionId = :sessionId AND status = 'PLAYING'")
+    /** 会话结束或崩溃恢复：把未完成的队列（播放中 PLAYING 与尚未播的 PENDING 插播/条目）一并收口为跳过，防僵尸行残留。 */
+    @Query("UPDATE queue_items SET status = 'SKIPPED' WHERE sessionId = :sessionId AND status IN ('PENDING', 'PLAYING')")
     suspend fun markInterrupted(sessionId: String)
+
+    /** 命中缓存开始播讲时回填真实音频与时长；仅当该行仍是未播/播放中时更新，避免异步落库把已 SKIPPED/DONE 的行改回 PLAYING。 */
+    @Query("UPDATE queue_items SET status = 'PLAYING', audioPath = :audioPath, durationMs = :durationMs, audioState = 'READY' WHERE id = :id AND status IN ('PENDING', 'PLAYING')")
+    suspend fun markPlayingAudio(id: String, audioPath: String, durationMs: Long)
 
     @Query("SELECT MAX(position) FROM queue_items WHERE sessionId = :sessionId")
     suspend fun maxPosition(sessionId: String): Int?

@@ -253,6 +253,9 @@ class LocalCommandParser private constructor(val lexicon: Lexicon, private val d
         // —— 救场（「救场一下」「说个笑话」「来句救场的」）：插一条笑话/谜语/寄语 ——
         if (Regex("(救场|救急|接不住|冷场|缓和)").containsMatchIn(s) || Regex("^(说|来|讲|插播)(1个|一个|个|条)?(笑话|段子|谜语)").containsMatchIn(s)) {
             val cat = when { s.contains("谜语") -> "riddles"; s.contains("寄语") || s.contains("暖心") -> "warm"; else -> "jokes" }
+            // 没点名的泛救场（「救场一下」「冷场了」）允许跨栏目找轻松/可播内容救急；点名笑话/谜语的绝不拿别的主题冒充
+            val generic = Regex("(救场|救急|接不住|冷场|缓和)").containsMatchIn(s) && !Regex("笑话|段子|谜语|寄语|暖心").containsMatchIn(s)
+            if (generic) return ok(CommandAction.INSERT_SEGMENT, "好的，插一条救场内容", "categoryId" to cat, "count" to "1", "rescue" to "true", conf = 0.9f)
             return ok(CommandAction.INSERT_SEGMENT, "好的，插一条救场内容", "categoryId" to cat, "count" to "1", conf = 0.9f)
         }
         // —— 方案 ——
@@ -308,10 +311,10 @@ class LocalCommandParser private constructor(val lexicon: Lexicon, private val d
             return Outcome(listOf(Command(CommandAction.ADJUST_PLAN, source, mode, mapOf("action" to "weights", "categoryId" to cat.id, "delta" to delta))),
                 message = "好的，" + (if (more) "多讲一些" else "少一点") + cat.label, confidence = 0.85f)
         }
-        val m = Regex("""^(接下来|等这条讲完|待会儿|先|接着|然后|再|在|我想)?(讲|说|来|播|放|听|插播|加|插|安排)?(\d+)(个|条|段|分钟|首|篇)?(的)?(.+)""").find(s) ?: return null
+        val m = Regex("""^(接下来|等这条讲完|待会儿|先|接着|然后|再|在|我想)?(讲|说|来|播|放|听|插播|加|插|安排)?(\d+|几)(个|条|段|分钟|首|篇)?(的)?(.+)""").find(s) ?: return null
         // 插播总是当前条结束后生效，可撤销
         val mode = ApplyMode.AFTER_ITEM
-        val n = m.groupValues[3].toInt()
+        val n = if (m.groupValues[3] == "几") 3 else m.groupValues[3].toInt()
         val unit = m.groupValues[4]
         val t = matchTerm(m.groupValues[6], lx.categories) ?: when {
             Regex("(笑话|段子)").containsMatchIn(m.groupValues[6]) -> Lexicon.Term("jokes", "笑话")

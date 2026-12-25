@@ -1,5 +1,7 @@
 package com.yousheng.live.feature.playback
 
+import com.yousheng.live.engine.playback.QueueProjection
+
 import android.app.PendingIntent
 import android.content.Intent
 import android.net.Uri
@@ -158,8 +160,12 @@ class PlaybackService : MediaSessionService() {
     private var currentItem: QueueItem? = null
     /** 临时插播队列：下一条播完（或 now=true 立即）后优先播出，不进入方案。 */
     private val pendingInserts = ArrayDeque<QueueItem>()
+    /** 已出现过的素材快照（含方案外插播素材）：materialById 先查它，避免插播条在首页标题回退成方案名 */
+    private val materialCache = java.util.concurrent.ConcurrentHashMap<String, com.yousheng.live.core.model.Material>()
+    @Volatile private var positionSeq: Int = 0
     private var placeholder = false   // speech 当前播的是「准备中」静音占位
     private var statusText = ""
+    @Volatile private var refreshStatusText = ""
     @Volatile private var stageNow: String = com.yousheng.live.core.model.StageRules.DEFAULT_KEY
     @Volatile private var stageLoaded = false
     private var tickerJob: Job? = null
@@ -538,6 +544,8 @@ class PlaybackService : MediaSessionService() {
         prefetchBedMusic()
         val now = System.currentTimeMillis()
         val sess = Session(UUID.randomUUID().toString(), p.id, p.revision, now, state = SessionState.PLAYING)
+        resetPositionSeq(0)
+        materialCache.clear()
         session = sess
         withContext(Dispatchers.IO) { db.sessionDao().insert(sess) }
         schedule = ScheduleState.of(p, segs)
@@ -578,6 +586,8 @@ class PlaybackService : MediaSessionService() {
         phaseBeforePause = SessionState.PLAYING
         statusText = "上次播讲已恢复，点击继续"
         currentItem = null
+        resetPositionSeq(withContext(Dispatchers.IO) { db.queueDao().maxPosition(latest.id) ?: 0 })
+        materialCache.clear()
         placeholder = true
         speech.volume = 0f
         speech.setMediaItem(silenceItem("有声小筑", "上次播讲已恢复，点击继续"))
@@ -596,6 +606,8 @@ class PlaybackService : MediaSessionService() {
         session = null
         currentItem = null
         synchronized(pendingInserts) { pendingInserts.clear() }   // 插播属于这一场：不清的话下一场会先播上一场的点播（第五轮审计 L6）
+        resetPositionSeq(0)
+        materialCache.clear()
         schedule = ScheduleState.of(schedule.plan, segments)
         phase = state
         statusText = ""
@@ -618,6 +630,7 @@ class PlaybackService : MediaSessionService() {
         categoryNames = categories.associate { it.id to it.name }
         val stats = withContext(Dispatchers.IO) { db.playEventDao().categorySkipStats() }
         val disliked = withContext(Dispatchers.IO) { db.playEventDao().repeatedlySkipped(2).toSet() }
+        by.values.forEach { list -> list.forEach { materialCache[it.id] = it } }
         return MaterialPool(
             byCategory = by,
             cooldownDays = categories.associate { it.id to it.cooldownDays },
@@ -678,8 +691,8 @@ class PlaybackService : MediaSessionService() {
                     }
                 }
                 // 临时插播优先于调度
-                pendingInserts.removeFirstOrNull()?.let { ins ->
-                    withContext(Dispatchers.IO) { db.queueDao().upsertAll(listOf(ins)) }
+                val nextInsert = synchronized(pendingInserts) { pendingInserts.removeFirstOrNull() }
+                nextInsert?.let { ins ->
                     log("PLAY", "临时插播", mapOf("material" to ins.materialId))
                     playItem(ins)
                     return@launch
@@ -693,7 +706,6 @@ class PlaybackService : MediaSessionService() {
                     is Step.Next -> {
                         schedule = step.state
                         exhaustedWaits = 0
-                        withContext(Dispatchers.IO) { db.queueDao().upsertAll(listOf(step.item)) }
                         step.events.forEach { ev ->
                             when (ev) {
                                 is ScheduleEvent.SegmentChanged -> {
@@ -742,7 +754,11 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
-    private fun nextPosition(): Int = (currentItem?.position ?: -1) + 1
+    @Synchronized private fun nextPosition(): Int {
+        positionSeq = QueueProjection.nextPosition(positionSeq, currentItem?.position)
+        return positionSeq
+    }
+    @Synchronized private fun resetPositionSeq(v: Int) { positionSeq = v }
 
     /** 底乐整段播出（只听音乐 / 素材耗尽垫场共用），计时结束后走正常调度；不含上一条的收尾逻辑 */
     private suspend fun bedOnly(minutes: Int, status: String) {
@@ -755,7 +771,10 @@ class PlaybackService : MediaSessionService() {
         val boosted = bedFull() <= 0.02f
         speech.volume = if (boosted) 0.6f else bedFull()
         speech.prepare(); speech.play()
-        currentItem = QueueItem(UUID.randomUUID().toString(), session!!.id, plan?.revision ?: 1, "music-only", schedule.segmentIndex, SegmentKind.MUSIC, plannedMs = minutes * 60_000L, audioState = AudioState.NOT_REQUIRED, status = QueueItemStatus.PLAYING, position = nextPosition(), enqueuedAt = System.currentTimeMillis())
+        val qi = QueueItem(UUID.randomUUID().toString(), session!!.id, plan?.revision ?: 1, "music-only", schedule.segmentIndex, SegmentKind.MUSIC, plannedMs = minutes * 60_000L, audioState = AudioState.NOT_REQUIRED, status = QueueItemStatus.PLAYING, position = nextPosition(), enqueuedAt = System.currentTimeMillis())
+        currentItem = qi
+        // 与 playItem 一致落库 queue_items：否则只听音乐/耗尽垫场期间表里没有 PLAYING 行，结束时 setStatus 更新 0 行
+        withContext(Dispatchers.IO) { db.queueDao().upsertAll(listOf(qi)) }
         itemStartedAt = nowMs(); nonSpeechAccumMs = 0L; placeholder = false
         statusText = status
         startTicker()
@@ -767,7 +786,9 @@ class PlaybackService : MediaSessionService() {
     private fun thermalPauseStatus() = pauseStatus(settings.thermalGuard)
 
     private suspend fun playItem(item: QueueItem) {
-        currentItem = item
+        val playingItem = item.copy(status = QueueItemStatus.PLAYING)
+        currentItem = playingItem
+        withContext(Dispatchers.IO) { db.queueDao().upsertAll(listOf(playingItem)) }
         itemStartedAt = nowMs()
         startTicker()
         placeholder = false
@@ -873,7 +894,13 @@ class PlaybackService : MediaSessionService() {
 
     private fun startSpeech(item: QueueItem, mat: Material, audio: AudioCache) {
         // 命中即 touch：trimAudioCache 按 lastUsedAt 淘汰，不 touch 的话常听的条目也会被当成最久未用（第十一轮审计）
-        scope.launch(Dispatchers.IO) { runCatching { db.audioCacheDao().touch(audio.id, System.currentTimeMillis()) } }
+        val readyItem = (currentItem ?: item).copy(status = QueueItemStatus.PLAYING, audioPath = audio.path, durationMs = audio.durationMs, audioState = AudioState.READY)
+        currentItem = readyItem
+        materialCache[mat.id] = mat
+        scope.launch(Dispatchers.IO) {
+            runCatching { db.audioCacheDao().touch(audio.id, System.currentTimeMillis()) }
+            runCatching { db.queueDao().markPlayingAudio(readyItem.id, audio.path, audio.durationMs) }
+        }
         itemAudioMs = audio.durationMs
         val meta = MediaMetadata.Builder()
             .setTitle(mat.title)
@@ -2078,21 +2105,41 @@ class PlaybackService : MediaSessionService() {
     private fun refreshContent(mode: GenerationMode, categoryId: String?, theme: String?, count: Int, config: com.yousheng.live.engine.ai.LlmConfig, sketches: Boolean = false): Boolean {
         if (refreshing()) return true
         refreshJob?.cancel()
+        val manual = mode != GenerationMode.REPLENISH   // 自动补货不弹全局 snackbar 打扰直播，只写焕新卡状态行
+        val modeLabel = if (mode == GenerationMode.REPLENISH) "自动补货" else if (mode == GenerationMode.THEME) "换主题" else if (mode == GenerationMode.FRESH) "换一批" else if (sketches) "简注改写" else "轻焕新"
+        val targetCat = categoryId ?: schedule.segments.getOrNull(schedule.segmentIndex)?.categoryId
+        val themeLabel = when {
+            !theme.isNullOrBlank() -> theme
+            mode == GenerationMode.THEME && !targetCat.isNullOrBlank() -> categoryNames[targetCat] ?: targetCat
+            else -> ""
+        }
         refreshJob = scope.launch {
-            statusText = bedPrefix() + if (mode == GenerationMode.REPLENISH) "正在补货：写稿与合成中…" else if (mode == GenerationMode.THEME && !theme.isNullOrBlank()) "正在准备「" + theme + "」主题内容…" else "正在准备新内容…"
+            val startMsg = when {
+                mode == GenerationMode.REPLENISH -> "自动补货：写稿与合成中…"
+                sketches -> "简注改写：正在把简注写成节目稿…"
+                mode == GenerationMode.THEME && themeLabel.isNotBlank() -> "正在准备「" + themeLabel + "」主题内容…"
+                mode == GenerationMode.FRESH -> "正在准备今天的全新内容…"
+                else -> "正在轻焕新当前方案内容…"
+            }
+            statusText = bedPrefix() + startMsg
+            refreshStatusText = startMsg
             publish()
             try {
                 val r = if (sketches && categoryId != null) {
                     AppGraph.director.rewrite(categoryId, limit = count.coerceIn(1, 10), config = config, autoReview = settings.aiAutoReview, onlySketches = true)
                 } else AppGraph.director.refresh(
-                    mode, categoryId ?: schedule.segments.getOrNull(schedule.segmentIndex)?.categoryId, theme,
+                    mode, targetCat, theme,
                     count = count.coerceIn(1, 10), sessionId = session?.id, config = config, autoReview = settings.aiAutoReview,
                 )
                 r.onSuccess { out ->
                     statusText = bedPrefix() + (out.job.message ?: "")
                     log("REFRESH", "生成完成", mapOf("mode" to mode, "got" to out.items.size, "rejected" to out.rejected.size, "job" to out.job.id))
-                    if (out.items.isNotEmpty() && out.items.all { it.reviewStatus == ReviewStatus.APPROVED }) {
-                        var ready = false
+                    val got = out.items.size
+                    val rej = out.rejected.size
+                    var cachedN = 0
+                    if (got > 0 && out.items.all { it.reviewStatus == ReviewStatus.APPROVED }) {
+                        refreshStatusText = modeLabel + "：已写好 " + got + " 条，正在预合成语音…"
+                        publish()
                         for (m in out.items) {
                             if (!isActive || onDemand.get() > 0) break
                             while (pttHold && isActive) delay(100)   // 录音期间暂缓新的合成
@@ -2100,20 +2147,32 @@ class PlaybackService : MediaSessionService() {
                             if (engineOrder().firstOrNull() != CloudTtsEngine.ID && localTooHot()) break   // 首批合成同样受温控（复审 L5）
                             bgDemand.incrementAndGet(); synthesizing += m.id
                             val c = try { synthSerialized(m) } finally { bgDemand.decrementAndGet(); synthesizing -= m.id }
-                            if (c != null) { ready = true; AppGraph.director.markAudioReady(out.job.id) }
+                            if (c != null) { cachedN++; AppGraph.director.markAudioReady(out.job.id) }
                         }
-                        if (ready) poolDirty = true
+                        if (cachedN > 0) poolDirty = true
                     }
+                    val tag = if (modeLabel == "换主题" && themeLabel.isNotBlank()) "换主题「" + themeLabel + "」" else modeLabel
+                    val tail = when {
+                        got == 0 -> "未产出可用稿件" + (out.job.message?.takeIf { it.isNotBlank() }?.let { "（" + it + "）" } ?: "")
+                        out.items.all { it.reviewStatus == ReviewStatus.APPROVED } -> "已生成 " + got + " 条并入库" + (if (cachedN > 0) "，预合成语音 " + cachedN + "/" + got else "") + (if (rej > 0) "（拒绝 " + rej + " 条不合规稿）" else "")
+                        else -> "已生成 " + got + " 条进待审核，确认后参与排播" + (if (rej > 0) "（拒绝 " + rej + " 条）" else "")
+                    }
+                    refreshStatusText = tag + "：" + tail
+                    if (manual) PlaybackLink.emitResult(com.yousheng.live.engine.command.CommandResult("refresh-" + out.job.id, if (got > 0) com.yousheng.live.core.model.CommandStatus.APPLIED else com.yousheng.live.core.model.CommandStatus.FAILED, refreshStatusText))
                 }.onFailure { e ->
                     statusText = bedPrefix() + refreshErrText(e)
+                    refreshStatusText = refreshErrText(e)
                     log("REFRESH", "失败", mapOf("mode" to mode, "error" to com.yousheng.live.engine.ai.LlmClient.redact(e.message ?: "")))
                     backoffReplenish(mode, e)
+                    if (manual && e !is kotlinx.coroutines.CancellationException) PlaybackLink.emitResult(com.yousheng.live.engine.command.CommandResult("refresh-err", com.yousheng.live.core.model.CommandStatus.FAILED, refreshStatusText))
                 }
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 statusText = bedPrefix() + refreshErrText(e)
+                refreshStatusText = refreshErrText(e)
                 log("REFRESH", "异常", mapOf("error" to com.yousheng.live.engine.ai.LlmClient.redact(e.message ?: "")))
                 backoffReplenish(mode, e)
+                if (manual) PlaybackLink.emitResult(com.yousheng.live.engine.command.CommandResult("refresh-err", com.yousheng.live.core.model.CommandStatus.FAILED, refreshStatusText))
             }
             publish()
         }
@@ -2133,11 +2192,16 @@ class PlaybackService : MediaSessionService() {
         if (e is kotlinx.coroutines.CancellationException || e.message == "已取消") "已取消准备新内容" else "准备新内容失败：" + (e.message ?: e.javaClass.simpleName)
 
     private suspend fun cancelRefresh(): Boolean {
+        val wasRunning = refreshing()
         val active = withContext(Dispatchers.IO) { db.generationJobDao().active() }
         active.forEach { AppGraph.director.cancel(it.id); db.generationJobDao().updateStatus(it.id, com.yousheng.live.core.model.ProductionStatus.CANCELLED, System.currentTimeMillis(), "已取消") }
         refreshJob?.cancel(); refreshJob = null
-        if (active.isNotEmpty()) { statusText = "已取消准备新内容"; publish() }
-        return active.isNotEmpty()
+        if (wasRunning || active.isNotEmpty()) {
+            statusText = "已取消准备新内容"
+            refreshStatusText = "已取消准备新内容，继续按原内容播放"
+            publish()
+        }
+        return wasRunning || active.isNotEmpty()
     }
 
     private fun startReplenish() {
@@ -2606,7 +2670,10 @@ class PlaybackService : MediaSessionService() {
             speech.setMediaItem(silenceItem("留白", "静享 " + minutes + " 分钟"))
             speech.volume = 1f
             speech.prepare(); speech.play()
-            currentItem = QueueItem(UUID.randomUUID().toString(), session!!.id, plan?.revision ?: 1, "silence", schedule.segmentIndex, SegmentKind.SILENCE, plannedMs = minutes * 60_000L, audioState = AudioState.NOT_REQUIRED, status = QueueItemStatus.PLAYING, position = nextPosition(), enqueuedAt = System.currentTimeMillis())
+            val qi = QueueItem(UUID.randomUUID().toString(), session!!.id, plan?.revision ?: 1, "silence", schedule.segmentIndex, SegmentKind.SILENCE, plannedMs = minutes * 60_000L, audioState = AudioState.NOT_REQUIRED, status = QueueItemStatus.PLAYING, position = nextPosition(), enqueuedAt = System.currentTimeMillis())
+            currentItem = qi
+            // 与 playItem 一致落库 queue_items：留白期间也能查到当前段 PLAYING，结束时状态可正常收口
+            withContext(Dispatchers.IO) { db.queueDao().upsertAll(listOf(qi)) }
             itemStartedAt = nowMs(); nonSpeechAccumMs = 0L; placeholder = false
             statusText = "留白 · " + minutes + " 分钟"
             publish()
@@ -2720,40 +2787,54 @@ class PlaybackService : MediaSessionService() {
             (rescueNonSketch.ifEmpty { all.filter { !ContentSpec.isSketch(it) || it.pinned } }.ifEmpty { all }).shuffled().take(want)
         }
         override suspend fun removeQueueItem(itemId: String): Boolean {
-            val s = session ?: return false
+            session ?: return false
+            if (currentItem?.id == itemId) return false
             var removedPending = false
             synchronized(pendingInserts) {
                 val before = pendingInserts.size
                 pendingInserts.removeAll { it.id == itemId }
                 removedPending = pendingInserts.size != before
             }
-            val row = withContext(Dispatchers.IO) { db.queueDao().bySession(s.id).firstOrNull { it.id == itemId } }
-            if (row == null) {
-                if (!removedPending) return false
-                log("PLAY", "队列移除（插播）", mapOf("item" to itemId))
-                publish()
-                return true
-            }
-            if (row.status != QueueItemStatus.PENDING) return false
-            withContext(Dispatchers.IO) { db.queueDao().setStatus(itemId, QueueItemStatus.SKIPPED.name) }
-            log("PLAY", "队列移除", mapOf("item" to itemId))
+            // 原子条件更新只动 PENDING 行，与 advance() 的 PLAYING 写入并发也不会互相覆盖
+            val skippedInDb = withContext(Dispatchers.IO) { db.queueDao().skipIfPending(itemId) } > 0
+            if (currentItem?.id == itemId) return false   // DB 往返期间刚好开播：以正在播事实为准，如实报未撤回
+            if (!skippedInDb && !removedPending) return false
+            log("PLAY", if (removedPending) "队列移除（插播）" else "队列移除", mapOf("item" to itemId))
             publish()
             return true
         }
-        override suspend fun insertItems(materialIds: List<String>, now: Boolean): Int {
-            val s = session ?: return 0
-            var pos = nextPosition() + pendingInserts.size
+        override suspend fun insertItems(materialIds: List<String>, now: Boolean): Int = insertItemsWithIds(materialIds, now).first
+        override suspend fun insertItemsWithIds(materialIds: List<String>, now: Boolean): Pair<Int, List<String>> {
+            val s = session ?: return 0 to emptyList()
             val items = materialIds.mapNotNull { id ->
                 val m = withContext(Dispatchers.IO) { db.materialDao().byId(id) } ?: return@mapNotNull null
                 if (m.deletedAt != null) return@mapNotNull null
+                materialCache[m.id] = m
                 QueueItem(UUID.randomUUID().toString(), s.id, plan?.revision ?: 1, "insert", schedule.segmentIndex, SegmentKind.SPEECH, materialId = m.id,
-                    audioState = AudioState.PENDING, status = QueueItemStatus.PENDING, position = pos++, enqueuedAt = System.currentTimeMillis())
+                    audioState = AudioState.PENDING, status = QueueItemStatus.PENDING, position = nextPosition(), enqueuedAt = System.currentTimeMillis())
             }
-            pendingInserts.addAll(items)
+            synchronized(pendingInserts) { pendingInserts.addAll(items) }
+            // 入队即落库（PENDING）：队列卡与诊断能立即看到待播插播；弹出播放时由 playItem 更新为 PLAYING
+            if (items.isNotEmpty()) withContext(Dispatchers.IO) { db.queueDao().upsertAll(items) }
             if (now && items.isNotEmpty()) { resumeToPlaying("点播"); finishItem(skipped = true, note = "被插播打断", reason = SkipReason.PREEMPTED, advance = false); advance() }
             else publish()
             log("PLAY", "插播入队", mapOf("count" to items.size, "now" to now))
-            return items.size
+            return items.size to items.map { it.id }
+        }
+
+        /** 点名的笑话/谜语/寄语缺货时，只在名称确实对得上的栏目里找（如「每日一笑」），绝不跨主题拿读诗/知识冒充 */
+        override suspend fun pickTypedRescue(categoryId: String, n: Int): List<Material> = withContext(Dispatchers.IO) {
+            val kw = when (categoryId) {
+                "jokes" -> Regex("笑话|段子|幽默|搞笑|趣闻|一笑")
+                "riddles" -> Regex("谜语|猜谜|灯谜")
+                "warm" -> Regex("寄语|暖心|祝福|温暖")
+                else -> return@withContext emptyList()
+            }
+            val want = n.coerceIn(1, 30)
+            val matchIds = db.categoryDao().all().filter { it.id == categoryId || kw.containsMatchIn(it.name) }.map { it.id }.toSet()
+            if (matchIds.isEmpty()) return@withContext emptyList()
+            val picked = matchIds.flatMap { id -> pickMaterials(id, want) }.distinctBy { it.id }
+            picked.take(want)
         }
 
         override suspend fun adjustPlan(action: String, minutes: Int, categoryId: String, delta: Int): Boolean {
@@ -3346,7 +3427,7 @@ class PlaybackService : MediaSessionService() {
 
     private fun musicTitle(): String = bedMusic().mediaMetadata.title?.toString()?.takeIf { it.isNotBlank() && it != "只听音乐" } ?: "纯音乐"
 
-    private fun materialById(id: String?): Material? = id?.let { i -> pool.byCategory.values.firstOrNull { l -> l.any { it.id == i } }?.firstOrNull { it.id == i } }
+    private fun materialById(id: String?): Material? = id?.let { materialCache[it] ?: pool.find(it) }
 
     private fun publish() {
         refreshModelFilesIfStale()   // 模型文件快照过期就在 IO 线程重读（有变化会再 publish 一次）；这里自己不读盘
@@ -3355,6 +3436,23 @@ class PlaybackService : MediaSessionService() {
         val seg = segments.getOrNull(schedule.segmentIndex)
         val mat = materialById(item?.materialId)
         val isSpeech = item?.kind == SegmentKind.SPEECH
+        // 「接下来」：真实待播插播排前面（可移除）+ 调度器内存预告补齐 5 条（只读预告，不提供假移除按钮）；不查库、不动调度状态
+        val upcomingList = if (sess != null && phase != SessionState.IDLE && phase != SessionState.STOPPED) {
+            val insSnapshot = synchronized(pendingInserts) { pendingInserts.toList() }
+            val need = (5 - insSnapshot.size).coerceAtLeast(0)
+            val calU = java.util.Calendar.getInstance()
+            val minuteU = calU.get(java.util.Calendar.HOUR_OF_DAY) * 60 + calU.get(java.util.Calendar.MINUTE)
+            val ids = if (need > 0) runCatching {
+                scheduler.lookahead(schedule, pool, System.currentTimeMillis(), sess.id, (item?.position ?: 0) + 1, minuteU, need, 24, item)
+            }.getOrDefault(emptyList()) else emptyList()
+            QueueProjection.buildUpcoming(
+                insSnapshot, ids,
+                titleOf = { mid -> materialById(mid)?.title },
+                categoryOf = { mid -> materialById(mid)?.categoryId?.let { cid -> categoryNames[cid] ?: cid } },
+                readyIds = pool.readyAudio,
+                durationOf = { mid -> materialById(mid)?.durationMs },
+            )
+        } else emptyList()
         PlaybackLink.publish(
             PlaybackSnapshot(
                 phase = phase, planId = plan?.id.orEmpty(), planName = plan?.name.orEmpty(), planRevision = plan?.revision ?: 0,
@@ -3381,8 +3479,11 @@ class PlaybackService : MediaSessionService() {
                 sessionId = sess?.id, itemId = item?.id, materialId = item?.materialId,
                 favorite = mat?.favorite == true,
                 status = statusText,
+                refreshStatus = refreshStatusText,
+                refreshBusy = refreshing(),
                 stage = stageNow,
                 itemKind = item?.kind,
+                upcoming = upcomingList,
             )
         )
         // Media3 只在自身判定需要时刷新媒体通知；在这里主动触发一次，保证通知标题/按钮与实际条目一致。

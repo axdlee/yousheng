@@ -170,3 +170,11 @@ description: 有声小筑端侧 AI 的选型结论、实测数据与资源调度
 - 固定音色不换声 `Settings.voiceStrict` 默认关（语音设置 → 高级合成选项）：开启后固定音色只走 `voice.engineId`，失败就垫底乐，不换引擎 / 不换声；随机池与 AI 搭配不受影响。
 - 冷却分级 45 s → 2 → 5 → 10 min（OOM 5 min 起，成功清零）；时长下界 0.06 s/字 + 300 ms（≥8 字）；非 MOSS 本地引擎疑似偏短（<0.10 s/字 且 ≥12 字）回识别抽查；MOSS 在自动兜底链里排 1–9 字超短句最后；MOSS 可用内存 < 2.2 GB 不加载并退避 60 s；同音字替换只给 ZipVoice，其它引擎只 SpokenText.clean。
 - 全量 67 类 367 条 0 失败；真机未复核。细节见 ADR 0029 与 docs/testing/TTS剩余工程优化-实现记录-2026-12-24.md。
+
+## 本地指令：插播语义、CANCEL_INSERT 与 ContentGenerator encodeDefaults（2026-12-25）
+
+- **`INSERT_SEGMENT` 泛救场与点名必须分家**：`LocalCommandParser` 只有泛救场（含「救场/救急/接不住/冷场/缓和」且不含「笑话/段子/谜语/寄语/暖心」）才带 `args["rescue"]="true"`。`CommandDispatcher` 对泛救场允许在笑话无货时用其它可播素材兜底，但回执必须追加「（库里笑话类暂无现货，用其它可播内容救场）」；点名「笑话/冷笑话」无货直接 `FAILED` 并给出去素材页建栏目/AI 写稿的出路，**绝不拿其它主题冒充**。库存不足 n 条时回执明示「已全插，没拿其它主题凑数」。
+- **回执按触发时机写准**：`when=now` →「已打断当前条，立即插播」；`applyMode==AFTER_ITEM` 在边界被消费 →「当前条已结束，接下来插播」；其它排队场景 →「已排在当前内容之后插播」。
+- **中文数量词**：`insertOrAdjust` 正则用 `(\d+|几)`，「讲几个冷笑话」映射 `count=3`（不是漏匹配掉到泛指令）。
+- **撤回闭环（`CANCEL_INSERT`）**：它是内部动作 `CommandAction.CANCEL_INSERT`（在 `CommandDispatcher.internal` 私有集合里，`supported` 白名单已排除）。`INSERT_SEGMENT` 成功后返回 `inverse = Command(CommandAction.CANCEL_INSERT, source, ApplyMode.NOW, mapOf("queueIds" to ...))`，`runNow(CANCEL_INSERT)` 逐个调 `control.removeQueueItem` 只撤未播项：全撤→「已撤回插播（取消 N 条，接着按原编排播）」；部分→「已撤回还没播的 X 条插播；另外 Y 条已开始播或已结束（想跳过当前这条可说「下一条」）」；0→FAILED 提示说「下一条」。`undo(token)` 先查并移除 `afterItem` 里同 id 的未消费命令（返回 APPLIED「已取消排队的…」），不必在 `undoable` 白名单里。
+- **ContentGenerator 的 JSON 必须 `encodeDefaults = true`**：否则 `count` 等于默认值（3）时序列化省略该字段，弱模型或 mock 只看 JSON 会漏掉条数按 1 条产出。system prompt 已注入 `req.theme`（`本次指定主题方向：「…」`），换主题链路必须带 `theme`。

@@ -237,3 +237,14 @@ description: 有声小筑（YouSheng）的页面交互规则与走查铁律：�
 - **音色卡操作行每行最多 3 颗等宽芯片**：`actions.chunked(3)` 逐行 `Row(spacedBy 8.dp)` + `weight(1f)`，末行不足 3 颗用 `Spacer(Modifier.weight(1f))` 补齐列宽。不要塞进一行——云端副本有 6 颗（试听/设为主音色/复制/编辑/删除/禁用）时 411 dp 屏每颗只剩 ~45 dp，「设为主音色」末字直接被裁（03-cloud-preset-copy.png 实证）；改两行后列宽与 3 颗时一致。
 - **云端音色复制 / 删除 / 编辑口径**：内置预设（`builtin=true` 且非克隆本体）只显示「禁用」不显示「删除」；「复制」生成 `builtin=false` 的副本（云端卡标注「预设副本」并保留 `原名 X`），副本能删且弹窗明说「只删本地这一份」，删除只调本地清理不调服务商删除接口；服务商同步克隆本体（`isCloudCloneOriginal`）可删且连远端一起删（`staleCloudIds` 只清理服务端已不存在的 `builtin=true` 行，绝不清副本）。云端音色「编辑」不显示「情绪预设 / 朗读指令」（引擎不支持，写了是假功能），保存必须保留 `params`（`model:speaker` 或 `speech:...` URI）只改名字/标签/语速。
 - **脚本点击与超时铁律**：① `YsRow` 带 `help` 时标题与内联「?」合成一个可点击 Text（语义合并），点行中心（x≈540）正好落进「?」热区弹出帮助浮层而不进页面——点 `YsRow` 一律左偏（`x = b[0] + 120~160`）。② `TextAction` 的 `clickable` 在外层 `Box`、文字节点本身 `clickable=false`，脚本必须沿父链找 clickable 祖先再点中心。③ **run_code 外层硬超时为 120 s（传 timeoutMs 无效）**：超时清理会连子进程组一起杀掉。长走查脚本用 Python `subprocess.Popen([...], stdin=DEVNULL, stdout=f, stderr=STDOUT, start_new_session=True)` 起独立会话进程并立即返回（macOS 无 `setsid` 命令，`nohup &` 同进程组照样被杀），后续每次短调用 `tail` 轮询日志直到 `SUMMARY`。④ 量键盘顶边不要信 `dumpsys window windows` 的 `InputMethod` frame（常报全屏 `[0,63][1080,2400]`），用截图 Pillow 扫亮键盘行最准；模拟器没装 AdbIME 时中文输入别用 `ADB_INPUT_B64` 广播（静默丢字），英文/ASCII 直接 `input text`（`CLEAR` 用 `input keyevent 123` + 一串 `67`）。
+
+## 首页「接下来」/方案胶囊/焕新回执口径与指令自动化三坑（2026-12-25 实测）
+
+- **首页「接下来」卡**：直接消费 `homeSnap.upcoming`（`List<UpcomingItem>`），标题 `即将播放 · N 条`，副标 `栏目 · 已就绪/待合成`（插播另标 `插播`）；只有待播插播显示「从队列移除」。不要再从 `queueDao().observeBySession` 过滤 PENDING。
+- **方案胶囊不叠假回执**：点方案胶囊只在 `id != homeSnap.planId` 时发 `SET_PRESET(AFTER_ITEM, quiet=true)`（`setPlan` 会立即换方案且不打断当前条）；仅当返回 `QUEUED` 时本地弹带「立即切换」动作的 snackbar，其余结果交给 `PlaybackLink.emitResult(res)` 走全局回执。
+- **焕新状态看专用字段**：ContentCard 读 `snap.refreshStatus` / `snap.refreshBusy`（有「取消准备新内容」按钮），**禁止**用 `status.contains("准备")` 猜测是否正在焕新；手动焕新完成由服务 `PlaybackLink.emitResult` 发全局回执。首页库存卡「焕新」只是标题文本（不可点），真正可点的三个胶囊是 `轻焕新` / `换主题` / `换一批`。
+- **全局 snackbar 行为**：`MainActivity` 收集 `PlaybackLink.results` 调 `showSnackbar(..., duration = Short)`（约 4s 且**顺序挂起**）；有 `undoToken` 时带「撤销」action，点击走 `PlaybackLink.undo` 并再 emit 一次撤销结果。连续两条回执（如入队 QUEUED + 跨边界结果）后一条会晚几秒才显示或顶掉前一条的「撤销」，自动化断言以 DB / 状态 / logcat 交叉为准。
+- **指令自动化三大坑（实测踩过）**：
+  1. 测试输入法（context-registered receiver）广播**不能加 `-n` 组件名**（送不到 receiver，`result=0` 静默丢字），用 `am broadcast -a YS_IME_TEXT --es text '...'` 与 `YS_IME_CLEAR`，且**先点击聚焦 EditText** 再发广播。
+  2. 测「暂停后发『继续播放』恢复」时，导航辅助函数**绝不能**发现非 PLAYING 就顺手点「继续」（会污染被测状态造成假 PASS），只做 BACK / 切 Tab 回首页。
+  3. `YS/Float: 命令结果` 日志只有浮窗**展开面板**在收集时才打，收起成悬浮球时不打；断言回执优先看 DB、`queue_items`、`PlaybackLink.results` 对应的 snackbar 或 `PlaybackService` 的 `YS/PLAY` 日志。阶段胶囊用精确集合匹配（`{'待命','播讲中','音乐时间','留白','准备中','已暂停','人工接管中','只听音乐','已结束'}`），不要用子串（`statusText` 也含「只听音乐」）。

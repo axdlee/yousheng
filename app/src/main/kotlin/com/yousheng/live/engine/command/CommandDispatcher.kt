@@ -23,7 +23,7 @@ class CommandDispatcher(private val control: PlaybackControl) {
     /** 尚未实现的动作（按 PRD 属于后续阶段）返回 FAILED 并说明，而不是假装成功。 */
     private val laterStage: Map<CommandAction, String> = mapOf(
     )
-    private val internal = setOf(CommandAction.SET_FAVORITE, CommandAction.UNBLOCK, CommandAction.PREVIEW, CommandAction.PRE_SYNTH, CommandAction.PLAY_MATERIALS, CommandAction.REMOVE_QUEUE)
+    private val internal = setOf(CommandAction.CANCEL_INSERT, CommandAction.SET_FAVORITE, CommandAction.UNBLOCK, CommandAction.PREVIEW, CommandAction.PRE_SYNTH, CommandAction.PLAY_MATERIALS, CommandAction.REMOVE_QUEUE)
     val supported: Set<CommandAction> = CommandAction.entries.toSet() - laterStage.keys - internal
     private val afterItemAllowed = setOf(
         CommandAction.SET_PRESET, CommandAction.INSERT_SEGMENT, CommandAction.ADJUST_PLAN, CommandAction.PLAN_PATCH,
@@ -70,7 +70,8 @@ class CommandDispatcher(private val control: PlaybackControl) {
             }
             afterItem[command.id] = command
             control.afterItemQueued()
-            return CommandResult(command.id, CommandStatus.QUEUED, "将在当前内容播完后执行：${describe(command)}")
+            // 排队中的 AFTER_ITEM 也允许撤销（PRD：当前条完成后插入，可撤销）：undoToken 即命令 id，撤销时直接从 afterItem 移除
+            return CommandResult(command.id, CommandStatus.QUEUED, "将在当前内容播完后执行：${describe(command)}（可撤销）", undoToken = command.id)
         }
         runNow(command)
     }
@@ -83,6 +84,8 @@ class CommandDispatcher(private val control: PlaybackControl) {
     }
 
     suspend fun undo(token: String): CommandResult? = mutex.withLock {
+        val queued = afterItem.remove(token)
+        if (queued != null) return@withLock CommandResult(token, CommandStatus.APPLIED, "已取消排队的「${describe(queued)}」，当前内容播完后按原编排继续")
         val inverse = undoable.remove(token) ?: return@withLock null
         val prev = recordUndo
         recordUndo = false
@@ -157,36 +160,60 @@ class CommandDispatcher(private val control: PlaybackControl) {
             CommandAction.INSERT_SEGMENT -> {
                 val now = c.args["when"] == "now" || c.args["now"] == "true"
                 val catId = c.args["categoryId"]?.takeIf { it.isNotBlank() }
+                val genericRescue = c.args["rescue"] == "true"
+                val typedId = catId in setOf("jokes", "riddles", "warm")
                 val materialIds: List<String>? = c.args["materialIds"]?.takeIf { it.isNotBlank() }?.let { s -> s.split(',').map { it.trim() }.filter { it.isNotEmpty() } }
                     ?: c.args["materialId"]?.takeIf { it.isNotBlank() }?.let { listOf(it) }
                 var usedFallback = false
+                var wantCount: Int? = null
                 var ids: List<String> = if (materialIds != null) materialIds else if (catId == null && c.args["minutes"] == null && c.args["count"] == null) {
                     // 明确按栏目/分钟/条数之外的调用仍要求有目标
                     return fail(c, "需要 materialId、categoryId 或 minutes")
                 } else if (c.args["minutes"] != null) {
                     val m = c.args["minutes"]!!.toIntOrNull()
                     if (m == null || m !in 1..60) return fail(c, "插播时长需在 1–60 分钟（收到「${c.args["minutes"]}」）")
-                    control.pickMaterialsForMinutes(catId, m).map { it.id }
+                    val byMin = control.pickMaterialsForMinutes(catId, m).map { it.id }
+                    if (byMin.isNotEmpty()) byMin
+                    else if (typedId) control.pickTypedRescue(catId!!, (m * 60 / 75).coerceIn(1, 20)).map { it.id }
+                    else emptyList()
                 } else {
                     val cnt = c.args["count"]?.toIntOrNull() ?: 1
                     if (cnt !in 1..30) return fail(c, "一次插播条数需在 1–30 之间（收到 $cnt）")
-                    if (catId != null) control.pickMaterials(catId, cnt).map { it.id }
-                    else control.pickRescueMaterials(cnt).ifEmpty { control.pickMaterials("", cnt) }.map { it.id }
-                }
-                // 救场类（默认笑话/谜语/寄语 id）在用户库中不存在或空了：退到轻松内容或任意可播内容，不让救场指令失灵
-                if (ids.isEmpty() && materialIds == null && c.args["minutes"] == null && catId in setOf("jokes", "riddles", "warm")) {
-                    val cnt = c.args["count"]?.toIntOrNull()?.coerceIn(1, 20) ?: 1
-                    val alt = control.pickRescueMaterials(cnt).ifEmpty { control.pickMaterials("", cnt) }.map { it.id }
-                    if (alt.isNotEmpty()) { ids = alt; usedFallback = true }
+                    wantCount = cnt
+                    if (catId != null) {
+                        val own = control.pickMaterials(catId, cnt).map { it.id }
+                        if (own.isNotEmpty()) own
+                        else if (typedId) {
+                            val typedAlt = control.pickTypedRescue(catId, cnt).map { it.id }
+                            // 泛救场（「救场一下」）在同名/近义栏目也没有时允许跨栏目救急；点名冷笑话的到此为止，绝不拿诗词冒充
+                            if (typedAlt.isNotEmpty()) typedAlt
+                            else if (genericRescue) control.pickRescueMaterials(cnt).ifEmpty { control.pickMaterials("", cnt) }.map { it.id }.also { if (it.isNotEmpty()) usedFallback = true }
+                            else emptyList()
+                        } else emptyList()
+                    } else control.pickRescueMaterials(cnt).ifEmpty { control.pickMaterials("", cnt) }.map { it.id }
                 }
                 if (ids.isEmpty()) {
                     val catLabel = catId?.let { categoryLabel(it) }
-                    return fail(c, if (catLabel != null) "栏目「$catLabel」还没有可插播的已审核素材，或都被屏蔽了：先到素材库补充" else "暂时没有可插播的已审核素材，先到素材库补充")
+                    return fail(c, if (catLabel != null) "库里还没有「$catLabel」类可插播的已审核素材（或都被屏蔽了）：先到「素材」页建一个「$catLabel」栏目，用「AI 写新内容」写几条再插播（这次没有拿其它主题冒充）"
+                        else "暂时没有可插播的已审核素材，先到素材库补充")
                 }
-                val n = control.insertItems(ids, now)
+                val (n, queueIds) = control.insertItemsWithIds(ids, now)
+                if (n <= 0) return fail(c, "现在没有在播讲，插播不了：先到首页点「开始」")
                 val label = if (usedFallback) "" else catId?.let { categoryLabel(it) }?.let { "「$it」" }.orEmpty()
-                val head = if (now) "已插播" else "已排在当前内容之后："
-                if (n <= 0) fail(c, "现在没有在播讲，插播不了：先到首页点「开始」") else ok(c, if (label.isEmpty()) head + n + " 条" else "$head$label$n 条")
+                val head = when {
+                    now -> "已打断当前条，立即插播"
+                    c.applyMode == ApplyMode.AFTER_ITEM -> "当前条已结束，接下来插播"
+                    else -> "已排在当前内容之后插播"
+                }
+                val body = if (label.isEmpty()) "$n 条" else "$n 条$label"
+                val extra = buildString {
+                    if (usedFallback) append("（库里笑话类暂无现货，用其它可播内容救场）")
+                    if (!usedFallback && materialIds == null && c.args["minutes"] == null && wantCount != null && n < wantCount!!) {
+                        append("（该类目前可播的只有 $n 条，已全插，没拿其它主题凑数）")
+                    }
+                }
+                val inverse = if (queueIds.isNotEmpty()) Command(CommandAction.CANCEL_INSERT, c.source, ApplyMode.NOW, mapOf("queueIds" to queueIds.joinToString(","))) else null
+                ok(c, "$head：$body$extra", inverse)
             }
             CommandAction.ADJUST_PLAN -> {
                 val action = c.args["action"]?.trim() ?: return fail(c, "需要 action（weights / skip_segment / add_music / add_silence）")
@@ -258,6 +285,17 @@ class CommandDispatcher(private val control: PlaybackControl) {
             if (ids.isEmpty()) return fail(c, "点播需要素材 ids")
             val (status, msg) = control.playMaterials(ids)
             CommandResult(c.id, status, msg)
+        }
+        CommandAction.CANCEL_INSERT -> {
+            val qids = c.args["queueIds"].orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            if (qids.isEmpty()) return fail(c, "没有可撤回的插播条目")
+            var removed = 0
+            for (qid in qids) if (control.removeQueueItem(qid)) removed++
+            when {
+                removed == qids.size -> ok(c, "已撤回插播（取消 $removed 条，接着按原编排播）")
+                removed > 0 -> ok(c, "已撤回还没播的 $removed 条插播；另外 ${qids.size - removed} 条已开始播或已结束（想跳过当前这条可说「下一条」）")
+                else -> fail(c, "这几条插播已经开始播放或已结束，不在队列里了；想跳过当前这条请说「下一条」")
+            }
         }
         CommandAction.REMOVE_QUEUE -> {
             val itemId = c.args["itemId"]?.takeIf { it.isNotBlank() } ?: return fail(c, "移除队列需要 itemId")

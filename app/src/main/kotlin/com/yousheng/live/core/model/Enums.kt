@@ -39,7 +39,7 @@ enum class CommandAction {
     /** 手作阶段切换（选材/制作/展示/包装）：内容随阶段改变 */
     SET_STAGE,
     /** 仅分发器内部撤销使用，不对外暴露 */
-    SET_FAVORITE, UNBLOCK,
+    CANCEL_INSERT, SET_FAVORITE, UNBLOCK,
     /** 按住说话的内部生命周期命令（悬浮窗 → 服务），不在 F-20 白名单 */
     PTT_BEGIN, PTT_END,
 }
