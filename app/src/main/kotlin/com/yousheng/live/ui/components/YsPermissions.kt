@@ -34,7 +34,7 @@ fun rememberPermissionRequest(permission: String, label: String, onResult: (gran
     if (goSettings) {
         YsConfirmDialog(
             title = "需要「" + label + "」权限",
-            text = "系统已经不再弹出询问。请到「应用信息 → 权限」里打开「" + label + "」，回来就能用。",
+            text = "系统已经不再弹出询问。请到「应用信息」的「权限」里打开「" + label + "」，回来就能用。",
             confirmLabel = "去设置",
             danger = false,
             onConfirm = {

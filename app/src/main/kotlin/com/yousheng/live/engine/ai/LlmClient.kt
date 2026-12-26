@@ -456,7 +456,7 @@ class LlmClient(private val transport: HttpTransport = UrlHttpTransport(), priva
                 val tail = if (cut > 0) m.substring(cut) else ""
                 val why = m.substringAfter("：").substringBefore("（已收到")
                 return when {
-                    why.contains("connect", true) || why.contains("resolve host", true) || why.contains("refused", true) -> "连不上服务商：检查网络，或到 AI 设置检查 Base URL" + tail
+                    why.contains("connect", true) || why.contains("resolve host", true) || why.contains("refused", true) -> "连不上服务商：检查网络，或到 AI 设置检查接口地址" + tail
                     why.contains("timeout", true) || why.contains("timed out", true) -> "服务商响应超时：稍后重试，或换个更快的模型" + tail
                     else -> "网络中断，请检查网络后重试" + tail
                 }
@@ -465,7 +465,7 @@ class LlmClient(private val transport: HttpTransport = UrlHttpTransport(), priva
                 val c = e.httpCode
                 return when {
                     c == 401 || c == 403 -> "API Key 不对或没有权限（HTTP " + c + "）：到 AI 设置检查 Key 与服务商"
-                    c == 404 -> "接口地址不对（404）：到 AI 设置检查 Base URL，或重新拉取模型列表确认模型名"
+                    c == 404 -> "接口地址不对（404）：到 AI 设置核对接口地址，或重新拉取模型列表确认模型名"
                     c == 429 -> "服务商限流或余额不足（429）：等一会儿再试，或换个模型"
                     c == 408 -> "服务商响应超时（408）：稍后重试"
                     c >= 500 -> "服务商暂时不可用（HTTP " + c + "）：稍后点「重试」"
@@ -473,15 +473,15 @@ class LlmClient(private val transport: HttpTransport = UrlHttpTransport(), priva
                 }
             }
             return when (e) {
-                is java.net.ConnectException, is java.net.UnknownHostException -> "连不上服务商：检查网络，或到 AI 设置检查 Base URL"
+                is java.net.ConnectException, is java.net.UnknownHostException -> "连不上服务商：检查网络，或到 AI 设置检查接口地址"
                 is java.net.SocketTimeoutException -> "服务商响应超时：稍后重试，或换个更快的模型"
-                is javax.net.ssl.SSLException -> "安全连接失败（证书或 HTTPS 地址不对）：到 AI 设置检查 Base URL"
+                is javax.net.ssl.SSLException -> "安全连接失败（证书或 HTTPS 地址不对）：到 AI 设置核对接口地址"
                 else -> redact(m.ifBlank { e.javaClass.simpleName })
             }
         }
 
         /** Android 9+ 默认禁明文 HTTP：填了局域网 http:// 地址时给可懂的提示（本机 127.0.0.1 / localhost 在白名单里不受影响）。 */
-        const val CLEARTEXT_HINT = "系统禁止明文 HTTP 连接（CLEARTEXT）：请把 Base URL 改成 https:// 地址；仅本机 127.0.0.1 / localhost 允许 http://"
+        const val CLEARTEXT_HINT = "系统禁止明文 HTTP 连接（CLEARTEXT）：请把接口地址改成 https:// 地址；仅本机 127.0.0.1 / localhost 允许 http://"
         fun isCleartextBlocked(e: Throwable): Boolean = (e.message ?: "").contains("CLEARTEXT", ignoreCase = true)
     }
 }

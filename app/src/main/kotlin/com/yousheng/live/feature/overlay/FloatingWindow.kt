@@ -446,7 +446,7 @@ private fun text(context: Context, sizeSp: Float, color: Int, serif: Boolean = f
             pttIcon?.alpha = if (phase == PttPhase.RECOGNIZING) 0.5f else 1f
             pttText?.text = when {
                 phase == PttPhase.RECOGNIZING -> "识别中…"
-                silenced -> "直播占麦中 · 点我去 App 打字，按住重试"
+                silenced -> "直播占麦中 · 点这里打开 App 打字，按住重试"
                 else -> "按住说话 · 上滑取消"
             }
             val fg = when { rec -> TEXT; silenced -> MUTED; else -> GOLD }

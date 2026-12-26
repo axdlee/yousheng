@@ -116,7 +116,7 @@ class CommandDispatcher(private val control: PlaybackControl) {
                 val gender = c.args["gender"]?.takeIf { it.isNotBlank() }
                 val tag = c.args["tag"]?.takeIf { it.isNotBlank() }
                 val voice = if (gender != null || tag != null) {
-                    control.findVoiceByTags(gender, tag) ?: return fail(c, "没有找到" + (if (gender == "female") "女声" else if (gender == "male") "男声" else "音色") + (tag?.let { "（$it）" } ?: "") + "。现有音色：" + control.listVoiceNames().take(8).joinToString("、").ifEmpty { "（还没有）" } + "，可以到「更多 → 音色管理」试听后选用")
+                    control.findVoiceByTags(gender, tag) ?: return fail(c, "没有找到" + (if (gender == "female") "女声" else if (gender == "male") "男声" else "音色") + (tag?.let { "（$it）" } ?: "") + "。现有音色：" + control.listVoiceNames().take(8).joinToString("、").ifEmpty { "（还没有）" } + "，可以到更多页的音色管理里试听后选用")
                 } else {
                     val q = c.args["id"] ?: c.args["profileId"] ?: c.args["voiceId"] ?: c.args["query"] ?: c.args["name"] ?: ""
                     if (q.isBlank() && c.args["role"] == "duo") return ok(c, control.setDuoVoice(""))

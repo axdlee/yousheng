@@ -81,7 +81,7 @@ fun PlanScreen(vm: PlanViewModel = viewModel(factory = PlanViewModel.factory()),
             )
             ComposeCard(vm, categoryNames)
             if (rows.isEmpty()) YsEmptyGuide(
-                "还没有节目方案", "方案 = 一组栏目的播放顺序。可以让 AI 按一句话编排（上方），或先放入示例方案再改。",
+                "还没有节目方案", "一份方案就是一整晚的播出顺序：先播哪个栏目、后播哪个。可以让 AI 按一句话编排（上方），或先放入示例方案再改。",
                 icon = Icons.Rounded.AutoAwesome,
                 primary = "导入示例方案" to { vm.importSample() },
                 secondary = "去 AI 创作室" to onOpenStudio,

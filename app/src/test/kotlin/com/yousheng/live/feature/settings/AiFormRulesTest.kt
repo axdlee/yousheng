@@ -37,7 +37,7 @@ class AiFormRulesTest {
     }
 
     @Test fun missingUrlModelHeadersAndKeyAreExplainedClearly() {
-        assertTrue(valid.copy(baseUrl = "").validate()!!.contains("Base URL"))
+        assertTrue(valid.copy(baseUrl = "").validate()!!.contains("接口地址"))
         assertTrue(valid.copy(baseUrl = "ftp://x").validate()!!.contains("https://"))
         assertTrue(valid.copy(model = "  ").validate()!!.contains("主模型"))
         assertTrue(valid.copy(headers = "X-Ok: 1\nbad-line").validate()!!.contains("第 2 行"))

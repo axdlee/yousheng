@@ -281,7 +281,7 @@ fun CloudTtsSheet(onDismiss: () -> Unit, vm: CloudTtsViewModel = viewModel(facto
                 YsCard {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text("硅基流动 API Key", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = cs.onSurface, modifier = Modifier.weight(1f))
-                        TextAction("去注册拿 Key", {
+                        TextAction("注册并获取 Key", {
                             runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://cloud.siliconflow.cn/account/ak"))) }
                         })
                     }
@@ -376,7 +376,7 @@ fun CloudTtsSheet(onDismiss: () -> Unit, vm: CloudTtsViewModel = viewModel(facto
                         }
                     }
                     fetchedOnce -> Text(
-                        "你的硅基流动账号下还没有" + (if (model == CloudTtsConfig.MODEL_MOSS_TTSD) " MOSS-TTSD 的" else "当前模型的") + "云端克隆音色。可在「音色管理 → 克隆一个音色 → 借云端好声音」创建。",
+                        "你的硅基流动账号下还没有" + (if (model == CloudTtsConfig.MODEL_MOSS_TTSD) " MOSS-TTSD 的" else "当前模型的") + "云端克隆音色。可在音色管理里点「克隆一个音色」，再选「借云端好声音」创建。",
                         style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant,
                     )
                 }

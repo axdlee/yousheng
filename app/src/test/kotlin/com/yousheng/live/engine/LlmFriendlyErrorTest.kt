@@ -21,7 +21,7 @@ class LlmFriendlyErrorTest {
     fun serverAndRateLimitErrorsSayRetry() {
         assertTrue(LlmClient.friendly(LlmException("HTTP 429 slow down", 429, true)).contains("限流"))
         assertTrue(LlmClient.friendly(LlmException("HTTP 502 bad gateway", 502, true)).contains("重试"))
-        assertTrue(LlmClient.friendly(LlmException("HTTP 404 no route", 404)).contains("Base URL"))
+        assertTrue(LlmClient.friendly(LlmException("HTTP 404 no route", 404)).contains("接口地址"))
     }
 
     @Test

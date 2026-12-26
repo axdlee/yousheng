@@ -609,13 +609,13 @@ class PlaybackService : MediaSessionService() {
         if (latest.state == SessionState.TAKEOVER) logEvent(PlayEventType.TAKEOVER_END, null, 0, "进程被杀，恢复为暂停")
         phase = SessionState.PAUSED
         phaseBeforePause = SessionState.PLAYING
-        statusText = "上次播讲已恢复，点击继续"
+        statusText = "上次播讲已恢复，点一下继续"
         currentItem = null
         resetPositionSeq(withContext(Dispatchers.IO) { db.queueDao().maxPosition(latest.id) ?: 0 })
         materialCache.clear()
         placeholder = true
         speech.volume = 0f
-        speech.setMediaItem(silenceItem("有声小筑", "上次播讲已恢复，点击继续"))
+        speech.setMediaItem(silenceItem("有声小筑", "上次播讲已恢复，点一下继续"))
         speech.prepare()
         publish()
         log("SESSION", "恢复会话", mapOf("session" to latest.id, "played" to played.size))
@@ -1017,7 +1017,7 @@ class PlaybackService : MediaSessionService() {
                         cloudBridgeCount++
                         log("TTS", "TTS 不可用，底乐垫场", mapOf("error" to lastSynthError, "minutes" to minutes, "streak" to cloudBridgeCount, "cloud" to (cloudCfg?.isConfigured == true), "zipvoice" to ZipVoiceTtsEngine.isModelReady(applicationContext)))
                         control.musicOnly(minutes)
-                        statusText = "播讲引擎暂不可用，先用底乐垫场 " + minutes + " 分钟后重试：" + (lastSynthError ?: "未配置引擎或冷却中")
+                        statusText = "播讲引擎暂不可用，先用底乐垫场 " + minutes + " 分钟后重试：" + bridgeReason(lastSynthError)
                         publish()
                         return
                     }
@@ -1618,6 +1618,18 @@ class PlaybackService : MediaSessionService() {
     }
 
     /** 引擎现在不可用的原因（合成失败后给用户看）。模型文件读缓存（见 refreshModelFiles），冷却与否按单调钟现算 */
+    /** 垫场原因给用户看：逐引擎的「模型缺失 + 文件清单 + 目录」又长又误导（瘦身包没装任何模型时显示成「MOSS-TTS-Nano 模型缺失」，像是要去装 MOSS）。
+     *  一个本地模型都没装且云端没配时直说；否则只留「某引擎 模型缺失」这半句，文件清单去日志里找。模型就绪检查读盘，放 IO 线程 */
+    private suspend fun bridgeReason(err: String?): String {
+        if (err == null) return "未配置引擎或冷却中"
+        if (!err.contains("模型缺失")) return err
+        val anyLocal = withContext(Dispatchers.IO) {
+            ZipVoiceTtsEngine.isModelReady(applicationContext) || FixedLocalEngines.all.any { FixedLocalEngines.isReady(applicationContext, it.id) }
+        }
+        if (!anyLocal && cloudCfg?.isConfigured != true) return "本地模型未安装、云端 TTS 也没配置（下载本地模型或填 Key 后自动恢复）"
+        return err.substringBefore(" 模型缺失").substringBefore("：").substringBefore(":") + " 模型缺失"
+    }
+
     private fun unavailableReason(id: String): String {
         if (id == CloudTtsEngine.ID) return cloudUnavailableReason()
         val (label, cooldownUntil, lastFault) = when (id) {

@@ -48,6 +48,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -508,8 +509,8 @@ private fun SetupRow(ok: Boolean, title: String, subtitle: String, onClick: () -
             Text(title, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface)
             Text(subtitle, fontSize = 12.sp, lineHeight = 17.sp, color = if (ok) MaterialTheme.colorScheme.onSurfaceVariant else CandleAccent)
         }
-        // 窄屏下副标题会一直顶到右侧「去」：隔开一点
-        if (!ok) { Spacer(Modifier.width(10.dp)); Text("去", fontSize = 12.sp, color = GoldPrimary) }
+        // 待办行整行可点，右侧只放箭头表示可进入；窄屏下副标题会顶到箭头，隔开一点
+        if (!ok) { Spacer(Modifier.width(10.dp)); Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = GoldPrimary, modifier = Modifier.size(18.dp)) }
     }
 }
 
@@ -568,7 +569,7 @@ private fun HeroCard(snap: PlaybackSnapshot, restoreHint: Boolean, onPlay: () ->
             // TTS 不可用导致底乐垫场时（占位态下标题就是这段状态文本，dupStatus=true），就地给一个去配置播讲声音的入口
             if (onFixTts != null && snap.status.contains("播讲引擎暂不可用")) {
                 Text(
-                    "去配置播讲声音 →", style = MaterialTheme.typography.labelLarge, color = GoldPrimary,
+                    "配置播讲声音", style = MaterialTheme.typography.labelLarge, color = GoldPrimary,
                     modifier = Modifier.padding(top = 4.dp).clip(YsShape.Pill).clickableNoRipple(onFixTts).padding(vertical = 8.dp),
                 )
             }
@@ -752,7 +753,7 @@ private fun ContentCard(snap: PlaybackSnapshot, ttsReady: Boolean, voiceName: St
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         if (!ttsReady) {
-            YsSecondaryButton("去配置播讲声音", onFixTts, icon = Icons.Rounded.SettingsVoice)
+            YsSecondaryButton("配置播讲声音", onFixTts, icon = Icons.Rounded.SettingsVoice)
         }
         // 焕新入口（PRD F-18 / F-14 三种焕新）：此前只有浮窗「焕新」和遥控网页能触发，而且只有轻焕新
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {

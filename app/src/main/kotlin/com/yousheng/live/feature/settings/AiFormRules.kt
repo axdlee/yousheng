@@ -39,8 +39,8 @@ data class AiFormValues(
 
     fun validate(forTest: Boolean = false, hasSavedKey: Boolean = false, requireModel: Boolean = true): String? {
         val url = baseUrl.trim()
-        if (url.isBlank()) return "Base URL 还没填。点上方服务商预设自动填入，或手动粘贴服务商的接口地址。"
-        if (!url.startsWith("https://", ignoreCase = true) && !url.startsWith("http://", ignoreCase = true)) return "Base URL 要以 https://（或 http://）开头，当前是「" + url.take(40) + "」。"
+        if (url.isBlank()) return "接口地址还没填。点上方服务商预设自动填入，或手动粘贴服务商的接口地址。"
+        if (!url.startsWith("https://", ignoreCase = true) && !url.startsWith("http://", ignoreCase = true)) return "接口地址要以 https://（或 http://）开头，当前是「" + url.take(40) + "」。"
         if (requireModel && model.trim().isBlank()) return "主模型名还没填。点「拉取模型列表」后点右侧「选」，或选上方服务商预设自动填入。"
         headers.lines().forEachIndexed { i, raw ->
             val l = raw.trim()
@@ -67,7 +67,7 @@ data class AiFormValues(
     fun changedLabels(base: AiFormValues?): List<String> {
         if (base == null) return emptyList()
         val out = mutableListOf<String>()
-        if (baseUrl.trim() != base.baseUrl.trim()) out += "Base URL"
+        if (baseUrl.trim() != base.baseUrl.trim()) out += "接口地址"
         if (protocol != base.protocol) out += "接口格式"
         if (path.trim() != base.path.trim()) out += "请求路径"
         if (headers.trim() != base.headers.trim()) out += "额外请求头"

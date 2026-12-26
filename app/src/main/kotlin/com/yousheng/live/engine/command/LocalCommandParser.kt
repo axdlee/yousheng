@@ -259,7 +259,7 @@ class LocalCommandParser private constructor(val lexicon: Lexicon, private val d
             return ok(CommandAction.INSERT_SEGMENT, "好的，插一条救场内容", "categoryId" to cat, "count" to "1", conf = 0.9f)
         }
         // —— 方案 ——
-        if (s.contains("语速") || s.contains("讲快") || s.contains("讲慢")) return confirm("语速要在页面上调：改整体快慢去「方案 → 编辑 → 语速」，改某个声音去「音色管理 → 编辑 → 语速」", 0.5f)
+        if (s.contains("语速") || s.contains("讲快") || s.contains("讲慢")) return confirm("语速要在页面上调：改整体快慢，进方案页点编辑，里面有语速；改某个声音，进音色管理点编辑", 0.5f)
         if (listOf("换成", "换个", "切换", "风格", "方案", "安静1点", "开心1点", "热闹", "慢1点").any { s.contains(it) } && !s.contains("声音") && !s.contains("女声") && !s.contains("男声")) {
             matchTerm(s, lx.presets)?.let { t -> return ok(CommandAction.SET_PRESET, "好的，换成「" + t.label + "」", "id" to t.id, conf = if (s.contains(t.label)) 0.95f else 0.75f) }
             val name = Regex("(换成|换个|切换到|切换|要|来)(1个|一个)?(.+)").find(s)?.groupValues?.get(3)?.trim()
@@ -294,7 +294,7 @@ class LocalCommandParser private constructor(val lexicon: Lexicon, private val d
                 val label = (if (gender == "female") "女声" else if (gender == "male") "男声" else "声音") + (tag?.let { "（$it）" } ?: "")
                 return ok(CommandAction.SET_VOICE, "好的，下一条换成$label", *args.toTypedArray(), conf = 0.85f)
             }
-            if (s.contains("声音") || s.contains("音色")) return confirm("想换成什么样的声音？可以到「更多 → 音色管理」选择", 0.4f)
+            if (s.contains("声音") || s.contains("音色")) return confirm("想换成什么样的声音？可以到更多页的音色管理里选择", 0.4f)
         }
 
 

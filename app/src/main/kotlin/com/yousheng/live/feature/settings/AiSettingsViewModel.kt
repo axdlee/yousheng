@@ -73,7 +73,7 @@ class AiSettingsViewModel(private val settings: SettingsRepository, private val 
             throw e
         } catch (e: Exception) {
             fetchOk.value = false
-            fetchMsg.value = errText(e, "拉取模型列表失败，请检查 Base URL 与 Key")
+            fetchMsg.value = errText(e, "拉取模型列表失败，请检查接口地址与 Key")
         } finally { fetching.value = false }
     }
 

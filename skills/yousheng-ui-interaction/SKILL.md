@@ -255,3 +255,22 @@ description: 有声小筑（YouSheng）的页面交互规则与走查铁律：�
 - **时间轴必须最新在前**：`observeBySession` 用 `ORDER BY at DESC, rowid DESC`，`buildHistoryDetail` 内 `sortedByDescending { it.at }`（纯函数便于 JVM 测 `PreferenceStageClosureTest`）。此前升序 + 首屏 `take(40)` 导致长会话刚点收藏/刚跳过要点十几次「显示更多」才看得到。`typeLabel` 含 `UNFAVORITE -> 取消收藏`。
 - **事件行弹层 4 行 `YsRow`**（`materialId != null` 才可点，行内只有时间胶囊+素材名）：重播这条（副标「立即结束当前内容并播这条」，走 `filterPlayableTargets` 只放行 APPROVED 未删；未审核弹「请先在素材页审核通过再排进直播；只想听效果可用「试听」」，不假装开播）/ 收藏或取消收藏（发 `FAVORITE_CURRENT` 带 `materialId`+`value`，写 `FAVORITE`/`UNFAVORITE` 事件关联当前 session，供调度收藏优先与偏好统计）/ 本场不再播放（发 `BLOCK_CURRENT` 带 `sessionOnly='true'`，**只写 `SESSION_SKIP` 事件与本场 `sessionExcludedIds`，不写永久 `blocked_materials`**，回执「已设为「本场不再播放」（下一场自动恢复）」，带撤销逆命令 `RESTORE_SESSION_MATERIAL`）/ 编辑素材。
 - **点 snackbar「撤销」的脚本铁律**：`MainActivity` 串行消费 `PlaybackLink.results` 弹 `SnackbarDuration.Short`（约 4s 即消失，且前一个 snackbar 没关后一个要排队）。点「撤销」前**禁止先跑多次 `L.db`（每次 1–3s）**——发完 `QUEUED` 直接连续 dump uiautomator 找 `text=='撤销'` 立即 tap；键盘弹起时窗口压缩，底栏/弹层 y 坐标会大幅上移，**绝不用 `cy > 2100` 之类硬编码 y 过滤**（历史事件行在 `cy≈2017` 都会被误过滤）。
+
+## 无模型引导卡与 CloudTtsSheet 的脚本铁律（2026-12-25 模拟器 E2E 实测）
+- 首页库存卡在首屏下方，「播讲引擎 未配置 / 已就绪 · 音色 X」要向下滚动查找；首页引导卡按钮「下载本地离线声音（约 N MB）」「配置在线 TTS（填 Key）」是可点按钮，「方式二 · 配置在线 TTS」只是标题文字（点它不开弹层）。
+- 语音控制页 `am start --es openRoute voice-settings` 会置 focusMic 把页滚到底，到达后先 `input swipe 540 650 540 1950` 回顶 8 次；引导卡挂在引擎卡下方，「方式二」首屏外要再向下滚。
+- `CloudTtsSheet`「保存并使用」**从首页引导卡打开时会自动关闭**（保存成功 → 引擎就绪 → 引导卡卸载 → 弹层随之消失，成功横幅一闪而过），从语音控制 / AI 设置打开则保留并显示「已保存并立即生效」横幅。脚本保存后先轮询「云端好声音」是否消失（≤10 s），仍在才点「取消」，绝不盲 BACK。
+- Compose 的 `YsField` 把 label / placeholder 放在 EditText 子节点，`uiautomator` 看 EditText 自身是 `('', '')`：`tap_field` 要连子节点的 text / content-desc 一起找（Key 框 desc「硅基流动 API Key」）；「接口地址 / 高级设置」折叠先点开再读 URL；输入 ASCII 前 `ime disable` Gboard，测完 `ime enable` + `ime set` 恢复。
+- 首页「停止」是顶部主卡的图标按钮（content-desc「停止」），引导卡卸载后列表上移、主卡滚出视口不被组合，`tap_desc("停止")` 前先 `scroll_top`；判断弹层是否打开用精确标题 + 屏内 bounds（`sheet_open()`），首页视口外的说明文字也含「云端好声音」子串。
+- 固化脚本：`python3 tools/testing/slim_boot_e2e.py [YYYY-MM-DD]`（公共库 `tools/testing/e2e_lib.py`；无模型引导 → 应用内下载 → 本地开播 → 无模型垫场 → 运行中配云端恢复 → 清 Key 全链路，证据落 `docs/testing/evidence/<日期>/slim-e2e-v2/results.json`，全 PASS 约 233 s；mock-tts 需 `YS_TTS_LOG=/tmp/ys-mock-tts.jsonl` 计请求）。
+- 应用内下载：点「下载本地离线声音」后 45 s 左右「正在测速选下载源…」，模拟器约 75–85 s 五件套落盘（decoder 124.7 MB / encoder 5.6 MB / vocos 54.2 MB / lexicon 1.7 MB / tokens 2.5 KB），页面随即显示「ZipVoice 本地模型就绪 · zipvoice-distill-int8」且引导卡收起；`voice_profiles` 查询列名是 `displayName`（不是 `name`）。
+
+## 中文文案口径：不用直译腔（2026-12-26 用户指出卡片右侧「去」字后全仓盘查）
+- **行尾入口不写孤立单字「去」**（英文 Go 的直译）。整行可点的待办行右侧放 `Icons.Rounded.ChevronRight`（18dp、tint GoldPrimary，`HomeScreen.kt` `SetupRow`），动作说明留在副标题。「去 + 明确目的地」（去 AI 设置 / 去设置 / 去授权 / 去填 Key / 去素材库）是自然中文，保留；独立按钮用「动词 + 宾语」：配置播讲声音、注册并获取 Key。
+- **手机上不写「点击」**，写「点」「点一下」（`PlaybackService` 恢复态「上次播讲已恢复，点一下继续」）；浮窗写「点这里打开 App 打字」不写「点我去 App」。
+- **路径不写「A → B → C」**（网页 / 英文惯例）：界面文字写「请到「应用信息」的「权限」里打开」「可在音色管理里点「克隆一个音色」，再选「借云端好声音」」；语音回执（会被 TTS 读出来）写「可以到更多页的音色管理里试听后选用」「进方案页点编辑，里面有语速」，绝不能带「→」。「原文→替换」这类读音映射里的箭头不在此列。
+- **英文术语统一中文**：LLM 地址一律「接口地址」（AI 设置 `Lab`、`AiFormRules` 校验与 `changedLabels`、`AiSettingsViewModel`、`LlmClient.friendly` 与 `CLEARTEXT_HINT`；`AiFormRulesTest` / `LlmFriendlyErrorTest` 断言同步改成「接口地址」）。「API Key / Key」「TTS」「zip」是行业通用词，保留。
+- **不写公式与 SaaS 腔**：空态说明「方案 = 一组栏目的播放顺序」改「一份方案就是一整晚的播出顺序：先播哪个栏目、后播哪个」；引导末页按钮「完成，开始使用」改「完成」。「记得…」类提醒可用但别连用。
+- **保留项**：`LocalCommandParser` 的「好的，…」是语音回执口语；`SeedData` 对话里的「您 / 呢 / 吧」是节目内容；`PolyphoneFixer` 的「干→赣」是读音替换。
+- **改「去设置」要同步** `app/src/androidTest/.../CloneFlowInstrumentedTest.kt`（`visibleText("去设置", 1500)` 识别权限固定拒绝确认框）；`tools/testing/pages.walk` 与 `slim_boot_e2e.py` 不依赖任何「去 X」文案。
+- **模拟器复现首页「开播前准备」卡缺项态**：`am force-stop` 后 `run-as com.yousheng.live.debug sh -c 'mv files/models/zipvoice-distill-int8{,.off} && mv files/models/suxin-light{,.off}'`，启动后向下滚到「开播前准备」截图（证据 `docs/testing/evidence/2026-12-26/copy-fix/home_setup_card_missing.png`），测完 mv 回再启动。主播名 / 主模型 / 接口地址都有非空校验，清空后保存会被拒（「主播名不能为空」），别走改表单的路。当前模拟器 `ADBKeyboard` 虽已安装（`com.android.adbkeyboard/.AdbIME` 可 enable / set）但 `ADB_INPUT_TEXT` / `ADB_INPUT_B64` / `ADB_EDITOR_TEXT` 广播均 `result=0` 不入字，中文回填只能靠 force-stop 丢弃未保存草稿；误开过的 AdbIME 要 `ime disable` 并 `ime set` 回 Gboard。

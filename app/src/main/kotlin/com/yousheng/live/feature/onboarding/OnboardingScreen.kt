@@ -125,7 +125,7 @@ fun OnboardingScreen(
                     OnboardStep.AI -> AiActions(vm)
                     OnboardStep.PROFILE -> ProfileActions(vm)
                     OnboardStep.INIT -> InitActions(vm)
-                    OnboardStep.DONE -> YsPrimaryButton("完成，开始使用", onClick = finishAll)
+                    OnboardStep.DONE -> YsPrimaryButton("完成", onClick = finishAll)
                 }
             }
         },

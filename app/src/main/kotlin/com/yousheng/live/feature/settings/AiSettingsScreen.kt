@@ -183,7 +183,7 @@ fun AiSettingsScreen(onBack: () -> Unit, vm: AiSettingsViewModel = viewModel(fac
                         YsPill(text = p.label, selected = p.id == activePreset?.id, onClick = { hideIme(); applyPreset(p) })
                     }
                 }
-                activePreset?.let { TextAction("没有 Key？去注册 " + it.label.substringBefore(" · "), { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(it.signupUrl))) }) }
+                activePreset?.let { TextAction("没有 Key？先注册 " + it.label.substringBefore(" · "), { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(it.signupUrl))) }) }
                 Lab("接口格式")
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     LlmProtocol.entries.forEach { pr ->
@@ -194,7 +194,7 @@ fun AiSettingsScreen(onBack: () -> Unit, vm: AiSettingsViewModel = viewModel(fac
                     }
                 }
                 if (activePreset == null) Text("自定义服务商 · " + protocol.label + "（地址不在预设里也能用）", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
-                Lab("Base URL（如 https://api.example.com）")
+                Lab("接口地址（如 https://api.example.com）")
                 YsField(value = baseUrl, onValueChange = { baseUrl = it }, placeholder = "")
                 Lab("路径（" + protocol.defaultPath + "）")
                 YsField(value = path, onValueChange = { path = it }, placeholder = "")
