@@ -1,0 +1,61 @@
+name: Bug 报告
+description: 报告一个可复现的问题
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      content: "请先确认你用的是最新 release，并搜一下是否已有相同 Issue。日志可过滤 `YS/`：`adb logcat | grep YS/`。**不要粘贴 API Key、真实设备序列号或内网地址。**"
+  - type: input
+    id: app-version
+    attributes:
+      label: 应用版本
+      placeholder: "例如 0.4.7（设置 / 关于里可看，或 dumpsys package com.yousheng.live）"
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: 设备与系统
+      placeholder: "例如 一加 Ace 3（骁龙 8 Gen 2），ColorOS 16 / Android 16"
+    validations:
+      required: true
+  - type: dropdown
+    id: tts-engine
+    attributes:
+      label: 播讲引擎
+      options:
+        - "云端 TTS（CosyVoice2）"
+        - "本地 ZipVoice"
+        - "本地其它引擎（Suxin-Light / Matcha / MOSS）"
+        - "未配置声音 / 底乐垫场"
+        - "不确定 / 不相关"
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 从启动开始一步步写，越具体越好
+      placeholder: |
+        1. 打开 …
+        2. 点击 …
+        3. 看到 …
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望结果
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际结果
+      description: 有截图、录屏或 `YS/` 日志请贴在这里（注意脱敏）
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: 其它信息
+      description: "是否可稳定复现？是否只在使用某功能时出现（悬浮窗 / 按住说话 / 同机直播 / 后台播放…）？"

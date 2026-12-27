@@ -6,7 +6,7 @@
 P=$1 W=$2 H=$3 O=$4
 PORT=${PORT:-18081}
 CHROME=${CHROME:-/Applications/Google Chrome.app/Contents/MacOS/Google Chrome}
-PY=python3; $PY -c 'import PIL' 2>/dev/null || PY=~/.dsh/dsh-runtimes/dsh-primary-runtime/dependencies/python/bin/python3
+PY=${PY:-python3}; $PY -c 'import PIL' 2>/dev/null || { echo '需要 python3 + Pillow（可用 PY=/path/to/python3 指定）' >&2; exit 1; }
 URL="http://127.0.0.1:${PORT}/frame/${P}-${W}x${H}"
 PROF=$(mktemp -d /tmp/ys-remote-profile-XXXX)   # 两次启动共用 profile 会静默失败，每次独立
 M=/tmp/ys-remote-measure.json

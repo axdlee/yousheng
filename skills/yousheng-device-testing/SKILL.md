@@ -6,7 +6,7 @@ description: 一加 Ace 3 真机调试流程（无线 adb、亮屏保活、探�
 # 有声小筑 真机调试（一加 Ace 3 / Ace 3 Pro）
 
 ## 设备事实（2026-12-18 实测）
-- 调试机：OnePlus PJE110，Android 16（API 36），SM8550，ColorOS OPLUS V16.0.0，无线 adb serial 形如 `192.168.1.xxx:port`（每次连接端口会变，先 `adb devices -l`）。
+- 调试机：OnePlus PJE110，Android 16（API 36），SM8550，ColorOS OPLUS V16.0.0，无线 adb serial 形如 `<手机局域网 IP>:port`（每次连接端口会变，先 `adb devices -l`）。
 - 所有 adb 命令必须 `-s <serial>`（同设备还有 mdns 传输会重复列出）。
 - Debug 包 `com.yousheng.live.debug`；dsh-android 工具的 `serial` 参数同样要传。
 
@@ -46,7 +46,7 @@ description: 一加 Ace 3 真机调试流程（无线 adb、亮屏保活、探�
 
 
 ## 无线调试 serial 形态（2026-12-19）
-- ColorOS 无线调试有时只以 mDNS 形态出现：`adb devices -l` 显示 `adb-<serial> (2)._adb-tls-connect._tcp`（含空格和括号），拿不到 ip:port。所有 adb 命令必须 `adb -s "$S"`（加引号）；脚本统一用 `export ANDROID_SERIAL="$SERIAL"`。
+- ColorOS 无线调试有时只以 mDNS 形态出现：`adb devices -l` 显示 `adb-<设备序列号>-XXXXXX (2)._adb-tls-connect._tcp`（含空格和括号），拿不到 ip:port。所有 adb 命令必须 `adb -s "$S"`（加引号）；脚本统一用 `export ANDROID_SERIAL="$SERIAL"`。
 - dsh-android 的 android_tap_element / android_find_text 不认这种 serial，改用自写 uiautomator 解析（dump /dev/tty，按 text/content-desc 找坐标后 `input tap`）。
 - 手机上显示浮窗后：`dumpsys window windows | grep com.yousheng.live.debug` 会多出一个 TYPE_APPLICATION_OVERLAY 窗口；uiautomator dump 看不到浮窗（含浮球），只能截图。
 

@@ -107,7 +107,8 @@ ksp {
   arg("room.schemaLocation", "$projectDir/schemas")
 }
 
-// 不使用 jvmToolchain（Gradle 9 无法探测 Android Studio JBR）；JDK 由 gradle.properties 的 org.gradle.java.home 指定，
+// 不使用 jvmToolchain（Gradle 9 无法探测 Android Studio JBR）；构建需要 JDK 21：
+// 由环境变量 JAVA_HOME 或本机 ~/.gradle/gradle.properties 的 org.gradle.java.home 提供。
 // Kotlin jvmTarget 跟随 compileOptions 的 Java 21。
 
 dependencies {

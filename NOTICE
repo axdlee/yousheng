@@ -1,0 +1,15 @@
+有声小筑 YouSheng
+Copyright 2026 axdlee
+
+This product includes software and assets developed by third parties:
+
+- sherpa-onnx (https://github.com/k2-fsa/sherpa-onnx) — Apache License 2.0
+- AndroidX, Jetpack Compose, Media3 — Apache License 2.0
+- Kotlin, kotlinx.coroutines, kotlinx.serialization — Apache License 2.0
+- Apache Commons Compress — Apache License 2.0
+- Noto Serif SC font (app/src/main/res/font/ys_serif.otf) — SIL Open Font License 1.1
+- Built-in background music by Kevin MacLeod (incompetech.com) — CC BY 4.0
+  Tracks: Meditation Impromptu 02, Deliberate Thought, Fluidscape, Wholesome,
+  Lobby Time, Guzheng City, River Fire
+
+Full attributions are in README.md (section: 开源许可与致谢).

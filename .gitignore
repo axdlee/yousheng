@@ -42,3 +42,17 @@ models/
 /tmp/
 
 **.pyc
+
+# DSH / 本机工具临时文件
+.scratch/
+.dsh-write-probe
+
+# 打包与签名产物、本地环境
+app/bundled-models/
+*.jks
+*.p12
+.env
+.env.*
+*.hprof
+__pycache__/
+.venv/

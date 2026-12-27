@@ -7,6 +7,7 @@
 - 用途：家庭自用的「AI 主播」Android 应用——离线 TTS 播讲 + 背景音乐 + 本地 ASR 语音指令，可在直播（抖音/视频号等）时作为同机声源。
 - 设备：开发调试机 一加 Ace 3（骁龙 8 Gen 2）、正式机 一加 Ace 3 Pro（8 Gen 3），均 ARM64 / ColorOS。只针对这两台深度适配。
 - 开发机：Mac mini M4（macOS）。
+- 开源：Apache-2.0（LICENSE / NOTICE / README），仓库 github.com/axdlee/yousheng；gradle.properties 不含本机路径，JDK 21 由 JAVA_HOME 或本机 ~/.gradle/gradle.properties 提供。
 
 ## 技术栈（阶段 00 基线，详见 docs/decisions/0001）
 - Kotlin 2.3 + Jetpack Compose（BOM 2026.03）+ Material3 + Navigation 3；AGP 9.0.1 / Gradle 9.1 / JDK 21（Android Studio 内置 JBR）。
