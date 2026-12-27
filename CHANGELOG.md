@@ -2,6 +2,9 @@
 
 版本号在 0.x 阶段快速迭代。每个版本的完整发布说明（APK 大小 / SHA-256 / 装机记录 / 已知问题）在 `docs/testing/发布说明-v*.md`。
 
+## [Unreleased]
+- 开源发布：GitHub 仓库公开（Apache-2.0），新增 GitHub Actions CI（单元测试 / Lint / Debug 与瘦身 Release 构建）与 [v0.4.7 Release](https://github.com/axdlee/yousheng/releases/tag/v0.4.7)。
+
 ## [0.4.7] - 2026-12-26
 - 中文文案口径统一：去掉按英文直译的说法（首页「开播前准备」卡、浮窗占麦提示、通知、方案页空态、AI 设置统一叫「接口地址」等）；无功能与存储变化。
 

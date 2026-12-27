@@ -5,6 +5,7 @@
 **一个家庭自用的 Android「AI 主播」：AI 写稿 + 云端/本地语音合成 + 节目编排 + 背景音乐闪避 + 本地语音指令，直播时可直接作为同机声源。**
 
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![CI](https://github.com/axdlee/yousheng/actions/workflows/ci.yml/badge.svg)](https://github.com/axdlee/yousheng/actions/workflows/ci.yml)
 ![Platform](https://img.shields.io/badge/Android-12%2B%20%C2%B7%20arm64--v8a-3DDC84.svg)
 ![Kotlin](https://img.shields.io/badge/Kotlin-2.3-7F52FF.svg)
 ![Compose](https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4.svg)
@@ -93,6 +94,14 @@ design/      「深夜书斋」HTML/CSS 设计稿与素材
 
 ## 快速开始
 
+### 下载安装
+
+已发布版本在 [Releases](https://github.com/axdlee/yousheng/releases) 页面（当前最新：**v0.4.7**）：
+
+- 安装包为 **默认瘦身版**（约 125 MiB，不含模型）：首次启动按首页引导下载本地 ZipVoice 模型，或配置云端 TTS。
+- 仅 `arm64-v8a`、Android 12+；主要针对一加 Ace 3 / Ace 3 Pro（ColorOS）。
+- 发布用 APK 在开发机构建，沿用家庭自用的 debug 证书签名（与 `docs/testing/发布说明-v*.md` 中的大小 / SHA-256 一致），可覆盖升级旧版本；**不要先卸载**，卸载会清空本机数据与 Key。
+
 ### 环境要求
 - macOS（开发机为 Mac mini M4；其他系统未验证）
 - JDK 21（Android Studio 自带 JBR 即可）
@@ -122,6 +131,8 @@ printf 'sdk.dir=%s\n' "$HOME/Library/Android/sdk" > local.properties
 ```
 
 > `gradle.properties` 不再写死本机路径；未设置 `JAVA_HOME` 且系统默认 Java 不是 21 时，Gradle 会直接报 JDK 版本不满足。
+
+> 持续集成：`.github/workflows/ci.yml` 在 push 到 `master`、Pull Request 与手动触发时，于 `ubuntu-latest` 上执行 `./gradlew testDebugUnitTest lintDebug assembleDebug assembleRelease`，并上传测试 / Lint 报告与 APK 产物。CI 产出的 APK 只作构建验证（GitHub 托管 runner 每次会生成新的 debug 证书），正式发布仍用开发机构建的 `dist/` 包，保证签名一致、可覆盖升级。
 
 ### 模型：默认瘦身包 + 应用内下载
 
